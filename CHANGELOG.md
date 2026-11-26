@@ -375,6 +375,26 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a picture of `SPS | PPS | bare slice` must reach the decoder with a
   start code ahead of **every** NAL unit — the slice included.
 
+- **`examples/conference/` — a multi-party (mesh) conference sample
+  (2026-11-26, slice v5-n6-conference-sample).**
+  N processes join the same `--room` through a room-hub glue
+  (`conference_signalling.py`, reusing the read-only
+  `remote-desktop/wsproto.py` protocol stack) and form a full mesh:
+  the engine is single-remote-peer, so the sample assembles the mesh
+  itself with **one `NimRTCEngine` per remote peer**.  Every party
+  receives audio + video from all other parties and exchanges control
+  messages addressed to a specific peer; `video_sink_name = "auto"`
+  picks a real render backend or degrades to headless with a reason.
+  The sample is thread-free — all engines are driven by the one
+  `tick()` loop — and each process ends with a parseable
+  `[conference] summary` line (per-peer receive counts, alive-peer
+  count `rc`, chosen sink).  Built against the installed `NimRTC`
+  package (`find_package(NimRTC REQUIRED CONFIG)` + `nimrtc::engine`),
+  exactly like `examples/sdk-sample`.  Acceptance:
+  `tests/acceptance/v5-n6-conference-sample/` covers mesh media fan-out,
+  targeted control, partial failure (killing one peer leaves the rest
+  talking), the no-per-peer-threads shape, and the write-set boundary.
+
 ### Fixed
 
 - **A `$var:` in a PowerShell workflow step is a parse error, and the

@@ -81,6 +81,14 @@ add_library(nimrtc_engine STATIC
     # concrete `rtp::` type for *outbound* packets, so the engine's
     # exemption from Layout Invariant 4 has a visible boundary.
     src/rtp_packetizer.cpp
+    # v1-rtcp-processor-collaborator (architecture remediation plan §4.3
+    # / D1 + ADR-025 Decision 4): the RTCP behaviour collaborator.  This
+    # TU is the ONE place the engine names the concrete `rtp::` RTCP
+    # types — the receiver report, the XR blocks and the TMMBR / TMMBN
+    # plane — the sibling of rtp_packetizer.cpp for the receive / report
+    # side.  `tools/check_engine_layering.py` enforces the concentration
+    # (the scratch buffer in engine_scratch.hpp is the one exemption).
+    src/rtcp_processor.cpp
     # v1.2.0 (plan Track S / S5): the transport-plane statistics
     # projection -- the ICE agent's state and nominated candidate pair,
     # the DTLS session's state and role, the SRTP counters and the

@@ -201,6 +201,10 @@ class V4l2CameraSource final : public ICameraFrameSource {
 
         fd_ = ::open(device_id.c_str(), O_RDWR | O_NONBLOCK);
         if (fd_ < 0) return plugins::kErrHardwareError;
+        // A fresh open() is the recovery path after a removal: the id and
+        // the latch are (re)set so the reopen is treated as a new device.
+        device_id_ = device_id;
+        device_removed_ = false;
 
         v4l2_capability cap{};
         if (::ioctl(fd_, VIDIOC_QUERYCAP, &cap) != 0) {
@@ -296,6 +300,8 @@ class V4l2CameraSource final : public ICameraFrameSource {
         }
         width_ = 0;
         height_ = 0;
+        device_id_.clear();
+        device_removed_ = false;
     }
 
     plugins::Status next_frame(std::vector<std::uint8_t>& pixels, std::size_t& size,
@@ -315,11 +321,26 @@ class V4l2CameraSource final : public ICameraFrameSource {
             return plugins::kErrHardwareError;
         }
 
+        // ---- The device-removed path (v4-d4-camera-hotplug) --------------
+        //
+        // An unplugged V4L2 device makes `poll` return immediately with
+        // `POLLERR`/`POLLHUP` (the driver's "the device went away"
+        // signal).  The removal is latched so every later call fails
+        // fast, and the camera layer reports the device error once.  The
+        // next `open()` re-opens the node, which is the recovery path.
+        if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            device_removed_ = true;
+            return plugins::kErrHardwareError;
+        }
+
         v4l2_buffer buf{};
         buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         buf.memory = V4L2_MEMORY_MMAP;
         if (::ioctl(fd_, VIDIOC_DQBUF, &buf) != 0) {
             if (errno == EAGAIN) return plugins::kErrNotReady;
+            // `ENODEV` (and `EIO`) are what a physically removed device
+            // produces on `DQBUF`; the removal is latched the same way.
+            device_removed_ = true;
             return plugins::kErrHardwareError;
         }
 
@@ -360,6 +381,12 @@ class V4l2CameraSource final : public ICameraFrameSource {
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
     std::int32_t stride_ = 0;
+    // The device node this stream is bound to, and whether a physical
+    // removal has been observed.  `device_removed_` is latched on the
+    // first `POLLERR`/`POLLHUP` or `ENODEV`; every later `next_frame()`
+    // then fails fast.  `open()` clears both (recovery).
+    std::string device_id_;
+    bool device_removed_ = false;
 };
 
 } // anonymous namespace

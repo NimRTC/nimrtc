@@ -13,6 +13,7 @@ const path = require('node:path');
 
 // 三个上级：z 根 → .zelto → version-worktrees → vN（本文件在 <root>/tests/acceptance/<id>/）
 const ROOT = path.resolve(__dirname, '..', '..', '..');
+const BUILD = path.join(ROOT, 'build');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 function readAll(dir) {
   const parts = [];
@@ -25,6 +26,50 @@ function readAll(dir) {
   };
   walk(path.join(ROOT, dir));
   return parts.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// 运行时断言帮助（门禁②同款 build 树，调用 ctest）
+// ---------------------------------------------------------------------------
+/** 跑一组 ctest 用例（-R 正则锚定），返回退出码 + 完整输出。 */
+function runCtest(nameRe) {
+  const r = spawnSync('ctest',
+    ['--test-dir', BUILD, '--output-on-failure', '-C', 'Debug', '-R', nameRe, '-V'],
+    { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
+  return { status: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
+}
+
+/** gtest 单条用例是否通过（输出里出现 `[       OK ] <case>`）。 */
+function gtestOk(out, gtestCase) {
+  return out.includes(`[       OK ] ${gtestCase}`);
+}
+
+/** 从 ctest 输出里抽出实际跑过的 gtest 用例名（`[       OK ] <suite>.<case>`）。 */
+function gtestCaseNames(out) {
+  const names = [];
+  const re = /^\s*\[\s*(?:OK|PASSED)\s*\]\s+(\S+)/gm;
+  let m;
+  while ((m = re.exec(out)) !== null) names.push(m[1]);
+  return names;
+}
+
+/** gtestOk 的失败消息：带上实际跑过的用例名。 */
+function gtestMissing(out, gtestCase) {
+  const actual = gtestCaseNames(out);
+  const hint = actual.length
+    ? `\n实际跑过的用例名：\n  ${actual.join('\n  ')}`
+    : '\n（输出里没解析出任何 gtest 用例名 —— 二进制可能没跑起来）';
+  return `用例 "${gtestCase}" 未跑出 OK${hint}`;
+}
+
+// AC6/AC7 共用同一次 ctest 运行：camera_capture_tests 是整二进制运行，
+// 输出里含全部 gtest 用例的 `[       OK ]`。node:test 默认顺序执行，惰性记忆安全。
+const cameraRun = { status: -1, out: '' };
+function runCameraSuite() {
+  if (cameraRun.status === -1) {
+    Object.assign(cameraRun, runCtest('^camera_capture_tests$'));
+  }
+  return cameraRun;
 }
 
 // 验收标准 1：变更通知存在，且能在单测里用假后端制造「移除 → 加入」被接缝看见。
@@ -59,9 +104,19 @@ test("AC5：MF / AVFoundation / V4L2 三后端各有移除与恢复路径（静�
         assert.match(src, /V4L2|v4l2/i);
       });
 
-test("AC6：拔掉 → 错误回调被调用一次、引擎不卡（单测用假后端模拟）。", { todo: '运行时验收，实现时补' }, () => {});
+test('AC6：拔掉 → 错误回调被调用一次、引擎不卡（单测用假后端模拟）。', () => {
+        const res = runCameraSuite();
+        assert.equal(res.status, 0,
+            `camera_capture_tests 未通过（exit=${res.status}）：\n${res.out}`);
+        assert.ok(gtestOk(res.out, 'CameraHotplug.DeviceRemovalReportsErrorOnceAndStops'), gtestMissing(res.out, 'CameraHotplug.DeviceRemovalReportsErrorOnceAndStops'));
+      });
 
-test("AC7：插回 → 重新打开成功、帧恢复（单测：第二次 open 成功且首帧到达）。", { todo: '运行时验收，实现时补' }, () => {});
+test('AC7：插回 → 重新打开成功、帧恢复（单测：第二次 open 成功且帧恢复）。', () => {
+        const res = runCameraSuite();
+        assert.equal(res.status, 0,
+            `camera_capture_tests 未通过（exit=${res.status}）：\n${res.out}`);
+        assert.ok(gtestOk(res.out, 'CameraHotplug.ReopenAfterRemovalResumesFrames'), gtestMissing(res.out, 'CameraHotplug.ReopenAfterRemovalResumesFrames'));
+      });
 
 // ─── 写集边界（ADR-075）：① 越界检查用历史读，② 产物检查用状态读 ────────────────
 //

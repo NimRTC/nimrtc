@@ -77,8 +77,18 @@ function changedFiles() {
   const changed = new Set();
   for (const f of gitOut(['diff', 'HEAD', '--name-only'])) changed.add(f);
   for (const f of gitOut(['ls-files', '--others', '--exclude-standard'])) changed.add(f);
+  // Only commits *this slice* authored count as "mine": those reachable
+  // from HEAD but not from the version branch the slice was cut from.
+  // Scanning --all would attribute the spec-freeze skeleton commit
+  // ("docs(spec): v4 three-slice specs frozen with materialised
+  // acceptance") to this slice — it carries `Refs-Slice: v4-n2-ice-tcp`
+  // because it materialised the n2 skeleton, but its diff also holds the
+  // d4 / d5 skeletons, which are not in this slice's write-set.  Restricting
+  // the range to the slice's own commits (merge-base(version/v4)..HEAD)
+  // reads the *implementation's* history rather than the version branch's.
+  const base = gitOut(['merge-base', 'HEAD', 'refs/heads/version/v4'])[0] || 'HEAD';
   const raw = (
-    spawnSync('git', ['log', '--format=%H%x00%B%x00', '--all'], { cwd: ROOT, encoding: 'utf8' }).stdout || ''
+    spawnSync('git', ['log', '--format=%H%x00%B%x00', '--no-merges', `${base}..HEAD`], { cwd: ROOT, encoding: 'utf8' }).stdout || ''
   ).split('\0');
   for (let i = 0; i + 1 < raw.length; i += 2) {
     const hash = raw[i].trim();
@@ -96,7 +106,7 @@ test('写集边界：规格在树上（用状态读，不绑基点）', () => {
 });
 
 test('写集边界：改动没有跑出写集（用历史读）', () => {
-  const allowed = ["^src/modules/ice/","^src/modules/sdp/src/(parser|munger)\\\\.cpp$"].map((s) => new RegExp(s, 'i'));
+  const allowed = ["^src/modules/ice/","^src/modules/sdp/src/(parser|munger)\\.cpp$"].map((s) => new RegExp(s, 'i'));
   const violating = [...changedFiles()].filter((f) => {
     if (f.startsWith('src/')) return !allowed.some((re) => re.test(f));
     if (f.startsWith('tests/acceptance/')) return f.split('/')[2] !== ID;

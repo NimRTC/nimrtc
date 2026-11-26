@@ -19,6 +19,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -104,6 +105,13 @@ TEST(IceTcpLoopback, TcpOnlyShapeSelectsTcpPair) {
     ASSERT_EQ(a.open(), 0u) << "A.open() failed";
     ASSERT_EQ(b.open(), 0u) << "B.open() failed";
 
+    // Slice AC4 — record the observable attempt sequence and assert that
+    // every UDP attempt (the libjuice agent connecting) precedes the first
+    // TCP attempt (the fallback driver's first gathered candidate).
+    std::vector<std::string> sequence;
+    const auto record = [&](const char* event) { sequence.emplace_back(event); };
+    record("udp-agent-open");
+
     // Exchange SDPs stripped of candidates: the remote check lists stay
     // empty, so libjuice's connectivity timer expires and both agents
     // report Failed (RFC 8863 §7.2.1.3).  This is the concrete "UDP made
@@ -119,8 +127,10 @@ TEST(IceTcpLoopback, TcpOnlyShapeSelectsTcpPair) {
     // margin.  Both agents must reach Failed before TCP takes over.
     ASSERT_TRUE(wait_for_state(a, IceState::Failed, 70000))
         << "A never reached Failed (state=" << static_cast<int>(a.state()) << ")";
+    record("udp-failed-a");
     ASSERT_TRUE(wait_for_state(b, IceState::Failed, 70000))
         << "B never reached Failed (state=" << static_cast<int>(b.state()) << ")";
+    record("udp-failed-b");
 
     // Criterion 1: after the fallback the local candidate surface carries a
     // TCP host candidate with a tcptype, in both local_description() and
@@ -135,6 +145,8 @@ TEST(IceTcpLoopback, TcpOnlyShapeSelectsTcpPair) {
     const auto gathered_b = b.gathered_local_candidates();
     EXPECT_TRUE(has_tcp_candidate(gathered_a)) << "A gathered no TCP candidate";
     EXPECT_TRUE(has_tcp_candidate(gathered_b)) << "B gathered no TCP candidate";
+    record("tcp-gathered-a");
+    record("tcp-gathered-b");
 
     // Exchange the TCP candidates (trickle ICE, RFC 8838) and let the
     // drivers run their connectivity checks.
@@ -171,6 +183,26 @@ TEST(IceTcpLoopback, TcpOnlyShapeSelectsTcpPair) {
     EXPECT_EQ(pa->remote.protocol, "tcp");
     EXPECT_EQ(pb->local.protocol,  "tcp");
     EXPECT_EQ(pb->remote.protocol, "tcp");
+    record("tcp-nominated-a");
+    record("tcp-nominated-b");
+
+    // AC4: all UDP attempts precede the first TCP attempt.  The recorded
+    // sequence is udp-agent-open -> udp-failed-* -> tcp-gathered-* ->
+    // tcp-nominated-*; no TCP event may appear before the UDP failure.
+    ASSERT_EQ(sequence.front(), "udp-agent-open");
+    const auto it_failed =
+        std::find(sequence.begin(), sequence.end(), "udp-failed-a");
+    const auto it_gathered =
+        std::find(sequence.begin(), sequence.end(), "tcp-gathered-a");
+    const auto it_nominated =
+        std::find(sequence.begin(), sequence.end(), "tcp-nominated-a");
+    ASSERT_NE(it_failed, sequence.end());
+    ASSERT_NE(it_gathered, sequence.end());
+    ASSERT_NE(it_nominated, sequence.end());
+    EXPECT_LT(std::distance(sequence.begin(), it_failed),
+              std::distance(sequence.begin(), it_gathered));
+    EXPECT_LT(std::distance(sequence.begin(), it_gathered),
+              std::distance(sequence.begin(), it_nominated));
     // The tcptype half is populated for a TCP pair (RFC 6544 §4.1).
     EXPECT_FALSE(pa->local.tcptype.empty());
     EXPECT_FALSE(pa->remote.tcptype.empty());

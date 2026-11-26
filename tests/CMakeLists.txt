@@ -3926,3 +3926,42 @@ if(NIMRTC_BUILD_TESTS)
     endif()
 endif()
 
+# ---------------------------------------------------------------------------
+# v1-rtcp-processor-collaborator — the engine's RTCP behaviour
+# collaborator.
+#
+# The test compiles the engine's *private* header directory into its
+# include path, exactly as `test_rtp_packetizer` does.  That directory
+# is not installed and is not on the public surface (constraint L4).
+# ---------------------------------------------------------------------------
+add_executable(test_engine_rtcp_processor
+    test_engine_rtcp_processor.cpp
+    # The TUs under test, compiled straight into the test.  The
+    # collaborator is engine-private and the test is its unit test, so
+    # pulling the objects in directly is both simpler and more precise
+    # than linking the whole engine library (which would drag in the
+    # transport stack, the DTLS backend and the default-registrar
+    # table, none of which the test touches).  The feedback guard is
+    # compiled too: the processor composes it.
+    "${CMAKE_SOURCE_DIR}/src/engine/src/rtcp_processor.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_feedback_guard.cpp")
+target_link_libraries(test_engine_rtcp_processor PRIVATE
+    nimrtc::core
+    nimrtc::rtp
+    GTest::gtest_main)
+target_include_directories(test_engine_rtcp_processor PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_engine_rtcp_processor PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_engine_rtcp_processor LENIENT)
+add_test(NAME test_engine_rtcp_processor
+    COMMAND $<TARGET_FILE:test_engine_rtcp_processor>)
+set_tests_properties(test_engine_rtcp_processor PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_rtcp_processor
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()
+

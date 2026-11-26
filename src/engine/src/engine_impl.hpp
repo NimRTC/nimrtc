@@ -111,6 +111,7 @@
 #include "engine_timeline_state.hpp"
 #include "engine_video_state.hpp"
 #include "engine_xr_state.hpp"
+#include "rtcp_processor.hpp"   // RTCP behaviour collaborator (v1-rtcp-processor-collaborator)
 #include "video_codec_config.hpp"
 #include "video_negotiation.hpp"
 #include "video_stats_bridge.hpp"
@@ -169,7 +170,6 @@
 // any of these; consumers only need the plugin interfaces.
 #include <nimrtc/sdp/session_description.hpp>
 #include <nimrtc/rtp/packet.hpp>
-#include <nimrtc/rtp/rtcp.hpp>          // RTCP demux (v1.2.0 M1, F1)
 #include <nimrtc/rtp/timeline.hpp>     // ADR-017 cross-end timeline seam
 #include <nimrtc/audio3a/audio3a.hpp>
 // The video-quality statistics bridge (Phase 4.2 / D2).  The bridge makes
@@ -316,6 +316,7 @@ struct NimRTCEngine::Impl {
     // *authority* on what may be sent (RFC 3611 §5.1, RFC 5104 §7.2),
     // and they only make sense together with the state they gate.
     detail::XrState xr;
+    detail::RtcpProcessor rtcp_processor;   // RTCP behaviour (v1-rtcp-processor-collaborator)
 
     // ---- The feature-scoped state --------------------------------------
     //

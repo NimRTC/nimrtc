@@ -163,6 +163,16 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **RTCP 行为收进 `RtcpProcessor` 协作类，行为不变（v1-rtcp-processor-collaborator）。**
+  `engine_media.cpp` 不再既管音视频又管 RTCP：接收端序列 / jitter 记账
+  （RFC 3550 A.1）、接收报告（§6.4.2）、入站解复用、XR / TMMBR 编码
+  （RFC 3611 / RFC 5104）与视频反馈排队，全部收进
+  `src/engine/src/rtcp_processor.{hpp,cpp}`；`engine_rtcp.cpp` /
+  `engine_rtcp_xr.cpp` 缩减为引擎转发桩。具体 `rtp::` RTCP 类型只在
+  `rtcp_processor.cpp` 里命名（ADR-025 Decision 4 的 RTCP 半边，
+  `tools/check_engine_layering.py` 守则化）。wire 格式、cadence、计数语义
+  与 SRTCP 保护路径均未改动。
+
 - **`tools/check_workflow_powershell.py` — a guard against PowerShell
   syntax errors in workflow steps.**
   The YAML parses and the script reads as valid text, so a

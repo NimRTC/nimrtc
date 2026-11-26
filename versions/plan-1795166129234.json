@@ -337,7 +337,7 @@
       "dependsOn": [
         "v4"
       ],
-      "description": "波 2：模块内 —— 只在各自模块里加能力，不碰 engine.hpp 的公开面（N2/D4/D5 已在 v4 排定，这里不重复）。",
+      "description": "引擎协作类拆分（ADR-025 目标形态）+ 国密 SRTP。剩余补充项 A1/A2/A4/A5-A8 在此版本落地；A8 需改 engine.hpp 公开面，单独评审。(ADR-078)",
       "slices": [
         {
           "id": "v5-n6-conference-sample",
@@ -350,6 +350,62 @@
             "CHANGELOG.md"
           ],
           "specPath": "specs/slices/v5-n6-conference-sample.md",
+          "state": "completed"
+        },
+        {
+          "id": "v1-rtcp-processor-collaborator",
+          "module": "引擎 (engine)",
+          "title": "A3: RtcpProcessor 协作类（RTCP 行为收口）",
+          "writes": [
+            "src/engine/src/rtcp_processor.hpp",
+            "src/engine/src/rtcp_processor.cpp",
+            "src/engine/src/engine_rtcp.cpp",
+            "src/engine/src/engine_rtcp_xr.cpp",
+            "src/engine/src/engine_media.cpp",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/src/engine_impl.hpp",
+            "src/engine/CMakeLists.txt",
+            "tools/check_engine_layering.py",
+            "tests/test_engine_rtcp_processor.cpp",
+            "tests/CMakeLists.txt",
+            "tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs",
+            "CHANGELOG.md",
+            "specs/slices/v1-rtcp-processor-collaborator.md"
+          ],
+          "specPath": "specs/slices/v1-rtcp-processor-collaborator.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-gm-srtp-suite",
+          "module": "SRTP (modules/srtp)",
+          "title": "A5: SecuritySuite::Sm4Gcm 枚举值",
+          "writes": [
+            "src/modules/srtp/include/nimrtc/srtp/srtp.hpp",
+            "CHANGELOG.md",
+            "specs/slices/v1-gm-srtp-suite.md"
+          ],
+          "specPath": "specs/slices/v1-gm-srtp-suite.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-transport-manager-collaborator",
+          "module": "引擎 (engine)",
+          "title": "A4: TransportManager 协作类（ICE/DTLS/SRTP 编排收口）",
+          "writes": [
+            "src/engine/src/transport_manager.hpp",
+            "src/engine/src/transport_manager.cpp",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/src/engine_impl.hpp",
+            "src/engine/src/engine_session_state.hpp",
+            "src/engine/CMakeLists.txt",
+            "tools/check_engine_layering.py",
+            "tests/test_engine_transport_manager.cpp",
+            "tests/CMakeLists.txt",
+            "tests/acceptance/v1-transport-manager-collaborator/acceptance.test.cjs",
+            "CHANGELOG.md",
+            "specs/slices/v1-transport-manager-collaborator.md"
+          ],
+          "specPath": "specs/slices/v1-transport-manager-collaborator.md",
           "state": "draft"
         }
       ],

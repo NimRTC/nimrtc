@@ -284,7 +284,7 @@
         }
       ],
       "integrationTestDir": "tests/version/v4",
-      "status": "in_progress",
+      "status": "integrated",
       "baseCommit": "e9388dcd7e0817ebdd6b151e7e99d25d8b6b6a40"
     },
     {
@@ -294,39 +294,6 @@
       ],
       "description": "波 2：模块内 —— 只在各自模块里加能力，不碰 engine.hpp 的公开面（N2/D4/D5 已在 v4 排定，这里不重复）。",
       "slices": [
-        {
-          "id": "v5-d3-default-device-policy",
-          "module": "device",
-          "title": "D3：引擎交付 default device policy（不再由样例实现）",
-          "writes": [
-            "src/modules/device/**",
-            "src/engine/src/engine_media.cpp",
-            "src/engine/include/nimrtc/engine/engine.hpp",
-            "examples/remote-desktop/**",
-            "tests/acceptance/v5-d3-default-device-policy/**",
-            "specs/slices/v5-d3-default-device-policy.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v5-d3-default-device-policy.md",
-          "state": "draft"
-        },
-        {
-          "id": "v5-d1-engine-audio-device",
-          "module": "audio",
-          "title": "D1：引擎零引用音频设备 → 接上音频采集/播放设备",
-          "writes": [
-            "src/engine/src/engine_media.cpp",
-            "src/engine/src/engine.cpp",
-            "src/engine/include/nimrtc/engine/engine.hpp",
-            "src/modules/audio_rx/**",
-            "src/modules/audio_tx/**",
-            "tests/acceptance/v5-d1-engine-audio-device/**",
-            "specs/slices/v5-d1-engine-audio-device.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v5-d1-engine-audio-device.md",
-          "state": "draft"
-        },
         {
           "id": "v5-n6-conference-sample",
           "module": "examples",
@@ -339,125 +306,9 @@
           ],
           "specPath": "specs/slices/v5-n6-conference-sample.md",
           "state": "draft"
-        },
-        {
-          "id": "v5-n9-macos-install",
-          "module": "cmake/ci",
-          "title": "N9：macOS 腿补 NIMRTC_INSTALL=ON 与 downstream find_package 证据",
-          "writes": [
-            ".github/workflows/ci.yml",
-            "cmake/**",
-            "tests/acceptance/v5-n9-macos-install/**",
-            "specs/slices/v5-n9-macos-install.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v5-n9-macos-install.md",
-          "state": "draft"
         }
       ],
       "integrationTestDir": "tests/version/v5",
-      "status": "planned"
-    },
-    {
-      "version": "v6",
-      "dependsOn": [
-        "v5"
-      ],
-      "description": "波 3：engine.hpp 公开面 —— 先立 N4 词汇，再接线 N3/N7/N8/D7/D6（同区域，必须顺序做）。",
-      "slices": [
-        {
-          "id": "v6-n4-failure-vocab",
-          "module": "transport",
-          "title": "N4：ICE/TURN 失败与传输词汇进统计面",
-          "writes": [
-            "src/engine/src/engine_transport_stats.cpp",
-            "src/engine/include/nimrtc/engine/engine.hpp",
-            "src/engine/tests/test_engine_transport_stats.cpp",
-            "tests/acceptance/v6-n4-failure-vocab/**",
-            "specs/slices/v6-n4-failure-vocab.md",
-            "docs/api/engine_api.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-n4-failure-vocab.md",
-          "state": "draft"
-        },
-        {
-          "id": "v6-n3-reconnect-policy",
-          "module": "engine",
-          "title": "N3：引擎自带的自动重连策略（5s 宽限 / 1-2-4-8s 退避 / 5 次每 10min）",
-          "writes": [
-            "src/engine/src/engine.cpp",
-            "src/engine/src/engine_ice_recovery.**",
-            "tests/acceptance/v6-n3-reconnect-policy/**",
-            "specs/slices/v6-n3-reconnect-policy.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-n3-reconnect-policy.md",
-          "state": "draft"
-        },
-        {
-          "id": "v6-n7-turn-credentials",
-          "module": "engine",
-          "title": "N7：turn_credentials / 凭据 provider 接缝",
-          "writes": [
-            "src/engine/src/engine.cpp",
-            "src/modules/ice/**",
-            "tests/acceptance/v6-n7-turn-credentials/**",
-            "specs/slices/v6-n7-turn-credentials.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-n7-turn-credentials.md",
-          "state": "draft"
-        },
-        {
-          "id": "v6-n8-path-change-report",
-          "module": "engine",
-          "title": "N8：本端路径变化上报（旧 pair → 新 pair → 原因）",
-          "writes": [
-            "src/engine/src/engine_transport.cpp",
-            "src/engine/src/engine.cpp",
-            "tests/acceptance/v6-n8-path-change-report/**",
-            "specs/slices/v6-n8-path-change-report.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-n8-path-change-report.md",
-          "state": "draft"
-        },
-        {
-          "id": "v6-d7-call-state",
-          "module": "engine",
-          "title": "D7：call-state 回调 + 失败枚举 + 生命周期 start/stop/hangup",
-          "writes": [
-            "src/engine/src/engine_call_state.**",
-            "src/engine/src/engine.cpp",
-            "src/engine/src/engine_transport.cpp",
-            "src/engine/src/engine_session_state.hpp",
-            "tests/acceptance/v6-d7-call-state/**",
-            "specs/slices/v6-d7-call-state.md",
-            "docs/adr/ADR-035-call-state-surface.md",
-            "docs/api/engine_api.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-d7-call-state.md",
-          "state": "draft"
-        },
-        {
-          "id": "v6-d6-connectivity-profile",
-          "module": "engine",
-          "title": "D6：connectivity_profile 配置词汇与默认策略收口（N1/N2/N3 落地后才有意义）",
-          "writes": [
-            "src/engine/src/engine.cpp",
-            "src/engine/include/nimrtc/engine/engine.hpp",
-            "src/modules/ice/**",
-            "tests/acceptance/v6-d6-connectivity-profile/**",
-            "specs/slices/v6-d6-connectivity-profile.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-d6-connectivity-profile.md",
-          "state": "draft"
-        }
-      ],
-      "integrationTestDir": "tests/version/v6",
       "status": "planned"
     }
   ],

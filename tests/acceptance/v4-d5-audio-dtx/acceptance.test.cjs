@@ -86,7 +86,7 @@ test('写集边界：规格在树上（用状态读，不绑基点）', () => {
 });
 
 test('写集边界：改动没有跑出写集（用历史读）', () => {
-  const allowed = ["^src/modules/audio_rx/","^src/modules/opus/src/opus\\\\.cpp$"].map((s) => new RegExp(s, 'i'));
+  const allowed = ["^src/modules/audio_rx/","^src/modules/opus/src/opus\\.cpp$"].map((s) => new RegExp(s, 'i'));
   const violating = [...changedFiles()].filter((f) => {
     if (f.startsWith('src/')) return !allowed.some((re) => re.test(f));
     if (f.startsWith('tests/acceptance/')) return f.split('/')[2] !== ID;

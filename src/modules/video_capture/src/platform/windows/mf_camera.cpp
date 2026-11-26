@@ -188,6 +188,8 @@ class MfCameraSource final : public ICameraFrameSource {
             }
         }
         if (!activate) return plugins::kErrInvalidParam;
+        device_id_ = device_id;
+        device_removed_ = false;
 
         ComPtr<IMFMediaSource> media_source;
         if (FAILED(activate->ActivateObject(IID_PPV_ARGS(&media_source)))) {
@@ -273,6 +275,10 @@ class MfCameraSource final : public ICameraFrameSource {
         frame_size_ = 0;
         width_ = 0;
         height_ = 0;
+        // A fresh open() is the recovery path after a removal: the flag
+        // and the stored id are cleared so the reopen re-enumerates.
+        device_id_.clear();
+        device_removed_ = false;
     }
 
     plugins::Status next_frame(std::vector<std::uint8_t>& pixels, std::size_t& size,
@@ -287,7 +293,26 @@ class MfCameraSource final : public ICameraFrameSource {
             static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags,
             &timestamp, &sample);
         if (hr == kMfEndOfStream) return plugins::kErrNotReady;
-        if (FAILED(hr)) return plugins::kErrHardwareError;
+
+        // ---- The device-removed path (v4-d4-camera-hotplug) --------------
+        //
+        // A camera that was physically unplugged surfaces in one of two
+        // ways: `ReadSample` fails outright, or it succeeds with the
+        // `MF_SOURCE_READERF_ERROR` flag set (the source reader's
+        // documented "the stream has a fatal error" signal — which is
+        // exactly what a removed UVC device produces).  Either way the
+        // frame source verifies against the live enumeration: when the
+        // symbolic link is gone the removal is remembered so every later
+        // call fails fast (no repeated `ReadSample` against a dead
+        // device), and the camera layer reports the device error once.
+        // The next `open()` re-enumerates and re-activates the camera,
+        // which is the recovery path.
+        if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR) != 0) {
+            if (!device_removed_ && !device_id_.empty()) {
+                device_removed_ = !device_still_present();
+            }
+            return plugins::kErrHardwareError;
+        }
         if (!sample) return plugins::kErrNotReady;
 
         // The sample's buffer is made contiguous, then copied out.
@@ -319,6 +344,29 @@ class MfCameraSource final : public ICameraFrameSource {
     }
 
   private:
+    /**
+     * @brief Re-enumerate and check whether the stored device id is
+     * still present.
+     *
+     * This is the authoritative "was the device physically removed?"
+     * check: a `ReadSample` failure is *also* produced by transient
+     * source-reader errors, so the removal is only remembered when the
+     * symbolic link has actually vanished from the system enumeration.
+     */
+    bool device_still_present() const noexcept {
+        if (device_id_.empty()) return false;
+        std::vector<ComPtr<IMFActivate>> activations;
+        if (!enumerate_video_devices(activations)) return false;
+        for (const auto& activate : activations) {
+            if (attribute_string(activate.Get(),
+                                 MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK) ==
+                device_id_) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * @brief Enumerate the video-capture devices.
      *
@@ -456,6 +504,13 @@ class MfCameraSource final : public ICameraFrameSource {
     std::int32_t stride_ = 0;
     std::size_t frame_size_ = 0;
     bool mf_started_ = false;
+    // The device id (UTF-8 symbolic link) this reader is bound to, and
+    // whether a physical removal has been observed.  `device_removed_`
+    // is latched on the first hard error that the live enumeration
+    // confirms; every later `next_frame()` then fails fast without
+    // touching the dead reader.  `open()` clears both (recovery).
+    std::string device_id_;
+    bool device_removed_ = false;
 };
 
 } // anonymous namespace

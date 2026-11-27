@@ -38,6 +38,8 @@
 #include "engine_feedback_state.hpp"   // detail::FeedbackState (type only)
 #include "engine_security_state.hpp"   // detail::SecurityState (type only)
 #include "engine_session_state.hpp"    // detail::SessionState (type only)
+#include "engine_xr_state.hpp"         // detail::XrState (type only)
+#include "engine_video_state.hpp"      // detail::VideoState (type only)
 
 #include <nimrtc/engine/engine.hpp>               // EngineConfig / EngineErrorCallback /
                                                   // EnginePeerRestartCallback / IceCandidatePairInfo
@@ -49,6 +51,8 @@
 #include <nimrtc/plugins/ice_transport.hpp>   // plugins::IICETransport
 #include <nimrtc/plugins/net_feedback.hpp>    // plugins::INetFeedback
 #include <nimrtc/plugins/scheduler.hpp>       // plugins::IScheduler
+#include <nimrtc/plugins/video_bitrate_controller.hpp>  // plugins::IVideoBitrateController
+#include <nimrtc/plugins/video_codec.hpp>     // plugins::IVideoCodec
 #include <nimrtc/plugins/xr_report.hpp>       // plugins::IXrReport
 
 // Forward declarations only — the header must not drag in the concrete
@@ -113,6 +117,34 @@ public:
         std::unique_ptr<plugins::INetFeedback>& net_feedback,
         std::unique_ptr<plugins::IXrReport>& xr_report,
         std::unique_ptr<plugins::IScheduler>& scheduler) noexcept;
+
+    // ---- Pacing / bitrate allocation (v1-transport-manager-pacing) ------
+    //
+    // The engine members these methods used to reach (`config_`,
+    // `scheduler_`, `bwe_`, `audio_bitrate_current_bps_`,
+    // `video_bitrate_controller_`, `video_codec_`) are passed in as
+    // parameters by the forwarding stubs in `engine_transport.cpp` (A4b2's
+    // "参数传入" pattern).  `impl_->xr` / `impl_->video_state` ride the same
+    // path: the injected-constructor contract is frozen by A4b1 (the pimpl
+    // holds exactly five references), so the state stays in the engine's
+    // `Impl` and is handed over per call — the spec §二's preferred fallback.
+    // The `unique_ptr` slots are references so the reset performed here
+    // writes back to the engine's copies.
+    void update_pacing_rates(
+        const EngineConfig& config,
+        std::unique_ptr<plugins::IScheduler>& scheduler,
+        std::unique_ptr<plugins::IBwe>& bwe,
+        int audio_bitrate_current_bps,
+        detail::XrState& xr) noexcept;
+    void feed_video_measured_bitrate(
+        std::unique_ptr<plugins::IVideoBitrateController>& controller,
+        detail::VideoState& video_state) noexcept;
+    void compute_video_stream_shares(
+        std::uint32_t estimate,
+        const EngineConfig& config,
+        std::unique_ptr<plugins::IVideoCodec>& video_codec,
+        detail::XrState& xr,
+        detail::VideoState& video_state) noexcept;
 
     // ---- transport strategy / session ----
     std::uint32_t init_transport_strategy(

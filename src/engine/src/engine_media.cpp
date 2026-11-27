@@ -19,6 +19,11 @@
 // is the session's *reserved* stream.
 #include "bandwidth_allocation.hpp"
 
+// v1-transport-manager-pacing (A4b4): the audio bitrate ceiling rule,
+// now shared by the audio adaptation and the TransportManager pacing
+// split — one implementation, the two cannot drift.
+#include "engine_audio_bitrate_ceiling.hpp"
+
 // Remote-desktop plan B12 / B13: the ONE place the engine computes the
 // encoder's parameter set.
 #include "engine_video_params.hpp"
@@ -55,14 +60,6 @@ using detail::ConversionKind;
 using detail::stage_source_frame;
 
 namespace {
-
-/** Default audio encoder bitrate for a mono stream, in bits per second.
- *
- *  The engine is the policy layer for the audio path, so it owns the
- *  default bitrate the codec plugin is configured with.  32 kbps is the
- *  mono number every browser negotiates; 64 kbps is the stereo one. */
-constexpr int kDefaultAudioBitrateMonoBps   = 32000;
-constexpr int kDefaultAudioBitrateStereoBps = 64000;
 
 /** Size of the SRTP authentication tag (RFC 3711 §3.5 — the default
  *  AES_CM_128_HMAC_SHA1_80 profile appends a 10-byte tag).
@@ -3206,10 +3203,10 @@ void NimRTCEngine::flush_video_feedback() noexcept {
 // its statistics survive the step.
 
 int NimRTCEngine::resolve_audio_bitrate_ceiling() const noexcept {
-    if (config_.audio_bitrate_bps > 0) return config_.audio_bitrate_bps;
-    // The codec default: 32 kbps for mono, 64 kbps for stereo.
-    return config_.pcm_channels >= 2 ? kDefaultAudioBitrateStereoBps
-                                     : kDefaultAudioBitrateMonoBps;
+    // The rule lives in one place (engine_audio_bitrate_ceiling.cpp),
+    // shared with the TransportManager pacing split — the two cannot
+    // drift (v1-transport-manager-pacing, A4b4).
+    return detail::resolve_audio_bitrate_ceiling(config_);
 }
 
 void NimRTCEngine::maybe_update_audio_bitrate() noexcept {

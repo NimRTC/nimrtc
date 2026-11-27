@@ -143,6 +143,10 @@ add_library(nimrtc_engine STATIC
     # A4b (v1-transport-manager-wireup) moves the behaviour out of
     # engine_transport.cpp into these methods.
     src/transport_manager.cpp
+    # v1-transport-manager-pacing (A4b4): the audio bitrate ceiling rule —
+    # a free function shared by the engine's audio adaptation and the
+    # TransportManager pacing split, so the two cannot drift.
+    src/engine_audio_bitrate_ceiling.cpp
 
     # Remote-desktop plan A10: the capture -> engine pump.  The engine
     # pops the capture device's bounded queue on its tick thread and

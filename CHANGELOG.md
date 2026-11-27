@@ -94,6 +94,18 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   以参数或 `std::function` 钩子传入（A4b2 的「参数传入」模式）。`engine_impl.hpp`
   与公共头 `engine.hpp` 零改动。
 
+- **tick() 收口 + TransportManager 分层守则（v1-transport-manager-tick，
+  A4b6）。** 只搬家，**行为不变**：`tick()` 里最后三个 transport 步骤
+  （`push_bwe_estimate_to_scheduler` / `compute_video_stream_shares_from_bwe`
+  / `drain_scheduler`）改为委托 `detail::TransportManager`，`tick()` 体
+  406 → 254 行（-37%）；`engine_transport.cpp` 的其余 transport 成员全部
+  为**纯转发桩**或引擎侧入口。分层守则落地到
+  `tools/check_engine_layering.py`：具体后端类型（`ice::IceTransport` /
+  `DtlsSessionWolfSSL` / `DtlsSession` / `SrtpContext`）只能命名于
+  `transport_manager.cpp`（只扫 `.cpp`，`.hpp` 前置声明豁免；唯一豁免
+  `engine_transport_stats.cpp` 的 `DtlsSession`）。`engine_impl.hpp` 与
+  公共头 `engine.hpp` 零改动。
+
 ### Fixed
 
 - **The build wrote its DTLS test certificate into a vendored submodule,

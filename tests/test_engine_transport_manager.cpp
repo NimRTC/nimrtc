@@ -572,8 +572,19 @@ public:
     void enqueue_owned(plugins::Priority, std::vector<std::uint8_t>&&,
                        plugins::Addr) noexcept override {}
     int drain(int) noexcept override { return 0; }
-    int drain_with(int, plugins::DrainCallback) noexcept override { return 0; }
-    void on_bwe_update(std::uint32_t) noexcept override {}
+    int drain_with(int, plugins::DrainCallback cb) noexcept override {
+        ++drain_with_calls;
+        if (drive_drain) {
+            for (const auto& bytes : drain_packets) {
+                core::ByteSpan span{bytes.data(), bytes.size()};
+                if (!cb(plugins::Priority::kVideo, span)) break;
+            }
+        }
+        return 0;
+    }
+    void on_bwe_update(std::uint32_t bps) noexcept override {
+        bwe_updates.push_back(bps);
+    }
     void reset() noexcept override {}
     plugins::SchedulerStats stats() const noexcept override { return {}; }
     plugins::SchedulerConfig config() const noexcept override { return cfg_; }
@@ -592,6 +603,10 @@ public:
     }
     std::uint32_t pacing_rates[plugins::kPacedClassCount] = {0, 0, 0};
     int pacing_rate_calls = 0;
+    std::vector<std::uint32_t> bwe_updates;
+    int drain_with_calls = 0;
+    bool drive_drain = false;
+    std::vector<std::vector<std::uint8_t>> drain_packets;
 
 private:
     plugins::SchedulerConfig cfg_;
@@ -1565,6 +1580,274 @@ TEST(TransportManagerPacing, ComputeVideoStreamSharesZeroEstimateClearsTargets) 
     // not touched — the controller falls back to the raw estimate.
     EXPECT_TRUE(transport.feedback_state().pacing_allocation_.targets.empty());
     EXPECT_EQ(video_streams.default_share_bps, 12345u);
+}
+
+// ---------------------------------------------------------------------------
+// v1-transport-manager-tick (A4b6): the three tick() delegations.
+//
+// The tick() body kept the engine-level flow and delegated the three
+// transport-plane steps to TransportManager (push_bwe_estimate_to_scheduler /
+// compute_video_stream_shares_from_bwe / drain_scheduler).  These tests
+// drive the new seam directly and assert the behaviour the inlined tick()
+// used to have: the TMMBR-clamped BWE→scheduler push, the pre-clamped split
+// wrapper, and the Q5-gated scheduler drain.
+// ---------------------------------------------------------------------------
+
+TEST(TransportManagerTick, PushBweEstimateToSchedulerPushesUnclampedEstimate) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    XrState xr;
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+    auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+    rb->est.target_bitrate_bps = 1'000'000;
+
+    transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+
+    ASSERT_EQ(rs->bwe_updates.size(), 1u);
+    EXPECT_EQ(rs->bwe_updates[0], 1'000'000u);
+}
+
+TEST(TransportManagerTick, PushBweEstimateToSchedulerClampsToPeerTmmbrLimit) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    XrState xr;
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+    auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+    rb->est.target_bitrate_bps = 1'000'000;
+    xr.peer_tmmbr_limit_bps = 40'000;
+
+    transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+
+    // The peer's TMMBR limit is a hard cap, not a hint: the pacer never
+    // runs above it.
+    ASSERT_EQ(rs->bwe_updates.size(), 1u);
+    EXPECT_EQ(rs->bwe_updates[0], 40'000u);
+}
+
+TEST(TransportManagerTick, PushBweEstimateToSchedulerSkipsZeroOrNull) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    XrState xr;
+
+    // Zero estimate (no peer limit): reading it as "no bandwidth at all"
+    // would freeze the pacer, so nothing is pushed.
+    {
+        std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+        std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+        auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+        EXPECT_TRUE(rs->bwe_updates.empty());
+    }
+
+    // Zero estimate WITH a peer limit: the peer's limit takes over.
+    {
+        std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+        std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+        auto* rb = static_cast<RecordingBwe*>(bwe.get());
+        auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+        rb->est.target_bitrate_bps = 0;
+        xr.peer_tmmbr_limit_bps = 40'000;
+        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+        ASSERT_EQ(rs->bwe_updates.size(), 1u);
+        EXPECT_EQ(rs->bwe_updates[0], 40'000u);
+    }
+
+    // No estimator / no scheduler: there is nothing to read or push to.
+    {
+        std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+        auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+        std::unique_ptr<plugins::IBwe> bwe;
+        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+        EXPECT_TRUE(rs->bwe_updates.empty());
+    }
+    {
+        std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+        static_cast<RecordingBwe*>(bwe.get())->est.target_bitrate_bps = 1'000'000;
+        std::unique_ptr<plugins::IScheduler> scheduler;
+        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);  // no-op
+    }
+}
+
+TEST(TransportManagerTick, ComputeVideoStreamSharesFromBweSplitsLikeTheDirectCall) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    config.audio_bitrate_bps = 0;      // mono: default audio ceiling 32 kbps
+    config.pcm_channels = 1;
+    config.audio_bwe_share = 0.1;
+    config.audio_min_bitrate_bps = 8000;
+    XrState xr;
+    detail::VideoStreamSet video_streams;
+    video_streams.default_weight = 1;
+    std::unique_ptr<plugins::IVideoCodec> video_codec = std::make_unique<FakeVideoCodec>();
+    static_cast<FakeVideoCodec*>(video_codec.get())->cfg_.bitrate_bps = 200'000;
+    video_streams.streams.push_back(make_extra_stream("screen", 1, 0));
+    video_streams.streams.push_back(make_extra_stream("camera", 3, 0));
+
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    static_cast<RecordingBwe*>(bwe.get())->est.target_bitrate_bps = 1'000'000;
+
+    transport.compute_video_stream_shares_from_bwe(
+        bwe, config, video_codec, xr, video_streams);
+
+    // The wrapper only pre-clamps the budget from the BWE estimate, so with
+    // no peer limit it lands on the same split as the direct call: audio
+    // 32k, elastic 968k split 1:1:3.
+    const auto& alloc = transport.feedback_state().pacing_allocation_;
+    ASSERT_EQ(alloc.targets.size(), 4u);
+    EXPECT_EQ(alloc.targets[0], 32'000u);
+    EXPECT_EQ(video_streams.default_share_bps, 193'600u);
+    EXPECT_EQ(video_streams.streams[0]->share_bps, 193'600u);
+    EXPECT_EQ(video_streams.streams[1]->share_bps, 580'800u);
+}
+
+TEST(TransportManagerTick, ComputeVideoStreamSharesFromBweClampsBudgetToPeerLimit) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    config.audio_bitrate_bps = 0;
+    config.pcm_channels = 1;
+    config.audio_bwe_share = 0.1;
+    config.audio_min_bitrate_bps = 8000;
+    XrState xr;
+    xr.peer_tmmbr_limit_bps = 20'000;
+    detail::VideoStreamSet video_streams;
+    video_streams.default_weight = 1;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    static_cast<RecordingBwe*>(bwe.get())->est.target_bitrate_bps = 1'000'000;
+
+    transport.compute_video_stream_shares_from_bwe(
+        bwe, config, video_codec, xr, video_streams);
+
+    // The wrapper clamps the *budget* to the peer limit before the split:
+    // audio keeps its 8k floor out of the 20k budget, the elastic stream
+    // takes the remaining 12k.
+    const auto& alloc = transport.feedback_state().pacing_allocation_;
+    ASSERT_EQ(alloc.targets.size(), 2u);
+    EXPECT_EQ(alloc.targets[0], 8'000u);
+    EXPECT_EQ(video_streams.default_share_bps, 12'000u);
+}
+
+TEST(TransportManagerTick, ComputeVideoStreamSharesFromBweSkipsZeroEstimateAndNullBwe) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    XrState xr;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    // Zero estimate (no peer limit): no promise — targets cleared, shares
+    // untouched.
+    {
+        std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+        detail::VideoStreamSet video_streams;
+        video_streams.default_share_bps = 12345;
+        transport.compute_video_stream_shares_from_bwe(
+            bwe, config, video_codec, xr, video_streams);
+        EXPECT_TRUE(transport.feedback_state().pacing_allocation_.targets.empty());
+        EXPECT_EQ(video_streams.default_share_bps, 12345u);
+    }
+
+    // Null estimator: there is nothing to read the budget from.
+    {
+        std::unique_ptr<plugins::IBwe> bwe;
+        detail::VideoStreamSet video_streams;
+        video_streams.default_share_bps = 9999;
+        transport.compute_video_stream_shares_from_bwe(
+            bwe, config, video_codec, xr, video_streams);
+        EXPECT_TRUE(transport.feedback_state().pacing_allocation_.targets.empty());
+        EXPECT_EQ(video_streams.default_share_bps, 9999u);
+    }
+}
+
+TEST(TransportManagerTick, DrainSchedulerSendsDrainedPacketsOverIce) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    SessionState state;
+    ScriptedIce ice;
+    std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+    auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+    rs->drive_drain = true;
+    rs->drain_packets = {{0x80, 0x01, 0x02, 0x03}, {0x80, 0x04, 0x05, 0x06}};
+
+    transport.drain_scheduler(state, &ice, scheduler);
+
+    // Each drained packet is handed to ICE; the callback returns true so
+    // the scheduler keeps draining.
+    ASSERT_EQ(rs->drain_with_calls, 1);
+    EXPECT_EQ(ice.send_calls, 2);
+}
+
+TEST(TransportManagerTick, DrainSchedulerSkipsWhenSendBlockedOrNull) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    SessionState state;
+    ScriptedIce ice;
+    std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+    auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+    rs->drive_drain = true;
+    rs->drain_packets = {{0x80, 0x01, 0x02, 0x03}};
+
+    // Q5: once the transport is gone, no packet is drained at all.
+    state.ice_send_blocked.store(true);
+    transport.drain_scheduler(state, &ice, scheduler);
+    EXPECT_EQ(rs->drain_with_calls, 0);
+    EXPECT_EQ(ice.send_calls, 0);
+
+    // Null scheduler: a no-op.
+    state.ice_send_blocked.store(false);
+    std::unique_ptr<plugins::IScheduler> empty;
+    transport.drain_scheduler(state, &ice, empty);
+
+    // Null ICE with a driving scheduler: the callback refuses immediately,
+    // so nothing reaches the wire.
+    transport.drain_scheduler(state, nullptr, scheduler);
+    EXPECT_EQ(rs->drain_with_calls, 1);
+    EXPECT_EQ(ice.send_calls, 0);
 }
 
 // ---------------------------------------------------------------------------

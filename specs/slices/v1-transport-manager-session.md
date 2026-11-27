@@ -4,7 +4,7 @@
 
 **把 传输策略 / 会话 / DTLS 握手搬进 `TransportManager`。**
 
-A4 拆分序列的第 3 片。A4a（骨架）→ A4b1（状态）→ **本片** → A4b4（节奏/码率）。
+A4 拆分序列的第 2 片。A4a（骨架）→ A4b1（门面）→ **本片** → A4b3（BWE 调度）。
 
 **本片只搬 4 个函数**（`src/engine/src/engine_transport.cpp` 行 274–1044，起点行号以本 tree 实测为准）：
 
@@ -16,7 +16,7 @@ A4 拆分序列的第 3 片。A4a（骨架）→ A4b1（状态）→ **本片** 
 | 942 | `init_dtls_handshake` | `uint32_t NimRTCEngine::init_dtls_handshake() noexcept` |
 
 这 4 个函数用到的 `impl_` 字段：**`session_state`、`session`、`dtls`、`srtp`**
-—— 前两个已在 A4b1 搬进 `TransportManager` 的 pimpl（`session_state` 仍在 `Impl`，需按访问器取用）。
+—— 前两个由 A4b1 的窄访问器取用（`transport_session()` / `dtls_session()`）；`session_state` 仍在 `Impl`，需按访问器取用。
 
 ## 目标
 
@@ -36,7 +36,7 @@ A4 拆分序列的第 3 片。A4a（骨架）→ A4b1（状态）→ **本片** 
 
 显式**不写**：
 
-- 只读 `src/engine/src/engine_impl.hpp`（状态已在 A4b1 搬走，本片不再碰）
+- 只读 `src/engine/src/engine_impl.hpp`（状态不搬家，本片不碰）
 - 只读 `src/engine/src/engine_session_state.hpp`
 - 只读 `src/engine/src/engine.cpp`
 - 只读 `tools/check_engine_layering.py`（守则归 A4b6）
@@ -72,7 +72,7 @@ uint32_t NimRTCEngine::init_transport_strategy() noexcept {
 `NimRTCEngine::Impl`、不出现 `impl_->`。
 
 若搬移时发现还需要 A4b1 未提供的 `Impl` 字段，**在 §实施发现记录**，
-并按 A4b1 的「可写引用访问器」模式加访问器 —— **不得**为此把 `Impl&` 引进
+并按 A4b1 的「窄访问器」模式加访问器 —— **不得**为此把 `Impl&` 引进
 `src/engine/src/transport_manager.hpp`。
 
 ### 二、实施顺序（**强制**）
@@ -114,7 +114,7 @@ uint32_t NimRTCEngine::init_transport_strategy() noexcept {
 
 版本 `v5`。
 
-**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-state`（A4b1）
+**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-facade`（A4b1）
 、`v1-transport-manager-bwe`（A4b2）
 
 ## 实施发现

@@ -4,8 +4,7 @@
 
 **把 BWE（带宽估计）调度相关实现搬进 `TransportManager`。**
 
-A4 拆分序列的第 2 片。A4a（骨架）→ **本片** → A4b1（状态）→ A4b3（会话/DTLS）→
-A4b4（节奏码率）→ A4b5（ICE/入站/SRTP）→ A4b6（tick/守则）。
+A4 拆分序列的第 3 片。A4a（骨架）→ A4b1（门面）→ A4b2（会话/DTLS）→ **本片** → A4b4（节奏码率）。
 
 **本片只搬 3 个函数**（`src/engine/src/engine_transport.cpp` 行 14–273，起点行号以本 tree 实测为准）：
 
@@ -36,7 +35,7 @@ A4b4（节奏码率）→ A4b5（ICE/入站/SRTP）→ A4b6（tick/守则）。
 
 显式**不写**：
 
-- 只读 `src/engine/src/engine_impl.hpp`（状态已在 A4b1 搬走，本片不再碰）
+- 只读 `src/engine/src/engine_impl.hpp`（状态不搬家，本片不碰）
 - 只读 `src/engine/src/engine_session_state.hpp`
 - 只读 `src/engine/src/engine.cpp`
 - 只读 `tools/check_engine_layering.py`（守则归 A4b6）
@@ -68,7 +67,7 @@ void NimRTCEngine::init_bwe_scheduler() noexcept {
 **签名注意**：A4a 起草的 `init_bwe_scheduler()` / `feed_bwe_from_net_feedback()` /
 `shutdown_bwe_scheduler()` **不带 `SessionState&` 参数**（因为这三个函数只碰 `feedback`）。
 若搬移后发现还需要别的 `Impl` 字段（`impl_->` 里除 `feedback` 外的引用），
-**在 §实施发现记录**，并按 A4b1 的「可写引用访问器」模式加访问器 ——
+**在 §实施发现记录**，并按 A4b1 的「窄访问器」模式加访问器 ——
 **不得**为此把 `Impl&` 引进 `src/engine/src/transport_manager.hpp`。
 
 ### 二、实施顺序（**强制**）
@@ -111,7 +110,7 @@ void NimRTCEngine::init_bwe_scheduler() noexcept {
 
 版本 `v5`。
 
-**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-state`（A4b1）。
+**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-facade`（A4b1）。
 
 ## 实施发现
 

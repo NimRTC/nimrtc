@@ -2,288 +2,291 @@
 
 ## Summary
 
-**把 `NimRTCEngine::Impl` 里的传输栈状态搬进 `TransportManager` 的 pimpl，
-让 `src/engine/src/engine_impl.hpp` 腾出余量、让后续各搬移片不必再碰 `src/engine/src/engine_impl.hpp`。**
+**给 `TransportManager` 装上指向引擎传输状态的窄访问器，让后续各搬移片只碰两个文件。**
 
-这是 A4 的第三段拆分（A4a 骨架 → **A4b1 状态搬运** → A4b2..A4b6 逐段搬实现）。
+A4 拆分序列的第 1 片（A4a 骨架已合入 `version/v5` @ `6b88cbb7`）。
 
-**为什么要这么拆**：A4b 单片曾三次卡死（agent 反复 grep `impl_->` 引用、
-无限递归查询、零产出）。根因有二：
-1. A4a 起草的 12 个方法签名与真实 27 个 `NimRTCEngine::` 成员**对不上** ——
-   agent 必须先做完整对照才敢动手，一做就陷进去；
-2. 每片都要碰 `src/engine/src/engine_impl.hpp`，而它只有 400 行、**余量为零**。
+**本片不搬走任何状态**。它只做一件事：让 `TransportManager` 能**读到并改写**
+`Impl` 里的 5 个传输状态成员，方式是把这些成员的**引用**注入进去。
+之后每一片搬移（A4b2~A4b6）只需要改 `engine_transport.cpp`（把 `impl_->xxx`
+换成 `impl_->transport_manager.xxx()`）和 `transport_manager.cpp`（填实现），
+**其余 8 个引用这些成员的 TU 一行都不用动**。
 
-本片先把「搬状态」这件**一次性、纯机械**的事独立做完，后续各片就只碰
-`src/engine/src/engine_transport.cpp` + `src/engine/src/transport_manager.cpp` 两个文件。
+### 为什么是这个设计（与上一版规格的关键差异）
 
-## 现状核实（2026-11-27，`version/v5` @ `6b88cbb7`）
+上一版 A4b1 想把 5 个状态成员**搬进** `TransportManager` 的 pimpl。实测发现这不成立：
 
-`src/engine/src/engine_impl.hpp` 共 **401 行**（`tools/check_engine_layering.py` 的
-`STATE_HEADER_MAX_LINES = 400`，**已超 1 行**）。`struct NimRTCEngine::Impl` 在第 264 行起。
+`impl_->dtls` / `srtp` / `session` / `security` / `feedback` 在**9 个 TU** 里被引用 ——
+`engine.cpp`、`engine_control.cpp`、`engine_media.cpp`、`engine_signaling.cpp`、
+`engine_dtmf.cpp`、`engine_rtcp_xr.cpp`、`engine_timeline.cpp`、
+`engine_transport_stats.cpp`、`engine_video_streams.cpp`。
+其中 `engine_media.cpp` / `engine_video_streams.cpp` 属于**媒体平面**（A1/A2 的地盘）。
 
-传输相关成员（**本片要搬的**）：
+搬走它们 = 一次改 9 个文件、且跨到媒体平面 —— 既是巨量改动，又会与 A1/A2 撞车。
+更要命的是：写集只授权了 `engine_transport.cpp`，agent 撞上写集守卫后
+**没有合法的扩写集途径**（C9：写集是人批准的边界，agent 无权自扩），
+于是它转去逆向 Zelto 自己的实现（`pretool.js` / `runtime-guard.js`）想找后门，
+40 分钟预算全烧在这上面、零产出。**这是上一版规格的设计缺陷，不是 agent 的问题。**
 
-| 行 | 声明 | 类型来源 | 谁在用 |
-|---|---|---|---|
-| 282 | `std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;` | `只读 `src/modules/dtls/include/nimrtc/dtls/dtls_session_iface.hpp`` | `src/engine/src/engine_transport.cpp`（ICE恢复 / 通话状态 / ICE闸 / 入站 / SRTP） |
-| 283 | `std::unique_ptr<srtp::SrtpContext> srtp;` | `只读 `src/modules/srtp/include/nimrtc/srtp/srtp.hpp``（**具体后端**） | `src/engine/src/engine_transport.cpp`（DTLS / SRTP） |
-| 294 | `TransportSession session;` | `只读 `src/modules/transport/include/nimrtc/transport/transport_stack.hpp`` | `src/engine/src/engine_transport.cpp`（策略/会话） |
-| 302 | `detail::SecurityState security;` | 只读 `src/engine/src/engine_security_state.hpp` | `src/engine/src/engine_transport.cpp`（ICE恢复 / 通话状态 / ICE闸 / 入站） |
-| 310 | `detail::FeedbackState feedback;` | 只读 `src/engine/src/engine_feedback_state.hpp` | `src/engine/src/engine_transport.cpp`（BWE / 节奏码率） |
-
-**本片不搬**（留给后续片，避免牵连媒体平面）：
-`detail::XrState xr`（318）、`detail::VideoState video_state`（326）、
-`detail::RtcpProcessor rtcp_processor`（319，A3 已交付）、`detail::SessionState session_state`（328）。
+改成「注入引用」后，状态留在原地（`Impl` 不变，其它 8 个 TU 不变），
+`TransportManager` 只是一个**门面**——这本来就是 ADR-025 的原意：
+「共享状态按引用传递」，而不是「协作类拥有状态」。
 
 ## 目标
 
-1. **`TransportManager` 的 pimpl（`src/engine/src/transport_manager.cpp` 里的 `struct TransportManager::Impl`）
-   持有上述 5 个成员**；`src/engine/src/transport_manager.hpp` **只暴露方法签名**，
-   header 里**不出现** `dtls::IDtlsSession` / `srtp::SrtpContext` / `TransportSession`
-   这些具体类型 —— **A4a 钉死的 header 纪律不得破坏**。
-2. **`Impl` 里的这 5 个成员被删除**，改为通过 `TransportManager` 的**访问器**取用。
-   访问器**只在 `src/engine/src/transport_manager.hpp` 里声明**，实现在 `.cpp`（pimpl 转发）。
-3. **`src/engine/src/engine_impl.hpp` 行数 ≤ 400**（本片净减，且给后续片留余量）。
-4. **零行为变更** —— 只搬家，不改逻辑、不改顺序、不改语义。
-
-### 关键设计决策（owner 已定，**实施照此定，不要再纠结**）
-
-**Q1：`TransportManager` 怎么暴露这 5 个成员给 `src/engine/src/engine_transport.cpp` 用？**
-
-答：**加窄访问器**，只给后续搬移片真正需要的入口，不给 `Impl&`：
-
-```cpp
-// src/engine/src/transport_manager.hpp（访问器声明，类型用接口/前置声明，不用具体后端）
-std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls_session() const;
-srtp::SrtpContext* srtp_context() const;          // ← 见 Q2
-TransportSession& transport_session();              // ← 见 Q3
-detail::SecurityState& security_state();
-detail::FeedbackState& feedback_state();
-```
-
-**Q2：`srtp_context()` 返回 `srtp::SrtpContext*` —— 那不就是具体后端类型进 header 了？**
-
-答：**是**，所以本片**不返回它**。`SrtpContext` 是 `nimrtc::srtp` 的具体类，
-A4a 的纪律是「header 不含具体后端类型」。
-
-改法：`src/engine/src/transport_manager.hpp` **只前置声明** `namespace nimrtc::srtp { class SrtpContext; }`
-（前置声明**不算**「含具体后端类型」—— 它不含任何定义、不含成员、不含依赖），
-访问器返回 `nimrtc::srtp::SrtpContext*`。若守则/评审认为前置声明也算违规，
-**改用 `void*` + 在 `.cpp` 里做 static_cast 的内部 helper**，并在 §实施发现记录。
-
-> 这是本片唯一的自由度。先按「前置声明」做，它保持类型安全；
-> 若 `tools/check_engine_layering.py`（只读）已有规则禁止，退回 `void*` 方案。
-
-**Q3：`TransportSession` 呢？**
-
-答：它来自 `只读 `src/modules/transport/include/nimrtc/transport/transport_stack.hpp``，是**传输栈的组合对象**，
-不属于「具体后端」（它是引擎自己的组合，见只读 `src/engine/src/engine_session_state.hpp`
-头注释的分类口径）。**允许**在 header 里出现，
-但**必须**用 include 方式引入该头，而不是前置声明（它是按值成员，需要完整类型）。
-
-**Q4：`dtls` / `security` / `feedback` / `session` 搬走后，`src/engine/src/engine_transport.cpp` 里
-几百处 `impl_->xxx` 怎么办？**
-
-答：逐处改成 `impl_->transport_manager.xxx()`。这是本片的**主体工作量**，
-但它是**纯文本替换**（见下面的实施顺序）。
+1. `TransportManager` 暴露 5 个窄访问器，返回 `Impl` 中对应成员的**可写引用**：
+   `dtls_session()` / `srtp_context()` / `transport_session()` /
+   `security_state()` / `feedback_state()`。
+2. **状态不搬家** —— `Impl` 里那 5 个成员**原地不动**，其它 TU 的引用**一行不改**。
+3. **`engine_impl.hpp` 行数 ≤ 400**（守则上限，见 §三）。
+4. **零行为变更** —— 只加门面，不改逻辑、不改顺序、不改语义。
 
 ## 范围
 
-- `src/engine/src/transport_manager.hpp`（改：加访问器声明）
-- `src/engine/src/transport_manager.cpp`（改：pimpl 持有 5 个成员 + 访问器实现）
-- `src/engine/src/engine_impl.hpp`（改：删 5 个成员 + 加 `TransportManager transport_manager;`）
-- `src/engine/src/engine_transport.cpp`（改：`impl_->dtls` → `impl_->transport_manager.dtls_session()` 等）
-- `src/engine/src/engine_session_state.hpp`（仅在需要腾行数时改，且只做搬入）
-- `src/engine/CMakeLists.txt`（仅在需要时改）
+- `src/engine/src/transport_manager.hpp`（改：加 5 个访问器声明 + 改构造函数签名）
+- `src/engine/src/transport_manager.cpp`（改：pimpl 存引用 + 实现 5 个访问器）
+- `src/engine/src/engine_impl.hpp`（改：include + 加 `TransportManager` 成员 + 构造时注入）
+- `src/engine/src/engine.cpp`（改：若 `Impl` 的构造点在这里，需要注入参数 —— **见 §四**）
 - `tests/test_engine_transport_manager.cpp`（改：加访问器可用性断言）
-- `tests/CMakeLists.txt`（仅在需要时改）
 - `tests/acceptance/v1-transport-manager-state/acceptance.test.cjs`（新增）
 - `CHANGELOG.md`
 - `specs/slices/v1-transport-manager-state.md`
 
-**显式不写**：
+显式**不写**：
 
-- 只读 `src/engine/src/engine.cpp`（本片不碰引擎主流程）
+- 只读 `src/engine/src/engine_media.cpp`（媒体平面，A1/A2 的地盘）
+- 只读 `src/engine/src/engine_video_streams.cpp`（同上）
+- 只读 `src/engine/src/engine_control.cpp`
+- 只读 `src/engine/src/engine_signaling.cpp`
+- 只读 `src/engine/src/engine_dtmf.cpp`
+- 只读 `src/engine/src/engine_rtcp_xr.cpp`
+- 只读 `src/engine/src/engine_timeline.cpp`
+- 只读 `src/engine/src/engine_transport_stats.cpp`
+- 只读 `src/engine/src/engine_transport.cpp`（**下一片**才动它 —— 本片只在必要时读）
 - 只读 `tools/check_engine_layering.py`（守则归 A4b6）
 - 只读 `src/engine/include/nimrtc/engine/engine.hpp`（公共头，受 `NIMRTC_API_STABLE` 冻结）
+- 只读 `src/modules/transport/include/nimrtc/transport/transport_stack.hpp`
+- 只读 `src/modules/srtp/include/nimrtc/srtp/srtp.hpp`
+- 只读 `src/modules/dtls/include/nimrtc/dtls/dtls_session_iface.hpp`
+- 只读 `src/engine/src/engine_security_state.hpp`
+- 只读 `src/engine/src/engine_feedback_state.hpp`
 
 只读参考：
 
-- 只读 `src/engine/src/engine_impl.hpp` —— 成员声明与注释（搬移来源）
-- 只读 `src/engine/src/engine_transport.cpp` —— 搬移目标与调用点
-- 只读 `src/engine/src/engine_security_state.hpp` —— `detail::SecurityState`
-- 只读 `src/engine/src/engine_feedback_state.hpp` —— `detail::FeedbackState`
-- 只读 `src/engine/src/engine_session_state.hpp` —— `detail::SessionState` 与状态外置范式
-- 只读 `src/engine/src/transport_manager.hpp` —— A4a 交付的骨架与纪律
-- 只读 `src/engine/src/rtcp_processor.hpp` —— pimpl 协作类范本
-- 只读 `src/engine/include/nimrtc/dtls/dtls_session_iface.hpp` —— `IDtlsSession` 接口
-- 只读 `src/engine/include/nimrtc/srtp/srtp.hpp` —— `SrtpContext` 定义
-- 只读 `src/engine/include/nimrtc/transport/transport_stack.hpp` —— `TransportSession` 定义
-- 只读 `tools/check_engine_layering.py` —— 现有守则（本片不改，但必须仍通过）
+- 只读 `src/engine/src/engine_session_state.hpp` —— `detail::SessionState`
+- 只读 `src/engine/src/rtcp_processor.hpp` —— 协作类范本（A3 已交付）
 
 > 若实施中发现必须改公共头（详见 `src/engine/include/nimrtc/engine/engine.hpp`），**停下来**写 ADR。
 
 ## 设计
 
-### 一、`TransportManager` 的 pimpl 持有者
+### 一、`TransportManager` 的注入式构造
 
-`src/engine/src/transport_manager.hpp` 里 A4a 已声明：
+`transport_manager.hpp`：
 
 ```cpp
+class TransportManager {
+public:
+    // 注入式构造：协作类**不拥有**状态，只持有引用。
+    TransportManager(
+        std::weak_ptr<nimrtc::dtls::IDtlsSession>& dtls,
+        std::unique_ptr<nimrtc::srtp::SrtpContext>& srtp,
+        TransportSession& session,
+        detail::SecurityState& security,
+        detail::FeedbackState& feedback);
+    ~TransportManager();
+
+    // ---- 窄访问器（返回可写引用）----
+    std::weak_ptr<nimrtc::dtls::IDtlsSession>& dtls_session();
+    std::unique_ptr<nimrtc::srtp::SrtpContext>& srtp_context();
+    TransportSession& transport_session();
+    detail::SecurityState& security_state();
+    detail::FeedbackState& feedback_state();
+
 private:
-    struct Impl;             // pimpl-ish: 本片为空壳，A4b 填
+    struct Impl;
     std::unique_ptr<Impl> impl_;
+};
 ```
 
-本片在 `src/engine/src/transport_manager.cpp` 里**定义**它：
+`transport_manager.cpp`：
 
 ```cpp
-// src/engine/src/transport_manager.cpp
-#include "src/engine/src/transport_manager.hpp"
-#include "只读 src/engine/src/engine_security_state.hpp"      // detail::SecurityState
-#include "只读 src/engine/src/engine_feedback_state.hpp"     // detail::FeedbackState
-#include 只读 `src/modules/dtls/include/nimrtc/dtls/dtls_session_iface.hpp`
-#include 只读 `src/modules/srtp/include/nimrtc/srtp/srtp.hpp`
-#include 只读 `src/modules/transport/include/nimrtc/transport/transport_stack.hpp`
-
-namespace nimrtc::engine::detail {
-
 struct TransportManager::Impl {
-    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
-    std::unique_ptr<srtp::SrtpContext>        srtp;
-    TransportSession                           session;
-    detail::SecurityState                      security;
-    detail::FeedbackState                      feedback;
+    // 引用，不拥有。生命周期由 Impl 负责（Impl 死 → 引用失效）。
+    std::weak_ptr<nimrtc::dtls::IDtlsSession>& dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext>& srtp;
+    TransportSession& session;
+    detail::SecurityState& security;
+    detail::FeedbackState& feedback;
 };
 
-TransportManager::TransportManager() : impl_(std::make_unique<Impl>()) {}
-TransportManager::~TransportManager() = default;
+TransportManager::TransportManager(
+    std::weak_ptr<nimrtc::dtls::IDtlsSession>& dtls,
+    std::unique_ptr<nimrtc::srtp::SrtpContext>& srtp,
+    TransportSession& session,
+    detail::SecurityState& security,
+    detail::FeedbackState& feedback)
+    : impl_(std::make_unique<Impl>(Impl{dtls, srtp, session, security, feedback})) {}
+
+std::weak_ptr<nimrtc::dtls::IDtlsSession>& TransportManager::dtls_session() { return impl_->dtls; }
+// ... 其余四个同理
 ```
 
-**注意**：`TransportSession` 的**析构**可能依赖栈的关闭顺序。搬进 pimpl 后
-`TransportManager` 的析构时机 = `Impl` 的析构时机，**晚于** `Impl` 里其它成员
-（`unique_ptr<Impl>` 是 `Impl` 的最后一个成员，先析构 `Impl` 再析构 `impl_`）。
-搬移后要**确认**：原来 `Impl` 里 `session` 的析构顺序相对 `dtls`/`srtp` 是否变了。
-若变了且影响行为（栈先关还是后关），在 `TransportManager::Impl` 里**显式声明成员顺序**
-使析构顺序与原来一致，并在 §实施发现记录。
+**引用成员的初始化顺序**：`Impl` 的引用成员必须在 `Impl` 构造时绑定 —— 用聚合初始化
+（`Impl{...}`）最直接。若编译器对引用成员的聚合初始化报错，
+改用 `Impl` 的构造函数，逐个赋值。**两种都可，不要引入第三种写法。**
 
-### 二、`src/engine/src/engine_impl.hpp` 的改动
+### 二、header 纪律（A4a 钉死的四条，不得破坏）
 
-删掉这 5 行（连同其上方注释块要一并处理或保留 —— 注释若描述成员归属，
-改写为「已移入 `TransportManager`」的指路注释）：
+`transport_manager.hpp` 里：
+
+- **不含** `impl_->`、**不命名** `NimRTCEngine::Impl`、**不 include** `engine_impl.hpp`
+- **不含具体后端类型的定义**：
+  - `nimrtc::dtls::IDtlsSession` —— 是**接口**，但仍用**前置声明**（`class IDtlsSession;`）
+  - `nimrtc::srtp::SrtpContext` —— 是**具体后端**，用**前置声明**（`class SrtpContext;`）
+  - `TransportSession` —— `namespace nimrtc` 下的**公开组合类型**，标了 `NIMRTC_API_STABLE`；
+    用 **include** `<nimrtc/transport/transport_stack.hpp>`（按值/按引用成员需要完整类型）
+  - `detail::SecurityState` / `detail::FeedbackState` —— 引擎自己的状态类型，
+    用 **include** `engine_security_state.hpp` / `engine_feedback_state.hpp`
+
+> **前置声明 vs include 的判据**：
+> 前置声明只写「有个叫这名字的类型」，不含成员、不含定义、不含依赖 ——
+> 这**不违反** A4a 的「header 不含具体后端类型」（那条纪律的病灶是
+> 「header 里出现了后端类型的**成员**或**继承**」，迫使所有 include 者拖进后端依赖）。
+> 若评审认为前置声明也算违规，**改用 `void*` + `.cpp` 内 static_cast** 的内部 helper，
+> 并在 §实施发现记录。**这是本片唯一的自由度。**
+
+### 三、`engine_impl.hpp` 的行数预算（**这是本片最硬的约束**）
+
+守则 `tools/check_engine_layering.py` 的 `STATE_HEADER_MAX_LINES = 400`，
+计数方式是**换行符个数**（`text.count("\n")`）。
+
+**当前实测：`engine_impl.hpp` 正好 400 个换行符 —— 余量为零。**
+
+本片要往里加：1 个 include + 1 个成员声明 + 1~2 行注释 ≈ **3 行**。
+所以**必须同时腾出 ≥ 3 行**。可腾的地方（按推荐顺序）：
+
+1. **`#include` 行**：删掉本片改动后不再需要的 include。
+   先核对：删掉 `engine_security_state.hpp` / `engine_feedback_state.hpp` 之后，
+   `engine_impl.hpp` 自己还用不用 `detail::SecurityState` / `detail::FeedbackState`？
+   **还用**（`Impl` 里有这两个成员）—— 所以**删不掉**，这条路走不通。
+2. **压缩注释**：成员上方的大段说明注释可以精简，但要**保留**解释性内容
+   （「为什么是 weak_ptr」这类是 ADR-014 的追溯凭据，不许删）。
+3. **把 `TransportManager` 的成员声明 + include 合并**：
+   `detail::TransportManager transport_manager;` 占 1 行，
+   include 占 1 行 —— 无法再压。
+
+**做法**：实施时先加成员、再删/压等量注释，
+**最终 `engine_impl.hpp` 的换行符数必须 ≤ 400**（用守则同款口径自检：
+`node -e "console.log(require('fs').readFileSync('src/engine/src/engine_impl.hpp','utf8').split('\n').length-1)"`）。
+
+若实在腾不出 3 行 —— **不要改守则**（`tools/check_engine_layering.py` 是只读），
+改为**把 `TransportManager` 成员声明放在 `Impl` 之外**（例如作为 `NimRTCEngine` 的
+另一个成员），或**记录在 §实施发现并提请 owner 决定**。**不许放宽守则。**
+
+### 四、注入点：`Impl` 的构造在哪里
+
+`TransportManager` 需要在 `Impl` 的**成员初始化之后**拿到那 5 个成员的引用，
+所以它必须是 `Impl` 的**最后一个成员**（成员按声明顺序初始化），
+且 `Impl` 需要一个构造函数来注入。
+
+`Impl` 目前**没有显式构造函数**（都是成员默认值初始化）。本片要给它加一个：
 
 ```cpp
-std::weak_ptr<nimrtc::dtls::IDtlsSession>  dtls;
-std::unique_ptr<srtp::SrtpContext> srtp;
-TransportSession session;
-detail::SecurityState security;
-detail::FeedbackState feedback;
+struct NimRTCEngine::Impl {
+    // ... 原有成员（顺序不变）...
+
+    // 传输协作类：只提供门面，状态仍在上面那几个成员里。
+    // 必须放在最后 —— 它的构造需要上面成员的引用。
+    detail::TransportManager transport_manager{
+        dtls, srtp, session, security, feedback};
+};
 ```
 
-加一行：
+**但成员初始化顺序有个坑**：成员是按**声明顺序**初始化的，
+而 `transport_manager` 在**最后**声明 —— 所以 `dtls`/`srtp`/`session`/`security`/`feedback`
+在它之前初始化完毕 ✓。**这正是必须放在最后的原因。**
 
-```cpp
-detail::TransportManager transport_manager;   // transport stack + transport state (v1-transport-manager-state)
-```
+> `session` 是 `TransportSession` 类型（非指针），`dtls`/`srtp` 是指针成员，
+> `security`/`feedback` 是值成员 —— **在成员初始化列表里取它们的地址**是安全的
+> （它们已构造完毕）。若编译器报「invalid use of non-static data member」，
+> 改用**默认构造 + 初始化后绑定**（`TransportManager` 提供 `bind(...)` 方法），
+> 并在 §实施发现记录。
 
-**行数预算**：删 5 行 + 加 1 行 = 净减 4 行，加上不再需要的 include（若可删）
-→ 401 → ≤ 395。**判据：≤ 395 行**（比 A4b 的 400 更紧，给后续片留余量）。
+**`engine.cpp` 是否需要改**：只有当 `Impl` 是在 `engine.cpp` 里用**聚合初始化**
+或**显式构造参数**创建时。本片优先用「成员默认值初始化」写法（见上），
+这样**不需要改 `engine.cpp`**。若实测发现 `Impl` 的创建处必须改，
+把它列进写集（`zelto set <id> --field writes --value ...`）后再改。
 
-若因 include 不能删而达不到 ≤ 395，允许 ≤ 400，但**必须**在 §实施发现记录
-实际行数与原因。
+### 五、实施顺序（**强制，按步走**）
 
-### 三、`src/engine/src/engine_transport.cpp` 的调用点改写（主体工作量）
+**不许先通读引擎其它文件再动笔。** 每步做完即 commit。
 
-**逐字替换表**（左边是现状，右边是搬后）：
-
-| 现状 | 搬后 |
-|---|---|
-| `impl_->dtls` | `impl_->transport_manager.dtls_session()` |
-| `impl_->srtp` | `impl_->transport_manager.srtp_context()` |
-| `impl_->session` | `impl_->transport_manager.transport_session()` |
-| `impl_->security` | `impl_->transport_manager.security_state()` |
-| `impl_->feedback` | `impl_->transport_manager.feedback_state()` |
-
-**注意赋值场景**：原 `impl_->dtls = some_shared_ptr;` 这种**写入**，
-访问器要能返回可写引用 → `dtls_session()` 必须返回
-`std::weak_ptr<nimrtc::dtls::IDtlsSession>&`（可写引用），不是按值返回。
-`srtp_context()` 同理返回 `std::unique_ptr<srtp::SrtpContext>&`。
-`transport_session()` / `security_state()` / `feedback_state()` 返回 `&`。
-
-> **Q5：那 header 里出现 `std::unique_ptr<srtp::SrtpContext>&` 不就又是具体后端类型了？**
-> 答：**是**，所以 `srtp_context()` 用**前置声明**（见 Q2）。
-> `std::weak_ptr<nimrtc::dtls::IDtlsSession>&` 用 `IDtlsSession`（**接口**，非具体后端）→ 允许。
-> `TransportSession&` / `detail::SecurityState&` / `detail::FeedbackState&` → 允许
-> （前两者按 Q3，前两者是引擎自己的状态类型）。
-
-### 四、实施顺序（**强制，按步走**）
-
-**不许先通读引擎其它文件再动笔。** 按下列顺序，每步做完即 commit：
-
-1. **第一步（改 `src/engine/src/transport_manager.cpp` 的 pimpl）**
-   - 只读：`src/engine/src/transport_manager.hpp`、只读 `src/engine/src/engine_impl.hpp` 的 264–330 行。
-   - 写 `struct TransportManager::Impl`（5 个成员）+ 构造函数 + 5 个访问器实现。
-   - 只改 `src/engine/src/transport_manager.cpp`（`.hpp` 的访问器声明放这一步一起）。
-   - **编译通过** → commit `feat(engine): hold transport stack state in TransportManager pimpl`。
-
-2. **第二步（改 `src/engine/src/engine_impl.hpp`）**
-   - 删 5 个成员、加 `TransportManager transport_manager;`。
-   - **此时 `src/engine/src/engine_transport.cpp` 编译不过**（引用了已删成员）—— 这是预期的。
-   - 不要 commit 编译不过的状态；先做第三步再一起 commit。
-   - 若 include 可删则删（只读 `src/engine/src/engine_security_state.hpp` / 只读 `src/engine/src/engine_feedback_state.hpp` /
-     只读 `src/modules/srtp/include/nimrtc/srtp/srtp.hpp` / 只读 `src/modules/dtls/include/nimrtc/dtls/dtls_session_iface.hpp` / 只读 `src/modules/transport/include/nimrtc/transport/transport_stack.hpp` —— 只要 `src/engine/src/engine_impl.hpp`
-     自身不再需要）。
-
-3. **第三步（改 `src/engine/src/engine_transport.cpp` 的调用点）**
-   - 只读：`src/engine/src/engine_transport.cpp`（**只读这一个文件**，2587 行）。
-   - 按 §三 的替换表逐处替换（用编辑器的全局替换，不要逐个手改）。
-   - **编译通过** → commit `refactor(engine): route transport state access through TransportManager`。
-
-4. **第四步（其它文件的引用点）**
-   - 编译，若报错指向 只读 `src/engine/src/engine.cpp` 或其它文件里的 `impl_->dtls` 等，
-     **只读**该文件，把它列进写集（用 `zelto set --field writes`）后再改。
-   - 编译通过 → commit（若有）。
-
-5. **第五步（测试与收尾）**
-   - 改 `tests/test_engine_transport_manager.cpp`：加「5 个访问器可调用、不崩」
-     的断言。
+1. **第一步（`transport_manager.hpp` + `.cpp` 的访问器与注入构造）**
+   - 只读：`src/engine/src/transport_manager.hpp`、只读 `src/engine/src/transport_manager.cpp`、
+     只读 `src/engine/src/engine_security_state.hpp`、只读 `src/engine/src/engine_feedback_state.hpp`。
+   - 加 5 个访问器声明 + 改构造函数 + 实现。
+   - **只改这两个文件**（`engine_impl.hpp` 还没改，此时 `engine_impl.hpp` 不引用
+     `TransportManager`，能独立编译）。
+   - **编译通过** → commit `feat(engine): add TransportManager state accessors`。
+2. **第二步（`engine_impl.hpp` 注入）**
+   - 只读：`src/engine/src/engine_impl.hpp`（**只读这一个文件**）。
+   - 加 include + 加 `TransportManager` 成员（放最后）+ 腾出等量行数。
+   - **编译通过** → commit `feat(engine): inject transport state into TransportManager`。
+3. **第三步（腾行数自检 + 测试）**
+   - 用守则同款口径数 `engine_impl.hpp` 的换行符，确认 **≤ 400**。
+   - 改 `tests/test_engine_transport_manager.cpp`：加「5 个访问器可调用、
+     读写生效、不崩」的断言。
    - 新建 `tests/acceptance/v1-transport-manager-state/acceptance.test.cjs`。
    - 补 `CHANGELOG.md` 与 §实施发现。
    - 全绿 → commit `test(engine): cover TransportManager state accessors`。
 
 ## 验收标准
 
-### 一、搬运正确
+### 一、门面正确
 
-1. `src/engine/src/engine_impl.hpp` 中**不再有** `dtls` / `srtp` / `session` /
-   `security` / `feedback` 这 5 个成员（作为 `Impl` 的直接成员）。
-2. `src/engine/src/transport_manager.cpp` 的 `struct TransportManager::Impl` **持有**这 5 个成员。
-3. `src/engine/src/transport_manager.hpp` **不含** `srtp::SrtpContext` 的**定义**
-   （只允许前置声明）、**不含** `impl_->`、**不含** `NimRTCEngine::Impl`、
-   **不含** `src/engine/src/engine_impl.hpp`。
-4. 访问器返回**可写引用**（`&`），调用点没有「赋值给临时」的编译错误。
+1. `src/engine/src/transport_manager.hpp` 声明了 5 个访问器，
+   返回类型均为**可写引用**（`&`）。
+2. `src/engine/src/transport_manager.cpp` 实现了这 5 个访问器，
+   返回的是**注入进来的同一对象**（不是拷贝、不是新对象）。
+3. `src/engine/src/transport_manager.hpp` **不含** `impl_->`、**不命名**
+   `NimRTCEngine::Impl`、**不 include** `engine_impl.hpp`。
+4. `src/engine/src/transport_manager.hpp` **不含** `SrtpContext` / `IDtlsSession`
+   的**定义**（只允许前置声明）；**不含** `libsrtp` / `DtlsSessionWolfSSL` /
+   `ice::IceTransport` 任何形式的出现。
 
-### 二、行为不变
+### 二、状态没被搬走（**本片的核心判据**）
 
-5. 现有传输相关单测全绿：`ctest -R 'Transport|transport|Ice|ice|Dtls|dtls|Srtp|srtp'`。
-6. 全部单测全绿（`ctest` 全量）。
-7. `src/engine/src/engine_transport.cpp` 的**逻辑**未变 —— 只应有 `impl_->` → 访问器的机械替换
-   与相应 include 调整；`git diff` 里不应出现控制流改动。
+5. `src/engine/src/engine_impl.hpp` 里那 5 个成员
+   （`dtls` / `srtp` / `session` / `security` / `feedback`）**仍然存在**，
+   声明与注释**未被改动**。
+6. `src/engine/src/engine_media.cpp`、`src/engine/src/engine_video_streams.cpp`、
+   `src/engine/src/engine_control.cpp`、`src/engine/src/engine_signaling.cpp`、
+   `src/engine/src/engine_dtmf.cpp`、`src/engine/src/engine_rtcp_xr.cpp`、
+   `src/engine/src/engine_timeline.cpp`、`src/engine/src/engine_transport_stats.cpp`
+   这 8 个文件的 diff **全部为空**。
+7. `src/engine/src/engine_transport.cpp` 的 diff **为空**（本片不动它）。
 
-### 三、预算与门禁
+### 三、行为不变
 
-8. `src/engine/src/engine_impl.hpp` 行数 **≤ 395**（若因 include 不能删而达不到，
-    允许 ≤ 400，但须在 §实施发现记录实际值与原因）。
-9. `tools/check_engine_layering.py` **未改动**，且在本 tree 上**通过**。
-10. 公共头只读 `src/engine/include/nimrtc/engine/engine.hpp` 的 diff **为空**；
+8. 全部单测全绿（`ctest` 全量）。
+9. `src/engine/src/engine.cpp` 的 diff **为空**（除非 §四的实施发现记录了必须改的理由）。
+
+### 四、预算与门禁
+
+10. `src/engine/src/engine_impl.hpp` 的换行符数 **≤ 400**（守则同款口径）。
+11. `tools/check_engine_layering.py` **未改动**，且在本 tree 上**通过**。
+12. 公共头只读 `src/engine/include/nimrtc/engine/engine.hpp` 的 diff **为空**；
     只读 `scripts/api_freeze_scan.js` / 只读 `scripts/check_api_manifest.py` 通过。
 
-### 四、文档
+### 五、文档
 
-11. `CHANGELOG.md` 有对应条目：「传输栈状态（DTLS / SRTP / TransportSession /
-    SecurityState / FeedbackState）移入 `TransportManager`，行为不变」。
-12. `specs/slices/v1-transport-manager-state.md` 在实施结束时补「实施发现」，
-    至少记录：访问器的最终形态、析构顺序是否变化、`src/engine/src/engine_impl.hpp` 实际行数。
+13. `CHANGELOG.md` 有对应条目：「`TransportManager` 获得指向引擎传输状态的窄访问器
+    （只加门面，状态不搬家，行为不变）」。
+14. `specs/slices/v1-transport-manager-state.md` 在实施结束时补「实施发现」，
+    至少记录：访问器的最终形态、`engine_impl.hpp` 的最终行数、
+    `Impl` 的注入写法（成员默认值初始化 / 显式构造 / `bind()` 三选一，实际用了哪个）。
 
 ## 归属
 
@@ -291,9 +294,10 @@ detail::TransportManager transport_manager;   // transport stack + transport sta
 
 **前置**：`v1-transport-manager-scaffold`（A4a，已合入 `version/v5` @ `6b88cbb7`）。
 
-**后续**：`v1-transport-manager-bwe`（A4b2）、`v1-transport-manager-session`（A4b3）、
-`v1-transport-manager-pacing`（A4b4）、`v1-transport-manager-ice`（A4b5）、
-`v1-transport-manager-tick`（A4b6）—— 本片是它们的共同前置。
+**后续**（按此顺序执行，勿打乱）：
+`v1-transport-manager-session`（A4b2）→ `v1-transport-manager-bwe`（A4b3）→
+`v1-transport-manager-pacing`（A4b4）→ `v1-transport-manager-ice`（A4b5）→
+`v1-transport-manager-tick`（A4b6）。本片是它们的共同前置。
 
 ## 实施发现
 

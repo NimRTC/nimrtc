@@ -9,9 +9,9 @@
 | 片 | 内容 | 状态 |
 |---|---|---|
 | A4a `v1-transport-manager-scaffold` | 建 `TransportManager` 骨架 + 纪律 + 空实现 + 单测 | 已合入 `version/v5` |
-| A4b1 `v1-transport-manager-state` | 传输栈状态搬入 `TransportManager` pimpl | 前置 |
-| A4b2 `v1-transport-manager-bwe` | 搬 BWE 调度 | 前置 |
-| A4b3 `v1-transport-manager-session` | 搬传输策略 / 会话 / DTLS | 前置 |
+| A4b1 `v1-transport-manager-facade` | 传输栈状态搬入 `TransportManager` pimpl | 前置 |
+| A4b2 `v1-transport-manager-session` | 搬传输策略 / 会话 / DTLS | 前置 |
+| A4b3 `v1-transport-manager-bwe` | 搬 BWE 调度 | 前置 |
 | A4b4 `v1-transport-manager-pacing` | 搬节奏 / 码率分配 | 前置 |
 | A4b5 `v1-transport-manager-ice` | 搬 ICE 恢复 / 通话状态 / ICE 闸 / 入站 / SRTP | 前置 |
 | **A4b6（本片）** | **`tick()` 瘦身 + 守则 + 回归 + 验收** | — |

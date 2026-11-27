@@ -396,14 +396,6 @@
           "state": "draft"
         },
         {
-          "id": "v1-transport-manager-state",
-          "module": "未指定模块",
-          "title": "v1-transport-manager-state",
-          "writes": [],
-          "specPath": "specs/slices/v1-transport-manager-state.md",
-          "state": "draft"
-        },
-        {
           "id": "v1-transport-manager-bwe",
           "module": "未指定模块",
           "title": "v1-transport-manager-bwe",
@@ -441,6 +433,14 @@
           "title": "v1-transport-manager-tick",
           "writes": [],
           "specPath": "specs/slices/v1-transport-manager-tick.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-transport-manager-facade",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-facade",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-facade.md",
           "state": "draft"
         }
       ],

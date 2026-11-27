@@ -4,7 +4,7 @@
 
 **把 节奏控制 / 码率分配搬进 `TransportManager`。**
 
-A4 拆分序列的第 4 片。A4a（骨架）→ A4b1（状态）→ **本片** → A4b5（ICE/入站/SRTP）。
+A4 拆分序列的第 4 片。A4a（骨架）→ A4b1（门面）→ A4b2（会话/DTLS）→ A4b3（BWE 调度）→ **本片** → A4b5（ICE/入站/SRTP）。
 
 **本片只搬 3 个函数**（`src/engine/src/engine_transport.cpp` 行 1459–1777，起点行号以本 tree 实测为准）：
 
@@ -15,7 +15,7 @@ A4 拆分序列的第 4 片。A4a（骨架）→ A4b1（状态）→ **本片** 
 | 1663 | `compute_video_stream_shares` | `void NimRTCEngine::compute_video_stream_shares(...)` |
 
 这 3 个函数用到的 `impl_` 字段：**`xr`、`feedback`、`video_state`**
-—— `feedback` 已在 A4b1 搬走；**`xr` 与 `video_state` 仍在 `Impl`** —— 本片若需搬它们，会牵连媒体平面。
+—— `feedback` 由 A4b1 的访问器取用；**`xr` 与 `video_state` 仍在 `Impl`** —— 本片若需搬它们，会牵连媒体平面。
 
 **裁决（owner 已定）**：`xr` / `video_state` **不搬**，留在 `Impl`，通过 A4b1 的访问器模式
 在 `src/engine/src/transport_manager.hpp` 里加**可写引用访问器**取用。若发现这两个状态与媒体平面双向读写、
@@ -39,7 +39,7 @@ A4 拆分序列的第 4 片。A4a（骨架）→ A4b1（状态）→ **本片** 
 
 显式**不写**：
 
-- 只读 `src/engine/src/engine_impl.hpp`（状态已在 A4b1 搬走，本片不再碰）
+- 只读 `src/engine/src/engine_impl.hpp`（状态不搬家，本片不碰）
 - 只读 `src/engine/src/engine_session_state.hpp`
 - 只读 `src/engine/src/engine.cpp`
 - 只读 `tools/check_engine_layering.py`（守则归 A4b6）
@@ -76,7 +76,7 @@ void NimRTCEngine::update_pacing_rates() noexcept {
 `NimRTCEngine::Impl`、不出现 `impl_->`。
 
 若搬移时发现还需要 A4b1 未提供的 `Impl` 字段，**在 §实施发现记录**，
-并按 A4b1 的「可写引用访问器」模式加访问器 —— **不得**为此把 `Impl&` 引进
+并按 A4b1 的「窄访问器」模式加访问器 —— **不得**为此把 `Impl&` 引进
 `src/engine/src/transport_manager.hpp`。
 
 ### 二、实施顺序（**强制**）
@@ -118,7 +118,7 @@ void NimRTCEngine::update_pacing_rates() noexcept {
 
 版本 `v5`。
 
-**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-state`（A4b1）
+**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-facade`（A4b1）
 、A4b3（`v1-transport-manager-session`）
 
 ## 实施发现

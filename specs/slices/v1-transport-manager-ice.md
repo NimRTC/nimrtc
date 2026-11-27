@@ -4,7 +4,7 @@
 
 **把 ICE 恢复 / 通话状态 / ICE 发送闸 / 入站 demux / SRTP搬进 `TransportManager`。**
 
-A4 拆分序列的第 5 片。A4a（骨架）→ A4b1（状态）→ **本片** → A4b6（tick/守则/回归）。
+A4 拆分序列的第 5 片。A4a（骨架）→ A4b1（门面）→ A4b2（会话/DTLS）→ A4b3（BWE 调度）→ A4b4（节奏码率）→ **本片** → A4b6（tick/守则）。
 
 **本片只搬 16 个函数**（`src/engine/src/engine_transport.cpp` 行 1778–2592，起点行号以本 tree 实测为准）：
 
@@ -28,7 +28,7 @@ A4 拆分序列的第 5 片。A4a（骨架）→ A4b1（状态）→ **本片** 
 | 2582 | `feed_srtp_inbound` | `uint32_t NimRTCEngine::feed_srtp_inbound(const std::uint8_t* srtp_packet, std::size_t len) noexcept` |
 
 这 16 个函数用到的 `impl_` 字段：**`session_state`、`dtls`、`security`、`srtp`**
-—— 除 `session_state` 外全部已在 A4b1 搬进 `TransportManager` 的 pimpl。
+—— 除 `session_state` 外全部由 A4b1 的窄访问器取用（`dtls_session()` / `srtp_context()` / `security_state()`）。
 
 ## 目标
 
@@ -48,7 +48,7 @@ A4 拆分序列的第 5 片。A4a（骨架）→ A4b1（状态）→ **本片** 
 
 显式**不写**：
 
-- 只读 `src/engine/src/engine_impl.hpp`（状态已在 A4b1 搬走，本片不再碰）
+- 只读 `src/engine/src/engine_impl.hpp`（状态不搬家，本片不碰）
 - 只读 `src/engine/src/engine_session_state.hpp`
 - 只读 `src/engine/src/engine.cpp`
 - 只读 `tools/check_engine_layering.py`（守则归 A4b6）
@@ -91,7 +91,7 @@ void NimRTCEngine::update_ice_send_gate() noexcept {
 `NimRTCEngine::Impl`、不出现 `impl_->`。
 
 若搬移时发现还需要 A4b1 未提供的 `Impl` 字段，**在 §实施发现记录**，
-并按 A4b1 的「可写引用访问器」模式加访问器 —— **不得**为此把 `Impl&` 引进
+并按 A4b1 的「窄访问器」模式加访问器 —— **不得**为此把 `Impl&` 引进
 `src/engine/src/transport_manager.hpp`。
 
 ### 二、实施顺序（**强制**）
@@ -133,7 +133,7 @@ void NimRTCEngine::update_ice_send_gate() noexcept {
 
 版本 `v5`。
 
-**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-state`（A4b1）
+**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-facade`（A4b1）
 、A4b4（`v1-transport-manager-pacing`）
 
 ## 实施发现

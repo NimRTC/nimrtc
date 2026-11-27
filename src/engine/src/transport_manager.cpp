@@ -15,15 +15,22 @@
  */
 #include "transport_manager.hpp"
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include <nimrtc/core/bytes.hpp>
 #include <nimrtc/core/engine_errors.hpp>
 #include <nimrtc/core/log.hpp>
 #include <nimrtc/core/registry.hpp>
+#include <nimrtc/dtls/dtls.hpp>
 #include <nimrtc/dtls/dtls_session_iface.hpp>
 #include <nimrtc/engine/pal/engine_plugin_resolver.hpp>
+#include <nimrtc/rtp/packet.hpp>
 #include <nimrtc/srtp/srtp.hpp>
 #include <nimrtc/transport/transport_selector.hpp>
 #include <nimrtc/transport/transport_strategy.hpp>
@@ -1026,15 +1033,818 @@ std::uint32_t TransportManager::init_dtls_handshake(
     return 0;
 }
 
-// ---- SRTP ----
-void TransportManager::drain_dtls(SessionState& /*state*/) {}
-void TransportManager::maybe_install_srtp_keys(SessionState& /*state*/) {}
+// ---------------------------------------------------------------------------
+// ICE flap → DTLS rehandshake (moved from `engine_transport.cpp`; behaviour
+// unchanged).  v1.1 Dtls2: NAT-rebinding recovery.  Engine thread only
+// (called from tick()); the ice handle's lifetime is guaranteed by the
+// engine's is_open() gate.
+// ---------------------------------------------------------------------------
+void TransportManager::poll_ice_flap_for_rehandshake(
+    SessionState& state, plugins::IICETransport* ice) noexcept {
+    if (!ice) return;
+    const plugins::IceState cur = ice->state();
+    if (cur == state.last_ice_state) return;
+    const plugins::IceState prev = state.last_ice_state;
+    state.last_ice_state = cur;
+    const auto name = [](plugins::IceState s) {
+        switch (s) {
+            case plugins::IceState::Disconnected: return "disconnected";
+            case plugins::IceState::Gathering:    return "gathering";
+            case plugins::IceState::Connecting:   return "connecting";
+            case plugins::IceState::Connected:    return "connected";
+            case plugins::IceState::Completed:    return "completed";
+            case plugins::IceState::Failed:       return "failed";
+        }
+        return "unknown";
+    };
+    const bool cur_up = (cur == plugins::IceState::Connected ||
+                         cur == plugins::IceState::Completed);
+    const bool prev_up = (prev == plugins::IceState::Connected ||
+                          prev == plugins::IceState::Completed);
+    if (cur_up && !prev_up) {
+        if (!state.ice_connected_once) {
+            state.ice_connected_once = true;
+        } else if (state.ice_rehandshake_armed) {
+            state.ice_rehandshake_armed = false;
+            auto d = dtls_session().lock();
+            if (d && d->state() == dtls::DtlsState::Connected) {
+                core::log::Logger::instance().info(
+                    "engine[dtls]: ICE flap disconnected->connected, "
+                    "triggering DTLS rehandshake");
+                const auto rc = d->rehandshake();
+                if (rc == plugins::kOk) {
+                    security_state().srtp_installed = false;
+                } else {
+                    core::log::Logger::instance().warn(
+                        std::string("engine[dtls]: rehandshake rejected rc=") +
+                        std::to_string(static_cast<int>(rc)));
+                }
+            } else {
+                core::log::Logger::instance().info(
+                    std::string("engine[dtls]: ICE flap ") + name(prev) +
+                    "->" + name(cur) + ", no Connected DTLS session "
+                    "(rule-2/raw-udp-arq or pre-handshake); skip rehandshake");
+            }
+        }
+        return;
+    }
+    if (!cur_up && state.ice_connected_once) {
+        state.ice_rehandshake_armed = true;
+        core::log::Logger::instance().info(
+            std::string("engine[ice]: connected->") + name(cur) +
+            ", arming DTLS rehandshake on next reconnect");
+    }
+}
 
-// ---- ICE send gate / recovery ----
-void TransportManager::update_ice_send_gate(SessionState& /*state*/) {}
-void TransportManager::poll_ice_recovery(SessionState& /*state*/) {}
+// ---------------------------------------------------------------------------
+// v1.4 N3 — the engine-driven reconnection policy (ADR-031)
+// ---------------------------------------------------------------------------
+//
+// `poll_ice_recovery()` drives the private `IceRecovery` machine from the
+// engine's own ICE-state observations (the same observation point as the
+// DTLS-rehandshake poll above, but a *separate* state machine — neither
+// changes the other's logic).  When the machine comes due, the engine
+// restarts ICE itself by calling `plugins::IICETransport::restart()`
+// directly — NOT the public `restart_ice()`, which would recurse into the
+// same budget bookkeeping.
+void TransportManager::poll_ice_recovery(
+    SessionState& state, plugins::IICETransport* ice,
+    std::function<std::optional<IceCandidatePairInfo>()> current_pair,
+    std::function<void(std::string_view, std::string_view)> report_terminal,
+    std::function<void()> refresh_turn_credentials,
+    std::function<void(std::string_view, bool, std::string_view)>
+        fire_ice_recovery_report,
+    std::function<void(NimRTCEngine::CallStateReport)> fire_call_state) noexcept {
+    if (!ice) return;
+    if (state.ice_recovery_policy != IceRecoveryPolicy::kAuto) {
+        return;
+    }
+    const std::int64_t now_us = steady_now_us();
+    auto& rec = state.ice_recovery;
+    auto& last = state.ice_recovery_last_state;
 
-// ---- inbound demux (skeleton) ----
-void TransportManager::on_transport_recv(SessionState& /*state*/) {}
+    const plugins::IceState cur = ice->state();
+    const plugins::IceState prev = last;
+    last = cur;
+
+    // Feed the machine on transitions only.  The gate mirrors
+    // poll_ice_flap_for_rehandshake(): a session that never connected is
+    // "the session never got up", not "the network changed", and must not
+    // trigger a restart storm (spec §七 — the second gate beyond grace).
+    if (cur != prev) {
+        const bool cur_up = (cur == plugins::IceState::Connected ||
+                             cur == plugins::IceState::Completed);
+        if (cur_up) {
+            rec.note_up(now_us);
+        } else if (state.ice_connected_once) {
+            if (cur == plugins::IceState::Failed) {
+                // Explicit failure is not a blip: skip the grace window.
+                rec.note_failed(now_us);
+            } else if (cur == plugins::IceState::Disconnected) {
+                rec.note_disconnected(now_us);
+            }
+        }
+    }
+
+    // The grace window and the backoff run on the wall of time, so they
+    // are checked every tick, not only on transitions.
+    if (rec.state() == IceRecovery::State::kGrace &&
+        rec.grace_expired(now_us)) {
+        rec.note_grace_expired(now_us);
+    }
+    // While a restart is in flight (Gathering / Connecting) another one
+    // must not start even if the backoff lapsed.
+    if (rec.due(now_us) && cur != plugins::IceState::Gathering &&
+        cur != plugins::IceState::Connecting) {
+        execute_ice_recovery_restart(
+            state, ice, now_us, std::move(current_pair),
+            std::move(report_terminal), std::move(refresh_turn_credentials),
+            std::move(fire_ice_recovery_report), std::move(fire_call_state));
+    }
+}
+
+void TransportManager::execute_ice_recovery_restart(
+    SessionState& state, plugins::IICETransport* ice, std::int64_t now_us,
+    std::function<std::optional<IceCandidatePairInfo>()> current_pair,
+    std::function<void(std::string_view, std::string_view)> report_terminal,
+    std::function<void()> refresh_turn_credentials,
+    std::function<void(std::string_view, bool, std::string_view)>
+        fire_ice_recovery_report,
+    std::function<void(NimRTCEngine::CallStateReport)> fire_call_state) noexcept {
+    auto& rec = state.ice_recovery;
+    const std::string reason(rec.pending_reason());
+    // v1.4 N8: record the pair the session is on **before** the restart, so
+    // the report after it can say "from where to where".
+    state.path_change.note_before(current_pair());
+    if (!rec.note_restart_attempted(now_us, "budget-exhausted")) {
+        report_terminal(reason, "budget-exhausted");
+        return;
+    }
+    const auto rc = ice->restart();
+    if (rc != plugins::kOk) {
+        // The attempt already consumed a budget slot and doubled the
+        // backoff (spec §方案 语义 3): the transport stays down and the
+        // machine keeps waiting in kBackoff.  No callback fires — there
+        // are no new credentials to offer the peer.
+        rec.note_restart_failed(now_us);
+        core::log::Logger::instance().error(
+            std::string{"engine[ice-recovery]: ICE restart failed, status="} +
+            plugins::status_string(rc));
+        return;
+    }
+    core::log::Logger::instance().info(
+        std::string("engine[ice-recovery]: ICE restarted after ") + reason +
+        " (restarts this window: " +
+        std::to_string(rec.restarts_used(now_us)) + ")");
+
+    // v1.4 N7 (ADR-032): the rebuilt ICE agent re-reads the transport's
+    // TURN config, and the old credentials may have expired while the
+    // session was down — so the engine re-consults the host's provider
+    // and re-applies only when the pulled set differs from the last one
+    // (spec §二 8 / §二 9).  Static servers and a null provider make this
+    // a no-op (spec §二 7).
+    refresh_turn_credentials();
+
+    fire_ice_recovery_report(reason, false, "");
+
+    // v1.4 D7: the engine has entered an N3 recovery episode — the call is
+    // reconnecting.  The report carries the N3 details (restart count /
+    // remaining budget / terminal) read from the machine at fire time.
+    if (state.call_state.enter_reconnecting()) {
+        NimRTCEngine::CallStateReport report;
+        report.state = NimRTCEngine::CallState::kReconnecting;
+        fire_call_state(std::move(report));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v1.4 N3 / N8 — the report construction the engine-side callback entries
+// wrap.  `fire_ice_recovery_report` / `report_ice_recovery_terminal` /
+// `fail_call_state` / `fire_call_state` stay in `engine_transport.cpp` as
+// engine actions (A3); the report building / once-per-episode gate decisions
+// live here so the moved bodies and the callbacks share one implementation.
+// ---------------------------------------------------------------------------
+void TransportManager::build_ice_recovery_report(
+    SessionState& state, std::string_view reason, bool terminal,
+    std::string_view terminal_reason, NimRTCEngine::IceRecoveryReport& report,
+    std::function<std::optional<IceCandidatePairInfo>()> current_pair) noexcept {
+    auto& rec = state.ice_recovery;
+    const std::int64_t now_us = steady_now_us();
+    report.reason = std::string(reason);
+    report.restart_count = rec.restarts_used(now_us);
+    report.remaining_budget = rec.remaining_budget(now_us);
+    report.terminal = terminal;
+    report.terminal_reason = std::string(terminal_reason);
+
+    // v1.4 N8: carry the path context.  `old_pair` is the pair the caller
+    // recorded before the restart (empty = none was selected yet); `new_pair`
+    // is the current selection (empty = the new pair is still gathering).
+    // The reason is refined from the two pairs: a relay-bit flip reports
+    // "relay-fallback" whatever the restart's trigger; anything else keeps
+    // the trigger's reason ("local-address-changed" / "ice-failed" /
+    // "manual"), so the N3 vocabulary is unchanged (spec §二).
+    const auto& before = state.path_change.before();
+    const auto now_pair = current_pair();
+    report.old_pair = before;
+    report.new_pair = now_pair;
+    const auto classified = PathChangeTracker::classify(before, now_pair);
+    if (classified == "relay-fallback") {
+        report.reason = std::string(classified);
+    }
+
+    // The flat `Stats` projection: a host that only polls `stats()` can
+    // still tell "the path changed since I last looked".
+    state.last_path_change_reason = report.reason;
+    state.last_path_change_new_pair = now_pair;
+}
+
+bool TransportManager::begin_terminal_episode(
+    SessionState& state, std::string_view reason) noexcept {
+    // The three-place terminal report (ADR-031 §2.4): the warn log line
+    // fires ONCE per terminal episode (not once per blocked attempt — spec
+    // §六 21); the engine-side on_error_ callback and the terminal
+    // IceRecoveryReport fire on every episode, so the host also sees the
+    // specific blocked reason.
+    if (state.ice_recovery_terminal_reported) {
+        return false;
+    }
+    state.ice_recovery_terminal_reported = true;
+    core::log::Logger::instance().warn(
+        std::string("engine[ice-recovery]: budget exhausted (reason=") +
+        std::string(reason) + "), giving up on automatic ICE restarts");
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// v1.4 D7 — the call-state machine's engine-side wiring
+// ---------------------------------------------------------------------------
+//
+// `poll_call_state()` drives the private `CallStateMachine` from the engine's
+// ICE-state observations (the same observation point as the N3 poll, running
+// after it so the recovering gate sees the recovery machine's state on the
+// same tick).  The N3 / N8 details each report carries are attached at
+// report time from the owning collaborators, so the machine itself stays
+// pure (no clock / transport — C3).
+bool TransportManager::ice_recovery_active(const SessionState& state) const noexcept {
+    const auto s = state.ice_recovery.state();
+    return s == IceRecovery::State::kGrace ||
+           s == IceRecovery::State::kBackoff;
+}
+
+void TransportManager::poll_call_state(
+    SessionState& state, plugins::IICETransport* ice,
+    std::function<std::string()> current_ice_failure_reason,
+    std::function<void(NimRTCEngine::CallStateReport)> fire_call_state) noexcept {
+    if (!ice) return;
+    auto& cs = state.call_state;
+    const plugins::IceState cur = ice->state();
+
+    // While the N3 machine is mid-recovery (grace / backoff), the ICE-down
+    // observations are absorbed into the ongoing reconnecting episode: the
+    // drop is expected and being repaired, so reporting kConnecting /
+    // kFailed here would fight N3's own ordering (spec §风险 / ADR-035 §2).
+    // Only an ICE-up observation (Connected / Completed) ends the episode.
+    if (ice_recovery_active(state)) {
+        if (cur != plugins::IceState::Connected &&
+            cur != plugins::IceState::Completed) {
+            return;
+        }
+    }
+
+    if (!cs.observe(cur)) return;  // no migration — no report
+    NimRTCEngine::CallStateReport report;
+    report.state = cs.state();
+    report.failure = cs.failure();
+    report.failure_reason = cs.reason();
+    // A kFailed from an ICE `Failed` observation: the machine knows only the
+    // state, the caller knows why — attach the ICE failure (N4 reason).
+    if (report.state == NimRTCEngine::CallState::kFailed) {
+        if (report.failure == NimRTCEngine::CallFailure::kNone) {
+            report.failure = NimRTCEngine::CallFailure::kIceFailed;
+        }
+        if (report.failure_reason.empty()) {
+            report.failure_reason = current_ice_failure_reason();
+        }
+    }
+    fire_call_state(std::move(report));
+}
+
+bool TransportManager::try_fail_call_state(
+    SessionState& state, NimRTCEngine::CallFailure failure,
+    std::string_view reason, NimRTCEngine::CallStateReport& report) noexcept {
+    auto& cs = state.call_state;
+    if (!cs.fail(failure, reason)) return false;  // already failed / closed — no repeat
+    report.state = NimRTCEngine::CallState::kFailed;
+    report.failure = failure;
+    report.failure_reason = std::string(reason);
+    return true;
+}
+
+void TransportManager::attach_call_state_context(
+    SessionState& state, NimRTCEngine::CallStateReport& report) noexcept {
+    // Attach the N3 reconnection details (spec §三's sketch).
+    const std::int64_t now_us = steady_now_us();
+    auto& rec = state.ice_recovery;
+    report.restart_count = rec.restarts_used(now_us);
+    report.remaining_budget = rec.remaining_budget(now_us);
+    report.terminal = rec.terminal();
+
+    // Attach the N8 path-change details — the *last* change, because a
+    // call-state migration and a path change do not always coincide: the
+    // report carries the context this migration can actually see (spec §三).
+    if (!state.last_path_change_reason.empty()) {
+        report.path_change_reason = state.last_path_change_reason;
+        report.old_pair = state.path_change.before();
+        report.new_pair = state.last_path_change_new_pair;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Q5 — stop sending once the transport is gone
+// ---------------------------------------------------------------------------
+//
+// The gate is deliberately narrower than "ICE is not connected".  The window
+// between `open()` and the first successful connectivity check is a *normal*
+// phase in which the host may already be feeding PCM; rejecting the media
+// there would change a behaviour the host cannot see and cannot diagnose.
+// Only a transport that **was** connected and then stopped counts as dead —
+// which is exactly the `ice_connected_once` condition the flap tracker keeps.
+// RFC 7675 §5.1 is the reason this is a *stop* and not a *retry*.
+void TransportManager::update_ice_send_gate(
+    SessionState& state, plugins::IICETransport* ice) noexcept {
+    if (!ice) return;
+
+    const plugins::IceState cur = ice->state();
+    const bool up = (cur == plugins::IceState::Connected ||
+                     cur == plugins::IceState::Completed);
+
+    if (up) {
+        // The transport is up.  Record that it has been up, and clear the
+        // latch so a *later* outage is reported again.
+        state.ice_ever_connected.store(true, std::memory_order_release);
+        if (state.ice_send_blocked.exchange(false, std::memory_order_acq_rel)) {
+            core::log::Logger::instance().info(
+                "engine[ice]: the transport is back; media sending resumes");
+        }
+        return;
+    }
+
+    // Not up.  Before the transport has ever been up this is the normal
+    // startup phase -- not an outage -- so the gate stays closed.
+    if (!state.ice_ever_connected.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    if (state.ice_send_blocked.exchange(true, std::memory_order_acq_rel)) {
+        return;   // already said it
+    }
+
+    state.ice_send_blocked_events.fetch_add(1, std::memory_order_acq_rel);
+    core::log::Logger::instance().warn(
+        std::string("engine[ice]: the transport is ") +
+        (cur == plugins::IceState::Failed ? "failed" : "no longer connected") +
+        "; media sending is stopped until it recovers");
+}
+
+// ---------------------------------------------------------------------------
+// Inbound demux / DTLS / SRTP (moved from `engine_transport.cpp`; behaviour
+// unchanged).
+// ---------------------------------------------------------------------------
+void TransportManager::on_transport_recv(
+    SessionState& state, plugins::IICETransport* ice,
+    const plugins::BufferView& pkt, std::function<bool()> is_open,
+    std::function<bool()> is_ice_connected,
+    std::unique_ptr<plugins::IVideoCodec>& video_codec, bool is_open_state,
+    std::function<void(plugins::BufferView)> handle_rtcp,
+    std::function<void(const rtp::PacketView&)> handle_rtp,
+    std::function<void(NimRTCEngine::CallFailure, std::string_view)>
+        fail_call_state,
+    std::function<void(std::span<const std::uint8_t>)> on_control_bytes) noexcept {
+    // P0 (v0.12.0): guard against post-close use.  The ICE recv callback
+    // can race with close(): a buffered packet may arrive on the transport
+    // thread after close() has torn down the media_stack.  Without this
+    // guard we'd hit a use-after-free in d->state() / feed_inbound()
+    // below.  Mirrors the send_audio() pattern.
+    //
+    // v0.13.0: impl_->dtls is a weak_ptr; .lock() returns nullptr
+    // automatically after close(), so the inner if (auto d = ...) check
+    // below catches the closed-engine case.  This is_open() guard
+    // remains as a defence-in-depth short-circuit that avoids the
+    // weak_ptr::lock() atomic increment on every non-DTLS packet.
+    if (!is_open()) return;
+    if (pkt.empty() || pkt.size() < 1) return;
+    std::uint8_t b0 = pkt.data()[0];
+    bool looks_like_dtls = (b0 == 22 || b0 == 23 || b0 == 21);
+    if (looks_like_dtls) {
+        auto d = dtls_session().lock();
+        if (!d) return;  // weak_ptr expired — engine is closed; drop packet
+        core::log::Logger::instance().info(
+            std::string("engine[dtls]: rx dtls ct=") + std::to_string(b0) +
+            " len=" + std::to_string(pkt.size()) +
+            " state=" + std::string(nimrtc::dtls::DtlsSession::state_name(d->state())));
+        std::span<const std::uint8_t> bytes(pkt.data(), pkt.size());
+        // The ITransport::RecvCallback interface carries only the payload, no
+        // source address.  For DTLS over ICE there is only one peer at a time
+        // (the selected ICE candidate pair), so we derive the peer address from
+        // the ICE transport's current selected remote endpoint.  This is correct
+        // for both the initial ClientHello and all subsequent handshake records.
+        //
+        // NOTE: `ice->remote_addr()` returns a text-encoded "host:port"
+        // string packed into a plugins::Addr structure.  The DtlsAddr uses
+        // plain "host" + port fields — the parsing below extracts those fields.
+        nimrtc::dtls::DtlsAddr from;
+        if (ice) {
+            plugins::Addr raw = ice->remote_addr();
+            // Text encoding: "host\0port\0" packed in raw.data[0..len-1].
+            std::string_view sv(reinterpret_cast<const char*>(raw.data), raw.len);
+            std::size_t colon = sv.find(':');
+            if (colon != std::string_view::npos) {
+                from.host.assign(sv.data(), colon);
+                auto port_str = sv.substr(colon + 1);
+                if (!port_str.empty()) {
+                    // NOLINTNEXTLINE(cert-env33-c): port is always numeric here
+                    int p = std::atoi(std::string(port_str).c_str());
+                    from.port = static_cast<std::uint16_t>(p);
+                }
+            }
+        }
+        d->feed_inbound(bytes, from);
+        // Only flush outbound DTLS records once ICE has selected a pair,
+        // mirroring the gate in tick().  Without this, the first inbound
+        // ClientHello (which arrives as soon as the peer's ICE connectivity
+        // check reaches us) enqueues a HelloVerifyRequest that libjuice
+        // silently drops with "Send while ICE is not connected"; the peer
+        // never sees our cookie and keeps retransmitting its cookie-less
+        // ClientHello forever.
+        if (is_ice_connected()) {
+            drain_dtls(state, ice, video_codec, is_open_state,
+                       fail_call_state, on_control_bytes);
+        }
+        return;
+    }
+    // CCS (content type 20) isn't recognised as DTLS above; process it so
+    // the receiving side can complete its state machine.
+    if (b0 == nimrtc::dtls::kDtlsChangeCipherSpec) {
+        auto d = dtls_session().lock();
+        if (!d) return;  // weak_ptr expired — engine is closed; drop packet
+        std::span<const std::uint8_t> bytes(pkt.data(), pkt.size());
+        // Same peer-address derivation as the DTLS path above.
+        nimrtc::dtls::DtlsAddr from;
+        if (ice) {
+            plugins::Addr raw = ice->remote_addr();
+            std::string_view sv(reinterpret_cast<const char*>(raw.data), raw.len);
+            std::size_t colon = sv.find(':');
+            if (colon != std::string_view::npos) {
+                from.host.assign(sv.data(), colon);
+                auto port_str = sv.substr(colon + 1);
+                if (!port_str.empty()) {
+                    int p = std::atoi(std::string(port_str).c_str()); // NOLINT(cert-env33-c)
+                    from.port = static_cast<std::uint16_t>(p);
+                }
+            }
+        }
+        d->feed_inbound(bytes, from);
+        if (is_ice_connected()) {
+            drain_dtls(state, ice, video_codec, is_open_state,
+                       fail_call_state, on_control_bytes);
+        }
+        return;
+    }
+    std::vector<std::uint8_t> plaintext;
+    core::ByteSpan view(pkt.data(), pkt.size());
+    bool tried_srtp = false;
+    if (security_state().srtp_installed && srtp_context()) {
+        auto* sess = srtp_context()->get_session(0, /*outgoing=*/false);
+        if (sess) {
+            // SRTP and SRTCP use *different* key derivations and independent
+            // sequence-index spaces (RFC 3711 §3.3), so an SRTCP packet fed
+            // to srtp_unprotect fails the auth tag and is reported as a
+            // decryption error.  The two are indistinguishable on the wire
+            // under rtcp-mux (RFC 5761 — same 5-tuple, no port to demux on),
+            // so the only way to tell them apart is to try one and fall back
+            // to the other.  Trying RTP first preserves the existing hot
+            // path: a media packet succeeds on the first attempt and never
+            // pays for the RTCP branch.
+            auto r = sess->unprotect_rtp(view, nullptr, nullptr);
+            if (r) {
+                view = r.value();
+                tried_srtp = true;
+            } else {
+                // Not an SRTP packet — try the RTCP context before giving up.
+                auto rc = sess->unprotect_rtcp(view);
+                if (rc) {
+                    handle_rtcp(rc.value());
+                    return;
+                }
+                ++security_state().srtp_stats_drop;
+                return;
+            }
+        }
+    }
+    dispatch_media_inbound(view, tried_srtp, handle_rtcp, handle_rtp);
+}
+
+void TransportManager::dispatch_media_inbound(
+    plugins::BufferView view, bool tried_srtp,
+    std::function<void(plugins::BufferView)> handle_rtcp,
+    std::function<void(const rtp::PacketView&)> handle_rtp) noexcept {
+    // ---- RTCP demux before RTP (ADR-017) ---------------------------------
+    // RFC 3550 §6.1: an RTCP packet is identified by the second octet's
+    // payload-type field falling in 192..223, which cannot collide with an
+    // RTP payload type (0..127) or an RTCP packet riding the same socket
+    // under rtcp-mux (RFC 5761).  Sender Reports are the anchor the
+    // timeline seam needs, so they get parsed here rather than falling
+    // through to the RTP parser (which would reject them) and being
+    // dropped as "non-RTP".
+    //
+    // This catches the *unencrypted* case (SRTP not yet keyed, or a peer
+    // that negotiated plaintext RTCP).  The SRTCP case is handled by the
+    // caller (on_transport_recv) with the unprotect_rtcp fallback, where
+    // the plaintext PT byte is only readable after decryption.
+    if (view.size() >= 2) {
+        const std::uint8_t pt2 = view[1];
+        if (pt2 >= 192 && pt2 <= 223) {
+            handle_rtcp(view);
+            return;
+        }
+    }
+
+    rtp::Parser rp;
+    auto parsed = rp.parse(view);
+    if (parsed) {
+        handle_rtp(parsed.value());
+        return;
+    }
+    if (!tried_srtp) {
+        core::log::Logger::instance().debug(
+            "engine: non-RTP and non-DTLS packet (likely STUN handled by libjuice)");
+    }
+}
+
+void TransportManager::feed_media_inbound(
+    const std::uint8_t* pkt, std::size_t len, std::function<bool()> is_open,
+    std::function<void(plugins::BufferView)> handle_rtcp,
+    std::function<void(const rtp::PacketView&)> handle_rtp) noexcept {
+    if (!pkt || len == 0) return;
+    // Same post-close guard as on_transport_recv(): a harness may deliver
+    // a buffered packet after close() has torn down the state the
+    // handlers below read.
+    if (!is_open()) return;
+    // tried_srtp = true: no SRTP attempt happened on this path, so bytes
+    // that parse as neither RTP nor RTCP are a malformed packet rather than
+    // "probably STUN handled by libjuice". Skip that misleading debug line.
+    dispatch_media_inbound(plugins::BufferView(pkt, len), /*tried_srtp=*/true,
+                           handle_rtcp, handle_rtp);
+}
+
+int TransportManager::drain_dtls(
+    SessionState& state, plugins::IICETransport* ice,
+    std::unique_ptr<plugins::IVideoCodec>& video_codec, bool is_open_state,
+    std::function<void(NimRTCEngine::CallFailure, std::string_view)>
+        fail_call_state,
+    std::function<void(std::span<const std::uint8_t>)> on_control_bytes) noexcept {
+    auto d = dtls_session().lock();
+    if (!d) return 0;
+
+    // Drive the wolfSSL retransmit timer (RFC 6347 §4.2.4).  Without
+    // this pump, a stalled handshake (e.g. lost HelloVerifyRequest
+    // cookie exchange) hangs forever.  tick() is a no-op once the
+    // session reaches Connected/Failed/Closed.
+    d->tick();
+
+    auto recs = d->take_outbound();
+    int sent = 0;
+    for (auto& rec : recs) {
+        plugins::BufferView bv{rec.bytes.data(), rec.bytes.size()};
+        if (ice->send(bv, {}) == plugins::kOk) ++sent;
+    }
+
+    // Trace DTLS state transitions for debuggability.  Uses a per-engine
+    // member (not a static local) so two engines in the same process
+    // (e.g. the loopback test) log their transitions independently.
+    const auto new_state = d->state();
+    const bool dtls_transitioned = (new_state != security_state().last_dtls_state);
+    if (dtls_transitioned) {
+        core::log::Logger::instance().info(
+            "engine[dtls]: state transition " +
+            std::string(nimrtc::dtls::DtlsSession::state_name(security_state().last_dtls_state)) + " → " +
+            std::string(nimrtc::dtls::DtlsSession::state_name(new_state)));
+        security_state().last_dtls_state = new_state;
+    }
+
+    if (new_state == nimrtc::dtls::DtlsState::Failed) {
+        // v1.4 D7: a definitive DTLS failure ends the call — but not while
+        // N3 is actively recovering (the failed handshake may belong to the
+        // restarted path; the recovery's own terminal is the definitive
+        // failure, ADR-035 §2).
+        if (!ice_recovery_active(state)) {
+            fail_call_state(NimRTCEngine::CallFailure::kDtlsFailed,
+                            "dtls-handshake-failed");
+        }
+    }
+
+    if (new_state == nimrtc::dtls::DtlsState::Connected) {
+        // SRTP key installation happens here — this is the critical
+        // handshake boundary the P1 interop tests verify.
+        //
+        // The *call* stays on every tick: `maybe_install_srtp_keys()`
+        // is idempotent, but its idempotency is not the same as its
+        // readiness — the keying material (RFC 5764 §4.2) is only
+        // available once the Finished message has been processed, and
+        // the tick that observes `Connected` is not necessarily the
+        // tick that can read the material.  Retrying on the next tick
+        // is what makes the install eventual rather than lucky, so the
+        // call must not be narrowed to the transition.
+        //
+        // The *log line* is what was narrowed.  An earlier version
+        // logged on `state() == Connected`, which is true on every tick
+        // for the whole life of the connection: the 2026-11-20 Q5 soak
+        // printed "DTLS reached Connected" 169 983 times in 22½
+        // minutes — 15 % of every log line, and a projected 2.6 GB over
+        // a 24 h window.  A line that repeats once per tick is not a
+        // handshake trace; it is noise that buries the transitions it
+        // is meant to announce.  The message is now emitted once per
+        // handshake, at the transition.
+        if (dtls_transitioned) {
+            core::log::Logger::instance().info(
+                "engine[dtls→srtp]: DTLS reached Connected, "
+                "calling maybe_install_srtp_keys()");
+        }
+        maybe_install_srtp_keys(state, video_codec, is_open_state);
+    }
+
+    // ---- The control channel's inbound path (plan G1) --------------------
+    //
+    // The DTLS session's application-data seam carries the remote
+    // desktop's control messages (plan G1).  The record layer keeps
+    // record boundaries intact, so each element of the returned vector
+    // is one decrypted record's payload — the control channel's own
+    // framing (a magic byte, a version and a varint length) turns
+    // those records back into whole messages.
+    auto app_data = d->take_app_data();
+    for (const auto& record : app_data) {
+        on_control_bytes(std::span<const std::uint8_t>(record.data(),
+                                                        record.size()));
+    }
+
+    return sent;
+}
+
+void TransportManager::maybe_install_srtp_keys(
+    SessionState& state, std::unique_ptr<plugins::IVideoCodec>& video_codec,
+    bool is_open_state) noexcept {
+    // Idempotency: only install once per DTLS connection.
+    if (security_state().srtp_installed) {
+        core::log::Logger::instance().debug(
+            "engine[dtls→srtp]: already installed, skipping");
+        return;
+    }
+    auto d = dtls_session().lock();
+    if (!d) {
+        core::log::Logger::instance().debug(
+            "engine[dtls→srtp]: dtls_ is null, skipping");
+        return;
+    }
+    if (!srtp_context()) {
+        core::log::Logger::instance().debug(
+            "engine[dtls→srtp]: srtp_ is null, skipping");
+        return;
+    }
+
+    // Pre-condition: DTLS MUST be Connected (RFC 5764 §4.2 — keying material
+    // is only available after the Finished message).  Re-check inside this
+    // function to avoid races between drain_dtls()'s state read and our own.
+    const auto dtls_state = d->state();
+    if (dtls_state != nimrtc::dtls::DtlsState::Connected) {
+        core::log::Logger::instance().debug(
+            "engine[dtls→srtp]: dtls_state=" +
+            std::to_string(static_cast<int>(dtls_state)) +
+            " (not Connected, skipping key install)");
+        return;
+    }
+
+    auto km = d->srtp_keying_material();
+    if (!km) {
+        core::log::Logger::instance().warn(
+            "engine[dtls→srtp]: dtls reports Connected but no keying material");
+        return;
+    }
+
+    // RFC 5764 §4.2 — DTLS-SRTP key derivation produces:
+    //   client_master_key || client_master_salt || server_master_key || server_master_salt
+    // Each side uses its OWN direction's keys for outbound, the peer's for
+    // inbound.  Which half is "ours" depends on the DTLS role we ended up
+    // playing (RFC 5763 §5):
+    //
+    //   we are the DTLS **Client** → we send the ClientHello, so the
+    //     *client* master key is ours: client_* for outbound, server_* for
+    //     inbound.
+    //   we are the DTLS **Server** → the peer sends the ClientHello, so the
+    //     *server* master key is ours: server_* for outbound, client_* for
+    //     inbound.
+    //
+    // The previous code hard-coded the server assumption ("NimRTC uses
+    // client_master_key for inbound, we are the controlled/answerer"),
+    // which silently produced undecryptable inbound traffic whenever the
+    // negotiation made NimRTC the client — the case a NimRTC-to-NimRTC
+    // session hits.
+    auto& log = core::log::Logger::instance();
+    log.info("engine[dtls→srtp]: derived keying material:");
+    log.info("  - profile        = 0x" + std::to_string(static_cast<int>(km->profile)));
+    log.info("  - key_len        = " + std::to_string(km->client_master_key.size()));
+    log.info("  - salt_len       = " + std::to_string(km->client_master_salt.size()));
+    log.info("  - lifetime       = " + std::to_string(km->lifetime));
+    log.info("  - dtls role      = " +
+             std::string(state.dtls_is_client ? "Client" : "Server"));
+
+    // The keying material is a set of fixed-size std::array members, so
+    // the four views below are *spans into the optional's storage* — the
+    // `std::optional` local outlives every use of them.  (A ternary of
+    // two arrays would yield a prvalue copy whose lifetime the span
+    // cannot extend; binding each branch explicitly avoids that.)
+    const std::span<const std::uint8_t> own_key =
+        state.dtls_is_client
+            ? std::span<const std::uint8_t>(km->client_master_key)
+            : std::span<const std::uint8_t>(km->server_master_key);
+    const std::span<const std::uint8_t> own_salt =
+        state.dtls_is_client
+            ? std::span<const std::uint8_t>(km->client_master_salt)
+            : std::span<const std::uint8_t>(km->server_master_salt);
+    const std::span<const std::uint8_t> peer_key =
+        state.dtls_is_client
+            ? std::span<const std::uint8_t>(km->server_master_key)
+            : std::span<const std::uint8_t>(km->client_master_key);
+    const std::span<const std::uint8_t> peer_salt =
+        state.dtls_is_client
+            ? std::span<const std::uint8_t>(km->server_master_salt)
+            : std::span<const std::uint8_t>(km->client_master_salt);
+
+    if (!own_key.empty()) {
+        log.info("  - own master_key[0..7] = " + [&]{
+            std::string s;
+            for (std::size_t i = 0; i < std::min<std::size_t>(8, own_key.size()); ++i) {
+                char buf[8]; std::snprintf(buf, sizeof(buf), "%02x", own_key[i]);
+                s += buf;
+                if (i + 1 < std::min<std::size_t>(8, own_key.size())) s += ":";
+            }
+            return s;
+        }());
+    }
+
+    // Install the PEER's keys for INBOUND (decrypting the peer's packets).
+    srtp_context()->derive_keys_for_remote(peer_key, peer_salt,
+                                           srtp::CryptoSuite::Aes128CmSha1_80);
+
+    // Install our OWN keys for OUTBOUND (encrypting our packets).
+    if (!own_key.empty() && !own_salt.empty()) {
+        srtp_context()->derive_keys_for_local(own_key, own_salt,
+                                              srtp::CryptoSuite::Aes128CmSha1_80);
+    } else {
+        core::log::Logger::instance().warn(
+            "engine[dtls→srtp]: own master_key/salt missing — outbound SRTP will fail");
+    }
+
+    // Mark installed; subsequent calls will short-circuit.
+    security_state().srtp_installed = true;
+
+    log.info("engine[dtls→srtp]: SRTP keys INSTALLED ✓ "
+             "(state=" + std::string(is_open_state ? "Open" : "Other") +
+             ") — RTP from peer will now be unprotectable");
+
+    // ---- Arm the encoder for an IDR (the first frame on the wire) --------
+    //
+    // Everything the encoder produced *before* this moment went nowhere:
+    // the outbound path could not protect it (no key), so it was dropped.
+    // The first IDR — the one that carries the SPS / PPS — was almost
+    // certainly one of those dropped frames.
+    //
+    // The peer therefore never received a parameter set, and a decoder
+    // that has no SPS cannot create its decoder context at all: it
+    // drops every P-frame it is handed, and the picture only appears
+    // when the *next* IDR comes around (GOP frames later — on a static
+    // desktop that is tens of seconds).
+    //
+    // So the transport-ready moment is exactly the moment the encoder
+    // has to produce a *fresh* IDR: the first frame that actually
+    // reaches the peer must carry the parameter sets.
+    //
+    // `force_keyframe()` is the same door an inbound PLI uses, so the
+    // encoder's own policy (the key-frame storm limiter) still applies.
+    if (video_codec) {
+        (void)video_codec->force_keyframe();
+        log.info("engine[dtls→srtp]: armed the video encoder for an IDR — "
+                 "the first frame on the wire will carry the parameter sets");
+    }
+}
+
+std::uint32_t TransportManager::feed_srtp_inbound(const std::uint8_t* srtp_packet,
+                                                  std::size_t len) noexcept {
+    if (!srtp_packet || len == 0 || !srtp_context()) return core::kEngineInvalidParam;
+    auto sess = srtp_context()->get_session(0, /*outgoing=*/false);
+    if (!sess) return 0;
+    core::ByteSpan span(srtp_packet, len);
+    auto un = sess->unprotect_rtp(span, nullptr, nullptr);
+    return un ? 0 : 0xDEAD;
+}
 
 }  // namespace nimrtc::engine::detail

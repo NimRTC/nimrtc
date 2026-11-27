@@ -129,6 +129,9 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
     EngineErrorCallback on_error;
     plugins::IICETransport* ice = nullptr;
     std::string dc_factory_id;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    const bool is_open_state = false;
+    plugins::BufferView dummy;
 
     // v1-transport-manager-bwe: the three BWE / scheduler methods now take
     // the engine members they used to reach as parameters (A4b2's "参数传入"
@@ -154,13 +157,27 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
         state, config, on_error, ice,
         [](const plugins::BufferView&) {});
 
-    transport.drain_dtls(state);
-    transport.maybe_install_srtp_keys(state);
+    transport.drain_dtls(
+        state, ice, video_codec, is_open_state,
+        [](NimRTCEngine::CallFailure, std::string_view) {},
+        [](std::span<const std::uint8_t>) {});
+    transport.maybe_install_srtp_keys(state, video_codec, is_open_state);
 
-    transport.update_ice_send_gate(state);
-    transport.poll_ice_recovery(state);
+    transport.update_ice_send_gate(state, ice);
+    transport.poll_ice_recovery(
+        state, ice,
+        [] { return std::optional<IceCandidatePairInfo>{}; },
+        [](std::string_view, std::string_view) {},
+        [] {},
+        [](std::string_view, bool, std::string_view) {},
+        [](NimRTCEngine::CallStateReport) {});
 
-    transport.on_transport_recv(state);
+    transport.on_transport_recv(
+        state, ice, dummy, [] { return false; }, [] { return false; },
+        video_codec, is_open_state, [](plugins::BufferView) {},
+        [](const rtp::PacketView&) {},
+        [](NimRTCEngine::CallFailure, std::string_view) {},
+        [](std::span<const std::uint8_t>) {});
 }
 
 TEST(TransportManagerFacade, AccessorsReturnTheInjectedObjects) {

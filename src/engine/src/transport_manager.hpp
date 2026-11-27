@@ -76,6 +76,10 @@ namespace nimrtc::srtp {
 class SrtpContext;
 }  // namespace nimrtc::srtp
 
+namespace nimrtc::rtp {
+struct PacketView;  // receive-side parser type (ADR-025 — not concentrated)
+}  // namespace nimrtc::rtp
+
 namespace nimrtc::engine::detail {
 
 class TransportManager {
@@ -188,16 +192,115 @@ public:
         const EngineErrorCallback& on_error, plugins::IICETransport* ice,
         std::function<void(const plugins::BufferView&)> on_transport_recv) noexcept;
 
-    // ---- SRTP ----
-    void drain_dtls(SessionState& state);
-    void maybe_install_srtp_keys(SessionState& state);
+    // ---- ICE flap → DTLS rehandshake (moved from engine_transport.cpp) ----
+    // v1.1 Dtls2 NAT-rebinding recovery.  The flap detector's state lives in
+    // `SessionState` (`last_ice_state` / `ice_connected_once` /
+    // `ice_rehandshake_armed`); the DTLS handle is reached through
+    // `dtls_session()`.
+    void poll_ice_flap_for_rehandshake(SessionState& state,
+                                       plugins::IICETransport* ice) noexcept;
 
-    // ---- ICE send gate / recovery ----
-    void update_ice_send_gate(SessionState& state);
-    void poll_ice_recovery(SessionState& state);
+    // ---- ICE recovery / call state (moved from engine_transport.cpp) ------
+    // v1.4 N3 / D7 / N8: the engine-driven reconnection policy and the
+    // call-state machine.  The host-facing report points stay in
+    // `engine_transport.cpp` as engine-side callback entries (A3 — the
+    // callbacks are engine actions); the moved bodies reach them through
+    // std::function hooks (A4b2's "参数传入" pattern): `current_pair` /
+    // `report_ice_recovery_terminal` / `refresh_turn_credentials` /
+    // `fire_ice_recovery_report` / `fire_call_state` /
+    // `current_ice_failure_reason`.
+    void poll_ice_recovery(
+        SessionState& state,
+        plugins::IICETransport* ice,
+        std::function<std::optional<IceCandidatePairInfo>()> current_pair,
+        std::function<void(std::string_view, std::string_view)> report_terminal,
+        std::function<void()> refresh_turn_credentials,
+        std::function<void(std::string_view, bool, std::string_view)>
+            fire_ice_recovery_report,
+        std::function<void(NimRTCEngine::CallStateReport)> fire_call_state) noexcept;
+    void execute_ice_recovery_restart(
+        SessionState& state,
+        plugins::IICETransport* ice,
+        std::int64_t now_us,
+        std::function<std::optional<IceCandidatePairInfo>()> current_pair,
+        std::function<void(std::string_view, std::string_view)> report_terminal,
+        std::function<void()> refresh_turn_credentials,
+        std::function<void(std::string_view, bool, std::string_view)>
+            fire_ice_recovery_report,
+        std::function<void(NimRTCEngine::CallStateReport)> fire_call_state) noexcept;
+    bool ice_recovery_active(const SessionState& state) const noexcept;
+    void poll_call_state(
+        SessionState& state,
+        plugins::IICETransport* ice,
+        std::function<std::string()> current_ice_failure_reason,
+        std::function<void(NimRTCEngine::CallStateReport)> fire_call_state) noexcept;
 
-    // ---- inbound demux (skeleton) ----
-    void on_transport_recv(SessionState& state);
+    // ---- report construction (the 判定逻辑 of the engine-side callbacks) ---
+    // The four host-facing report points (`fire_ice_recovery_report` /
+    // `report_ice_recovery_terminal` / `fail_call_state` / `fire_call_state`)
+    // stay in `engine_transport.cpp` as engine actions (A3 — "引擎动作/回
+    // 调"); the report-building / once-per-episode / gate decisions they wrap
+    // live here so the moved bodies and the callbacks share one
+    // implementation.
+    void build_ice_recovery_report(
+        SessionState& state, std::string_view reason, bool terminal,
+        std::string_view terminal_reason,
+        NimRTCEngine::IceRecoveryReport& report,
+        std::function<std::optional<IceCandidatePairInfo>()> current_pair) noexcept;
+    bool begin_terminal_episode(SessionState& state,
+                                std::string_view reason) noexcept;
+    bool try_fail_call_state(SessionState& state,
+                             NimRTCEngine::CallFailure failure,
+                             std::string_view reason,
+                             NimRTCEngine::CallStateReport& report) noexcept;
+    void attach_call_state_context(SessionState& state,
+                                   NimRTCEngine::CallStateReport& report) noexcept;
+
+    // ---- ICE send gate (Q5, moved from engine_transport.cpp) ---------------
+    void update_ice_send_gate(SessionState& state,
+                              plugins::IICETransport* ice) noexcept;
+
+    // ---- inbound demux / DTLS / SRTP (moved from engine_transport.cpp) -----
+    // The receive path's engine members (`is_open()` / `is_ice_connected()` /
+    // `handle_rtcp` / `handle_rtp` / `video_codec_` / `state_` /
+    // `fail_call_state` / `on_control_bytes`) are passed in as parameters by
+    // the forwarding stubs (A4b2).  `rtp::PacketView` is forward-declared —
+    // the receive-side parser is not concentrated to one file (ADR-025).
+    void on_transport_recv(
+        SessionState& state,
+        plugins::IICETransport* ice,
+        const plugins::BufferView& pkt,
+        std::function<bool()> is_open,
+        std::function<bool()> is_ice_connected,
+        std::unique_ptr<plugins::IVideoCodec>& video_codec,
+        bool is_open_state,
+        std::function<void(plugins::BufferView)> handle_rtcp,
+        std::function<void(const rtp::PacketView&)> handle_rtp,
+        std::function<void(NimRTCEngine::CallFailure, std::string_view)>
+            fail_call_state,
+        std::function<void(std::span<const std::uint8_t>)> on_control_bytes) noexcept;
+    void dispatch_media_inbound(
+        plugins::BufferView view, bool tried_srtp,
+        std::function<void(plugins::BufferView)> handle_rtcp,
+        std::function<void(const rtp::PacketView&)> handle_rtp) noexcept;
+    void feed_media_inbound(
+        const std::uint8_t* pkt, std::size_t len,
+        std::function<bool()> is_open,
+        std::function<void(plugins::BufferView)> handle_rtcp,
+        std::function<void(const rtp::PacketView&)> handle_rtp) noexcept;
+    int drain_dtls(
+        SessionState& state,
+        plugins::IICETransport* ice,
+        std::unique_ptr<plugins::IVideoCodec>& video_codec,
+        bool is_open_state,
+        std::function<void(NimRTCEngine::CallFailure, std::string_view)>
+            fail_call_state,
+        std::function<void(std::span<const std::uint8_t>)> on_control_bytes) noexcept;
+    void maybe_install_srtp_keys(SessionState& state,
+                                 std::unique_ptr<plugins::IVideoCodec>& video_codec,
+                                 bool is_open_state) noexcept;
+    std::uint32_t feed_srtp_inbound(const std::uint8_t* srtp_packet,
+                                    std::size_t len) noexcept;
 
 private:
     struct Impl;             // pimpl: holds references, owns nothing (A4b1)

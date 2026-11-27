@@ -407,6 +407,14 @@
           ],
           "specPath": "specs/slices/v1-transport-manager-collaborator.md",
           "state": "draft"
+        },
+        {
+          "id": "v1-transport-manager-scaffold",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-scaffold",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-scaffold.md",
+          "state": "draft"
         }
       ],
       "integrationTestDir": "tests/version/v5",

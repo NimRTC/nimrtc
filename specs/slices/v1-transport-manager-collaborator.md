@@ -1,15 +1,25 @@
 # Slice: v1-transport-manager-collaborator
 
+> **本片已被拆分为两片，本文件是后半片（A4b / wireup）。**
+> 前半片 `v1-transport-manager-scaffold`（A4a）已建好 `transport_manager.hpp/.cpp` 骨架
+> 与纪律、可编译可测；**本片在此骨架上搬实现、接引擎、加守则**。
+> 拆片原因：原单片要「建类 + 搬 2587 行 + 接 `open()` + 改守则 + 写回归」一次做完，
+> 读集远大于写集，实测三次重跑都卡在「通读引擎」阶段、40 分钟未落一行代码。
+
 ## Summary
 
-**把 ICE / DTLS / SRTP / 传输调度 的编排收进一个具名协作类 `TransportManager`，
+**把 ICE / DTLS / SRTP / 传输调度 的编排搬进已存在的 `TransportManager`（A4a 建好的骨架），
 让 `engine_transport.cpp` 不再是一锅 2587 行的"传输全部"。**
 
 v1.4 补充项 A4（`docs/plan/v1.4-plan.md` §11.4.1；`docs/plan/post-v1.4-gap-inventory.md`
 §5.2.4）。架构整改计划 §4.3（D1 — engine split）与 ADR-025 Decision 4 的目标形态：
 `engine_impl.hpp` < 400 行，状态与行为按关注点分入具名协作者。`RtpPacketizer`（§5.1）
 与 `RtcpProcessor`（A3）已落地；`VideoPipeline`（A1）/ `AudioPipeline`（A2）/
-`TransportManager`（本片）是剩余三个。
+`TransportManager`（A4a + 本片）是剩余三个。
+
+**前置**：`v1-transport-manager-scaffold` 已交付 `src/engine/src/transport_manager.hpp`
+（类声明 + 方法签名 + 纪律）与 `.cpp`（空实现）。本片**不重写 header 契约面**，
+只在其上填实现；若搬实现发现签名需调整，在 §实施发现记录。
 
 ### 现状核实（写规格时的树状态，2026-11-27，`version/v5` @ `54263683`）
 
@@ -51,13 +61,12 @@ A3 已证明这种"关注点混在一处"值得拆，且拆完行为不变、可
 
 照 A3 的戒律式划分：**处理器编排，引擎动作 / 回调**。
 
-1. 新建 `src/engine/src/transport_manager.hpp` / `transport_manager.cpp`：
-   - header **不含任何 `plugins::IICETransport` / `IDtlsSession` / `ISrtpSession` 的
-     具体后端类型**（与只读 `src/engine/src/rtcp_processor.hpp` 同纪律：只说 `plugins::` 层的接口，
-     不点名具体后端）；
+1. **填充 A4a 已建的 `src/engine/src/transport_manager.cpp`**（与必要时微调 `.hpp`）：
    - 承载：BWE 调度器生命周期与反馈喂入、传输策略解析与 `TransportSession`
      持有、DTLS 握手驱动、SRTP 密钥安装、ICE 发送闸、ICE 恢复状态机、
      节奏与码率分配、入站 demux 的分发骨架。
+   - header 纪律（A4a 已钉住，本片**不得破坏**）：不含具体后端类型、
+     不 include `engine_impl.hpp`、不命名 `Impl`、不出现 `impl_->`。
 2. `NimRTCEngine::tick()` **保留在 `engine_transport.cpp`**（它是引擎总调度，
    触达媒体平面与回调），但每一步缩减为「调 `impl_->transport_manager.xxx()`」。
    `tick()` 的函数体行数应显著下降（见判据）。
@@ -122,42 +131,12 @@ A3 已证明这种"关注点混在一处"值得拆，且拆完行为不变、可
 
 ## 设计
 
-### 一、`transport_manager.hpp` 的文件纪律（照只读 `src/engine/src/rtcp_processor.hpp` / 只读 `src/engine/src/rtp_packetizer.hpp`）
+### 一、遵守 A4a 已定的 header 契约（**不重写**）
 
-```cpp
-/**
- * @file src/engine/src/transport_manager.hpp
- * @brief PRIVATE engine collaborator: ICE / DTLS / SRTP orchestration.
- *
- * Architecture remediation plan §4.3 (D1 — engine split) and ADR-025
- * Decision 4.  Contains **no** concrete backend type (no
- * `ice::IceTransport`, no `DtlsSessionWolfSSL`, no libsrtp type) — it
- * speaks the `plugins::` interfaces only.
- */
-#pragma once
-
-#include <cstdint>
-#include <memory>
-// 只 include plugins 层接口头（例如只读 `src/engine/include/nimrtc/plugins/ice_transport.hpp`），
-// 不 include 具体后端头。
-namespace nimrtc::engine::detail {
-
-class TransportManager {
-public:
-    // ---- transport strategy / session ----
-    // ---- DTLS handshake driving ----
-    // ---- SRTP keys ----
-    // ---- BWE / pacing / share ----
-    // ---- ICE send gate / recovery ----
-    // ---- inbound demux skeleton ----
-private:
-    // 状态：见下一节「与 Impl / SessionState 的关系」——持有自己的传输状态，
-    // 会话 / ICE / 恢复等状态**通过引用共享** `detail::SessionState`，
-    // 不在此重复声明。
-};
-
-}  // namespace nimrtc::engine::detail
-```
+`src/engine/src/transport_manager.hpp` 由 A4a 建立，其纪律已由其验收锁定：
+不含具体后端类型、不 include `engine_impl.hpp`、不命名 `NimRTCEngine::Impl`、不出现 `impl_->`。
+本片**保持这四条**；只允许为搬实现而在 `.cpp` 里增补私有成员 / helper，
+若确需改 header 签名，改完仍须满足上面四条 + A4a 的单测仍绿，并在 §实施发现记录差异。
 
 ### 一·补、与 `Impl` / `SessionState` 的关系（**实施照此定，不要再纠结**）
 
@@ -198,6 +177,29 @@ private:
 > 记录该成员、停下等 owner 裁决；不得为了跑通而让 `transport_manager.hpp`
 > 反向 include `engine_impl.hpp`。
 
+### 一·补二、实施顺序（**强制，按步走，不许先通读全树再动笔**）
+
+本片体量决定了「先读全 → 再写」必然超预算（原单片三次重跑都因此卡死）。
+**按下列顺序，每步读完所读即写、写完即 commit：**
+
+1. **第一步（搬 BWE / 调度一段）**：只读 `src/engine/src/engine_transport.cpp` 的
+   BWE 区段（约 14–273 行），搬进 `transport_manager.cpp`，`engine_transport.cpp`
+   对应成员改转发桩。**编译 + commit。** 不要先读别的区段。
+2. **第二步（传输策略 / 会话）**：读 274–941，搬完编译 + commit。
+3. **第三步（DTLS + SRTP + ICE 闸/恢复 + 通话状态 + 入站）**：按区段逐块搬，
+   每块编译 + commit。
+4. **第四步（接入引擎）**：读 `src/engine/src/engine.cpp` 的 `open()` 序列 +
+   `engine_impl.hpp` 成员区，加 `TransportManager transport_manager;` + include，
+   必要时腾行数。编译 + commit。
+5. **第五步（守则）**：读 `tools/check_engine_layering.py`，加 `TransportManager` 守则 +
+   公共头前向声明窄豁免。守则通过 + commit。
+6. **第六步（测试与收尾）**：`tick()` 瘦身、回归测试、`CHANGELOG.md`、§实施发现。
+   全绿 + commit。
+
+**硬性要求**：每步结束时 slice 分支上有一次 commit。若某一步读完发现与前面设计冲突，
+在 §实施发现记录并继续按**已定的三条纪律**（不碰 `Impl`、状态以 `SessionState&` 透传、
+头文件不 include `engine_impl.hpp`）处理 —— **不得回头重读前一步的整棵树**。
+
 ### 二、`tick()` 的形态
 
 `tick()` 留在 `engine_transport.cpp`，体变为：
@@ -234,9 +236,12 @@ int NimRTCEngine::tick() noexcept {
 
 ### 一、协作类存在且纪律正确
 
-1. `src/engine/src/transport_manager.hpp` 存在，且**不含**具体后端类型名
-   （`ice::IceTransport` / `DtlsSessionWolfSSL` / libsrtp 类型）。
-2. `src/engine/src/transport_manager.cpp` 存在，且是**唯一**命名上述具体传输后端
+0. **前置（A4a 已交付）**：`src/engine/src/transport_manager.hpp` / `.cpp` 来自
+   `v1-transport-manager-scaffold`；本片在其上填充实现。
+1. `src/engine/src/transport_manager.hpp` **仍不含**具体后端类型名
+   （`ice::IceTransport` / `DtlsSessionWolfSSL` / libsrtp 类型），且仍不含
+   `engine_impl.hpp` / `NimRTCEngine::Impl` / `impl_->`。
+2. `src/engine/src/transport_manager.cpp` 是**唯一**命名上述具体传输后端
    类型的文件（`engine_transport.cpp` 中不再有）。
 3. `transport_manager.hpp` 顶部注释包含「no concrete backend type」声明。
 
@@ -281,10 +286,11 @@ int NimRTCEngine::tick() noexcept {
 `engine_impl.hpp` 行数，三片同时改 `engine_impl.hpp` 会撞车。**若 A1/A2 与 A4
 同时在跑，`engine_impl.hpp` 的写必须串行**（由门禁的写集冲突检测兜底降级）。
 
-**风险（写进规格，供 owner 参照）**：本片是 A 组里**体量最大**的一片
-（2587 行起点 + `engine_impl.hpp` 零余量）。若一次跑不完，可退回按区段拆成
-A4a（BWE / pacing）/ A4b（ICE / DTLS / SRTP）两片——但那会让 `engine_impl.hpp`
-被改两次，需 owner 决定。
+**依赖**：本片以 `v1-transport-manager-scaffold`（A4a）为基。A4a 已把「建类 + 纪律 +
+空实现 + 单测」做完，本片只剩「搬 2587 行实现 + 接引擎 + 守则 + 回归」。
+搬实现仍按 §一·补二 的六步逐段走、每段编译 + commit，避免再次「先读全后写」超预算。
+若某段搬移受阻（例如某成员被媒体平面双向读写、无法单向透传），按 §一·补 的处理
+（记录 + 停下问 owner），**不得反向 include `engine_impl.hpp`**。
 
 ## 实施发现
 

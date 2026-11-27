@@ -43,6 +43,16 @@ took it to 423, the QoE collector to 391.  A budget that lives only in
 a prose document is a budget that evaporates the next time a feature
 lands; this rule makes the line count a *checkable* property.
 
+A fourth rule (v1-transport-manager-tick) guards the *concentration* of
+the concrete transport backends.  The A4 slices moved the engine's
+transport plane into the private `detail::TransportManager` collaborator,
+so `engine_transport.cpp` is left with forwarding stubs and the concrete
+ICE / DTLS / SRTP type names have exactly one legitimate home:
+`transport_manager.cpp`.  Like the Decision 4 rule this is a symbol-level
+scan, and it reads `.cpp` files only (spec §二) -- so the `.hpp` forward
+declarations in `transport_manager.hpp` and the engine-impl's
+`unique_ptr<SrtpContext>` member are out of its reach.
+
 Two things make the guard worth having rather than merely nice:
 
   * A violation is a **new** concrete dependency, and it is exactly the
@@ -225,6 +235,54 @@ CONCENTRATION_EXEMPTIONS = frozenset({
 })
 
 # ---------------------------------------------------------------------------
+# The v1-transport-manager-tick rule: the concrete transport backend types
+# are concentrated in TransportManager.
+# ---------------------------------------------------------------------------
+#
+# The A4 slices (A4b1-A4b6) moved the engine's transport plane into the
+# private `detail::TransportManager` collaborator, so the concrete ICE /
+# DTLS / SRTP backends have exactly one legitimate window onto the engine:
+# `transport_manager.cpp`.  `engine_transport.cpp` is left with forwarding
+# stubs, and every other engine file must reach the backends through the
+# `plugins::I*` seams or through `TransportManager`.
+#
+# Like the Decision 4 rule this is **symbol-level**, not include-level:
+# the concrete backend *type names* below may be named in exactly one
+# engine `.cpp` file -- `transport_manager.cpp` -- apart from the one
+# scratch exemption recorded with the map.  (An include-level rule would
+# be wrong twice: `engine_impl.hpp` legitimately holds a
+# `unique_ptr<SrtpContext>` member, and the `.hpp` forward declarations
+# in `transport_manager.hpp` are declarations, not uses.)
+#
+# The scan reads **`.cpp` files only** (spec §二): naming the type in a
+# `.hpp` is exempt.  This is what keeps both the forward declarations in
+# `transport_manager.hpp` (`class SrtpContext;`) and the engine-impl
+# member `unique_ptr<srtp::SrtpContext> srtp;` out of the rule's reach --
+# the former is a pure declaration shape the spec allows, and the latter
+# is the engine's own held state (A4b1: "the engine still owns the five
+# transport members; the manager holds references").  Comments and string
+# literals are stripped first, so a doc-comment mention is not a use.
+
+# The concrete transport backend types that may be named in exactly one
+# engine `.cpp` file, and the file that owns them.
+TRANSPORT_CONCENTRATED_SYMBOLS = {
+    "ice::IceTransport": "transport_manager.cpp",
+    "DtlsSessionWolfSSL": "transport_manager.cpp",
+    "DtlsSession": "transport_manager.cpp",
+    "SrtpContext": "transport_manager.cpp",
+}
+
+# One narrow exemption.  `engine_transport_stats.cpp` reaches the concrete
+# DTLS type for the single state-name map
+# (`nimrtc::dtls::DtlsSession::state_name(...)`, the one code-level use
+# that survived the move); that one file may name `DtlsSession`, and
+# nothing else.  Every other transport backend type stays concentrated in
+# `transport_manager.cpp`.
+TRANSPORT_CONCENTRATION_EXEMPTIONS = frozenset({
+    ("engine_transport_stats.cpp", "DtlsSession"),
+})
+
+# ---------------------------------------------------------------------------
 # The remediation plan §4.3 (D1) rule: the engine's internal state header
 # must stay under its line budget.
 # ---------------------------------------------------------------------------
@@ -352,6 +410,39 @@ def check_concentration(root: Path) -> list[tuple[Path, int, str, str]]:
                 if name == allowed:
                     continue
                 if (name, symbol) in CONCENTRATION_EXEMPTIONS:
+                    continue
+                if re.search(r"\b" + re.escape(symbol) + r"\b", line):
+                    violations.append((path, lineno, symbol, allowed))
+    return violations
+
+
+def check_transport_concentration(root: Path) -> list[tuple[Path, int, str, str]]:
+    """Return every *misplaced* concrete transport backend type name.
+
+    The v1-transport-manager-tick rule concentrates the concrete transport
+    backend types in `transport_manager.cpp`: `ice::IceTransport`,
+    `DtlsSessionWolfSSL`, `DtlsSession` and `SrtpContext` may be named in
+    exactly one engine `.cpp` file.  A concrete backend named anywhere
+    else is a violation -- the engine must reach the backends through the
+    `plugins::I*` seams or the `TransportManager` collaborator.
+
+    The scan reads `.cpp` files only and strips comments and string
+    literals first (spec §二), so a `.hpp` forward declaration or a
+    doc-comment mention is not a use.
+
+    Returns (path, line, symbol, allowed_file) tuples.
+    """
+    violations: list[tuple[Path, int, str, str]] = []
+    for path in _iter_engine_sources(root):
+        if path.suffix != ".cpp":
+            continue
+        text = _read_text(path)
+        name = path.name
+        for lineno, line in enumerate(_strip_comments_and_strings(text), 1):
+            for symbol, allowed in TRANSPORT_CONCENTRATED_SYMBOLS.items():
+                if name == allowed:
+                    continue
+                if (name, symbol) in TRANSPORT_CONCENTRATION_EXEMPTIONS:
                     continue
                 if re.search(r"\b" + re.escape(symbol) + r"\b", line):
                     violations.append((path, lineno, symbol, allowed))
@@ -508,6 +599,33 @@ def report_concentration(root: Path, violations, verbose: bool) -> int:
     if verbose:
         print("ADR-025 Decision 4 (rtp:: concentration): OK "
               "(the concrete wire types are named in the two collaborators only)")
+    return 0
+
+
+def report_transport_concentration(root: Path, violations, verbose: bool) -> int:
+    """Report the v1-transport-manager-tick transport concentration violations."""
+    if violations:
+        print("TransportManager concentration violated: the concrete transport "
+              "backend types are named outside src/engine/src/transport_manager.cpp.\n",
+              file=sys.stderr)
+        for path, lineno, symbol, allowed in violations:
+            print(f"  {_rel(path, root)}:{lineno}: "
+                  f"{symbol}  -- only {allowed} may name it",
+                  file=sys.stderr)
+        print(
+            "\nThe ICE / DTLS / SRTP orchestration is concentrated in the private\n"
+            "detail::TransportManager collaborator, so the engine reaches the\n"
+            "concrete backends in exactly one place.  Route the step through the\n"
+            "plugins::I* seam or a TransportManager method instead of naming the\n"
+            "concrete type here.  See docs/adr/ADR-025-sdp-rtp-not-pluggable.md.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if verbose:
+        print("TransportManager concentration: OK "
+              "(the concrete transport backends are named in "
+              "transport_manager.cpp only)")
     return 0
 
 
@@ -707,6 +825,97 @@ def self_test(root: Path) -> int:
         "engine_rtcp_xr.cpp",
         "/* rtp::build_xr was here once */\n", False)
 
+    # ---- The TransportManager concentration rule -------------------------
+    def check_transport_case(name: str, filename: str, body: str,
+                             expect_violation: bool) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            _write(tmp_root / ENGINE_DIR / "src" / filename, body)
+            violations = check_transport_concentration(tmp_root)
+            got = bool(violations)
+            if got != expect_violation:
+                failures.append(
+                    f"{name}: {filename} -> "
+                    f"{'violation' if got else 'allowed'}, "
+                    f"expected {'violation' if expect_violation else 'allowed'}")
+
+    # The one file that may name the concrete backends.
+    check_transport_case(
+        "the manager owns the ICE transport type",
+        "transport_manager.cpp",
+        "ice::IceTransport* ice;\n", False)
+    check_transport_case(
+        "the manager owns the DTLS session type",
+        "transport_manager.cpp",
+        "DtlsSessionWolfSSL dtls;\n", False)
+    check_transport_case(
+        "the manager owns the SRTP context type",
+        "transport_manager.cpp",
+        "std::make_unique<srtp::SrtpContext>(backend);\n", False)
+
+    # Everywhere else it is a violation, even though the *module* is
+    # exempt -- the same shape as the Decision 4 rule.
+    check_transport_case(
+        "another engine file naming the ICE transport",
+        "engine_transport.cpp",
+        "ice::IceTransport* ice;\n", True)
+    check_transport_case(
+        "another engine file naming the DTLS session",
+        "engine_media.cpp",
+        "DtlsSessionWolfSSL dtls;\n", True)
+    check_transport_case(
+        "another engine file naming the SRTP context",
+        "engine_media.cpp",
+        "srtp::SrtpContext ctx;\n", True)
+
+    # The scan is .cpp-only: a .hpp naming the type (a member or a
+    # forward declaration) is not a violation (spec §二).
+    check_transport_case(
+        "an engine header member naming the SRTP context is exempt",
+        "engine_impl.hpp",
+        "std::unique_ptr<srtp::SrtpContext> srtp;\n", False)
+    check_transport_case(
+        "an engine header forward declaration is exempt",
+        "transport_manager.hpp",
+        "namespace nimrtc::srtp { class SrtpContext; }\n", False)
+
+    # A mention in a *comment* or a string is not a use.
+    check_transport_case(
+        "a comment naming the SRTP context",
+        "engine_media.cpp",
+        "// the old code used srtp::SrtpContext directly\n", False)
+    check_transport_case(
+        "a string literal naming the DTLS session",
+        "engine_media.cpp",
+        'const char* s = "DtlsSessionWolfSSL";\n', False)
+
+    # An interface that merely *contains* the word is not the concrete
+    # type -- the word-boundary match excludes IDtlsSession and the test
+    # fakes that derive from it.
+    check_transport_case(
+        "the IDtlsSession interface is not the concrete type",
+        "engine_media.cpp",
+        "std::shared_ptr<dtls::IDtlsSession> d;\n", False)
+    check_transport_case(
+        "a test fake is not the concrete type",
+        "engine_media.cpp",
+        "class FakeDtlsSession final : public IDtlsSession { };\n", False)
+
+    # The one scratch exemption: engine_transport_stats.cpp may name
+    # DtlsSession for the state-name map, and nothing else.
+    check_transport_case(
+        "the stats file names DtlsSession::state_name",
+        "engine_transport_stats.cpp",
+        "nimrtc::dtls::DtlsSession::state_name(state);\n", False)
+    check_transport_case(
+        "the stats exemption does not cover the SRTP context",
+        "engine_transport_stats.cpp",
+        "srtp::SrtpContext ctx;\n", True)
+    check_transport_case(
+        "the stats exemption does not cover the WolfSSL session",
+        "engine_transport_stats.cpp",
+        "DtlsSessionWolfSSL dtls;\n", True)
+
     # ---- The §4.3 state-header line budget -----------------------------
     def check_budget_case(name: str, body: str, expect_violation: bool,
                           budget: int = 10) -> None:
@@ -780,13 +989,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return self_test(root)
 
-    # Three rules, all reported: the module-level exemption list, the
-    # Decision 4 concentration, and the §4.3 state-header line budget.
-    # A failure in any of them is a failure.
+    # Four rules, all reported: the module-level exemption list, the
+    # Decision 4 concentration, the §4.3 state-header line budget, and the
+    # TransportManager transport concentration.  A failure in any of them
+    # is a failure.
     rc = report(root, check(root), args.verbose)
     rc |= report_concentration(root, check_concentration(root), args.verbose)
     lines, budget = check_state_header(root)
     rc |= report_state_header(root, lines, budget, args.verbose)
+    rc |= report_transport_concentration(
+        root, check_transport_concentration(root), args.verbose)
     return rc
 
 

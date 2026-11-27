@@ -23,7 +23,9 @@
  *     `engine_impl.hpp`, and never reaches into the engine's `Impl`.
  */
 #include <fstream>
+#include <optional>
 #include <sstream>
+#include <span>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -118,15 +120,25 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
     detail::FeedbackState feedback;
     TransportManager transport(dtls, srtp, session, security, feedback);
     SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    plugins::IICETransport* ice = nullptr;
+    std::string dc_factory_id;
 
     transport.init_bwe_scheduler();
     transport.feed_bwe_from_net_feedback();
     transport.shutdown_bwe_scheduler();
 
-    transport.init_transport_strategy(state);
-    transport.init_transport_session(state);
-
-    transport.init_dtls_handshake(state);
+    transport.init_transport_strategy(state, config, on_error);
+    transport.init_transport_session(
+        state, config, on_error, ice, plugins::OnIceRestart{},
+        NimRTCEngine::EnginePeerRestartCallback{},
+        [] { return std::optional<IceCandidatePairInfo>{}; },
+        [](std::span<const std::uint8_t>) {});
+    transport.init_datachannel_registry(state, config, on_error, dc_factory_id);
+    transport.init_dtls_handshake(
+        state, config, on_error, ice,
+        [](const plugins::BufferView&) {});
 
     transport.drain_dtls(state);
     transport.maybe_install_srtp_keys(state);

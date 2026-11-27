@@ -1,9 +1,18 @@
 /**
  * @file src/engine/src/engine_transport.cpp
- * @brief Engine Transport plane (v1.1 R1). Strategy/session init, BWE + scheduler init, DataChannel registry, DTLS handshake, inbound dispatch, DTLS/SRTP install + drain, tick(), ICE-flap rehandshake poll..
+ * @brief Engine transport plane: forwarding stubs over `TransportManager`.
  *
- * v1.1 R1 split of engine.cpp - mechanical move,
- * behaviour unchanged. Shares engine_impl.hpp.
+ * Every transport member here is a pure forwarding stub (A4b1–A4b6): the
+ * body hands the engine's members to the matching
+ * `detail::TransportManager` method and returns.  `tick()` is the one
+ * exception — it keeps the engine-level flow and delegates each
+ * transport-plane step to the manager.  The four host-facing report
+ * points (`fire_ice_recovery_report` / `report_ice_recovery_terminal` /
+ * `fail_call_state` / `fire_call_state`) stay as engine actions (A3) and
+ * reach the manager through its report-building helpers.
+ *
+ * v1.1 R1 split of engine.cpp - mechanical move, behaviour unchanged.
+ * Shares engine_impl.hpp.
  */
 #include "engine_impl.hpp"
 
@@ -737,7 +746,7 @@ void NimRTCEngine::fire_call_state(CallStateReport report) noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// Q5 �� stop sending once the transport is gone
+// Q5 — stop sending once the transport is gone
 // ---------------------------------------------------------------------------
 
 void NimRTCEngine::update_ice_send_gate() noexcept {

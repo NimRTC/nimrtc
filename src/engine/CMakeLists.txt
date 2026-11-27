@@ -138,6 +138,11 @@ add_library(nimrtc_engine STATIC
     # the call-state confluence point has ONE visible owner and the enum /
     # string mapping cannot drift (spec §风险).
     src/engine_call_state.cpp
+    # v1-transport-manager-scaffold (A4a): the ICE / DTLS / SRTP
+    # orchestration collaborator skeleton.  A4a ships the empty shell;
+    # A4b (v1-transport-manager-wireup) moves the behaviour out of
+    # engine_transport.cpp into these methods.
+    src/transport_manager.cpp
 
     # Remote-desktop plan A10: the capture -> engine pump.  The engine
     # pops the capture device's bounded queue on its tick thread and

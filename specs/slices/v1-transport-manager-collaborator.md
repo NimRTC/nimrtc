@@ -151,12 +151,52 @@ public:
     // ---- ICE send gate / recovery ----
     // ---- inbound demux skeleton ----
 private:
-    // 状态：尽量复用 detail::SessionState（已在 engine_session_state.hpp），
-    // 不在此重复会话 / DTLS 角色状态。
+    // 状态：见下一节「与 Impl / SessionState 的关系」——持有自己的传输状态，
+    // 会话 / ICE / 恢复等状态**通过引用共享** `detail::SessionState`，
+    // 不在此重复声明。
 };
 
 }  // namespace nimrtc::engine::detail
 ```
+
+### 一·补、与 `Impl` / `SessionState` 的关系（**实施照此定，不要再纠结**）
+
+这是本片唯一的架构决策点，规格在此钉死，避免在 `TransportManager` 是否该知道
+`Impl` / `impl_->` 上反复推敲（owner 2026-11-27 裁决）：
+
+1. **`transport_manager.hpp` 绝不 include `engine_impl.hpp`，绝不命名 `NimRTCEngine::Impl`，
+   绝不在头里出现 `impl_->`。** 与只读 `src/engine/src/rtcp_processor.hpp`（A3）同一纪律。这是硬约束：
+   `engine_impl.hpp` 会 include `transport_manager.hpp`，反向 include 即构成循环。
+
+2. **`TransportManager` 是普通 free-standing 类，不持有 `Impl&`。** 它**持有自己的
+   传输行为状态**（BWE 调度器指针、pacing 状态、ICE 恢复计时器等，
+   即原 `engine_transport.cpp` 里那些散落成员），照 `RtcpProcessor::RxState` 的范式。
+
+3. **需要跨协作类共享、且原本就在 `detail::SessionState` 里的状态（会话模型、
+   DTLS 角色、ICE flap / 恢复的判定标志、`CallStateMachine` 等），
+   由 `TransportManager` 通过方法参数 `detail::SessionState&` 接收**，
+   即只读 `src/engine/src/engine_session_state.hpp` 里的结构体**作为引用传入** `TransportManager` 的
+   每个需要它的方法：
+   ```cpp
+   // engine_transport.cpp 里的转发桩
+   void NimRTCEngine::update_ice_send_gate() noexcept {
+       impl_->transport_manager.update_ice_send_gate(impl_->session_state);
+   }
+   ```
+   `TransportManager` 的 header 只 `#include "engine_session_state.hpp"`
+   （拿 `detail::SessionState` 的**类型**），不把它存成成员、更不碰 `Impl`。
+   —— 一句话：**行为进 `TransportManager`，跨片状态以 `SessionState&` 透传。**
+   这样 A1 / A2（后续片）也能用同一套 `SessionState`，不各自重造。
+
+4. **`TransportSession` 栈（原 `Impl::session`）** 是本片要腾行数的对象：
+   把它移进 `detail::SessionState`（`engine_session_state.hpp` 的头注释本就把它
+   归为「engine's own composition」），或移进 `TransportManager` 的内部状态。
+   二选一，§实施发现记录选择。
+
+> 若实施中发现上述三条仍无法同时满足判据（例如某成员被媒体平面与传输平面
+> 双向读写，无法单向透传），**不要自创第四种耦合方式** —— 在 §实施发现里
+> 记录该成员、停下等 owner 裁决；不得为了跑通而让 `transport_manager.hpp`
+> 反向 include `engine_impl.hpp`。
 
 ### 二、`tick()` 的形态
 

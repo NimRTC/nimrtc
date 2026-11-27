@@ -17,16 +17,30 @@
  * Cross-collaborator session state is still passed as a
  * `detail::SessionState&` parameter (see v1-transport-manager-collaborator
  * §一·补).
+ *
+ * Since v1-transport-manager-session (A4b2) the four *behaviour* methods
+ * carry the engine members they need as parameters from the forwarding
+ * stubs in `engine_transport.cpp`: the engine's `EngineConfig`, its
+ * error / ICE-restart / peer-restart callbacks, the `ice_t_` handle, and
+ * std::function hooks for the engine-method callbacks the moved bodies
+ * register (current_pair / on_control_bytes / on_transport_recv).  The
+ * methods return the engine's `open()` return codes (0 = success, the
+ * same `core::kEngine*` codes the stubs used to return).
  */
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 
 #include "engine_feedback_state.hpp"   // detail::FeedbackState (type only)
 #include "engine_security_state.hpp"   // detail::SecurityState (type only)
 #include "engine_session_state.hpp"    // detail::SessionState (type only)
 
+#include <nimrtc/engine/engine.hpp>               // EngineConfig / EngineErrorCallback /
+                                                  // EnginePeerRestartCallback / IceCandidatePairInfo
 #include <nimrtc/transport/transport_stack.hpp>  // nimrtc::TransportSession
 
 // Forward declarations only — the header must not drag in the concrete
@@ -71,11 +85,26 @@ public:
     void shutdown_bwe_scheduler();
 
     // ---- transport strategy / session ----
-    void init_transport_strategy(SessionState& state);
-    void init_transport_session(SessionState& state);
+    std::uint32_t init_transport_strategy(
+        SessionState& state, const EngineConfig& config,
+        const EngineErrorCallback& on_error) noexcept;
+    std::uint32_t init_transport_session(
+        SessionState& state, const EngineConfig& config,
+        const EngineErrorCallback& on_error,
+        plugins::IICETransport*& ice,
+        const plugins::OnIceRestart& on_ice_restart,
+        const NimRTCEngine::EnginePeerRestartCallback& on_peer_restart,
+        std::function<std::optional<IceCandidatePairInfo>()> current_pair,
+        std::function<void(std::span<const std::uint8_t>)> on_control_bytes) noexcept;
 
-    // ---- DTLS ----
-    void init_dtls_handshake(SessionState& state);
+    // ---- DataChannel / DTLS ----
+    std::uint32_t init_datachannel_registry(
+        SessionState& state, const EngineConfig& config,
+        const EngineErrorCallback& on_error, std::string& resolved_dc_factory_id) noexcept;
+    std::uint32_t init_dtls_handshake(
+        SessionState& state, const EngineConfig& config,
+        const EngineErrorCallback& on_error, plugins::IICETransport* ice,
+        std::function<void(const plugins::BufferView&)> on_transport_recv) noexcept;
 
     // ---- SRTP ----
     void drain_dtls(SessionState& state);

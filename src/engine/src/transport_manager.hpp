@@ -43,6 +43,14 @@
                                                   // EnginePeerRestartCallback / IceCandidatePairInfo
 #include <nimrtc/transport/transport_stack.hpp>  // nimrtc::TransportSession
 
+// The plugin seams the BWE / pacing methods speak (v1-transport-manager-bwe).
+// Pure interfaces only — no concrete backend type (ADR-025).
+#include <nimrtc/plugins/bwe.hpp>             // plugins::IBwe
+#include <nimrtc/plugins/ice_transport.hpp>   // plugins::IICETransport
+#include <nimrtc/plugins/net_feedback.hpp>    // plugins::INetFeedback
+#include <nimrtc/plugins/scheduler.hpp>       // plugins::IScheduler
+#include <nimrtc/plugins/xr_report.hpp>       // plugins::IXrReport
+
 // Forward declarations only — the header must not drag in the concrete
 // backends.  `nimrtc::dtls::IDtlsSession` is an interface,
 // `nimrtc::srtp::SrtpContext` a concrete backend; both appear here as
@@ -79,10 +87,32 @@ public:
     detail::SecurityState& security_state();
     detail::FeedbackState& feedback_state();
 
-    // ---- BWE / pacing (A4b fills in) ----
-    void init_bwe_scheduler();
-    void feed_bwe_from_net_feedback();
-    void shutdown_bwe_scheduler();
+    // ---- BWE / pacing (v1-transport-manager-bwe) --------------------------
+    //
+    // The engine members these methods used to reach (`config_`,
+    // `on_error_`, `ice_t_`, `bwe_`, `net_feedback_`, `xr_report_`,
+    // `scheduler_`) are passed in as parameters by the forwarding stubs in
+    // `engine_transport.cpp` (A4b2's "参数传入" pattern).  The `unique_ptr`
+    // slots are references so the plugin create / close / reset performed
+    // here writes back to the engine's copies; `ice` is a value pointer
+    // (read-only here — the engine never re-assigns `ice_t_` in this slice).
+    void init_bwe_scheduler(
+        const EngineConfig& config,
+        const EngineErrorCallback& on_error,
+        plugins::IICETransport* ice,
+        std::unique_ptr<plugins::IBwe>& bwe,
+        std::unique_ptr<plugins::INetFeedback>& net_feedback,
+        std::unique_ptr<plugins::IXrReport>& xr_report,
+        std::unique_ptr<plugins::IScheduler>& scheduler) noexcept;
+    void feed_bwe_from_net_feedback(
+        std::unique_ptr<plugins::INetFeedback>& net_feedback,
+        std::unique_ptr<plugins::IBwe>& bwe) noexcept;
+    void shutdown_bwe_scheduler(
+        plugins::IICETransport* ice,
+        std::unique_ptr<plugins::IBwe>& bwe,
+        std::unique_ptr<plugins::INetFeedback>& net_feedback,
+        std::unique_ptr<plugins::IXrReport>& xr_report,
+        std::unique_ptr<plugins::IScheduler>& scheduler) noexcept;
 
     // ---- transport strategy / session ----
     std::uint32_t init_transport_strategy(

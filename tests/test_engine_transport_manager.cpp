@@ -127,9 +127,18 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
     plugins::IICETransport* ice = nullptr;
     std::string dc_factory_id;
 
-    transport.init_bwe_scheduler();
-    transport.feed_bwe_from_net_feedback();
-    transport.shutdown_bwe_scheduler();
+    // v1-transport-manager-bwe: the three BWE / scheduler methods now take
+    // the engine members they used to reach as parameters (A4b2's "参数传入"
+    // pattern).  With no plugins registered these are all null/disabled, so
+    // the calls exercise the null-safety paths.
+    std::unique_ptr<plugins::IBwe> bwe;
+    std::unique_ptr<plugins::INetFeedback> net_feedback;
+    std::unique_ptr<plugins::IXrReport> xr_report;
+    std::unique_ptr<plugins::IScheduler> scheduler;
+
+    transport.init_bwe_scheduler(config, on_error, ice, bwe, net_feedback, xr_report, scheduler);
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+    transport.shutdown_bwe_scheduler(ice, bwe, net_feedback, xr_report, scheduler);
 
     transport.init_transport_strategy(state, config, on_error);
     transport.init_transport_session(

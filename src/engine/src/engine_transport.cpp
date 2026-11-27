@@ -11,112 +11,8 @@ namespace nimrtc::engine {
 
 
 void NimRTCEngine::init_bwe_scheduler() noexcept {
-    // ---- BWE plugin -------------------------------------------------------
-    // Created and opened here; injected into ice_t_ via set_bwe().
-    // If bwe_name is empty, BWE is skipped (passthrough — "transport" profile).
-    if (!config_.bwe_name.empty() && !bwe_) {
-        // Failure policy: Warn (matches pre-Slice-1.5 behaviour — BWE is
-        // optional, so a missing or broken plugin degrades to "no BWE"
-        // with a diagnostic log line, not an on_error_ fire).
-        (void)pal::make_plugin<&pal::resolve_bwe>(
-            config_.bwe_name,
-            bwe_,
-            config_.bwe_config,
-            {.err_open_failed = core::kEngineInternal,  // unused (Warn)
-             .err_missing = core::kEngineInternal,      // unused (Warn)
-             .open_fail_mode = pal::PluginFailureMode::Warn,
-             .missing_mode = pal::PluginFailureMode::Warn,
-             .on_error = on_error_});
-    }
-
-    // ---- Net feedback collector (v1.2.0 M1, F2) --------------------------
-    //
-    // The collector is the *producer* side of the bandwidth loop: the
-    // engine routes the receiver-side network signals of every inbound
-    // RTCP compound datagram to it, and the engine hands its aggregated
-    // snapshot to the estimator.  Without it the estimator is never fed
-    // and the bandwidth target stays pinned at its initial value.
-    //
-    // Failure policy: Warn, like BWE and the scheduler — a missing
-    // collector degrades to "no adaptive bandwidth" with a diagnostic,
-    // not to a failed session.
-    if (!config_.net_feedback_name.empty() && !net_feedback_) {
-        (void)pal::make_plugin<&pal::resolve_net_feedback>(
-            config_.net_feedback_name,
-            net_feedback_,
-            nullptr,   // the collector's factory takes no config
-            {.err_open_failed = core::kEngineInternal,  // unused (Warn)
-             .err_missing = core::kEngineInternal,      // unused (Warn)
-             .open_fail_mode = pal::PluginFailureMode::Warn,
-             .missing_mode = pal::PluginFailureMode::Warn,
-             .on_error = on_error_});
-
-        // The jitter in a Receiver Report is expressed in RTP timestamp
-        // units of the stream the report describes, so the collector
-        // needs that stream's clock rate to convert it to milliseconds.
-        // The peer reports on *our* outbound stream, whose clock rate is
-        // the audio codec's (the outbound media the engine sends is
-        // audio; the video stream shares the 90 kHz video clock, which
-        // the collector does not model separately).
-        if (net_feedback_) {
-            net_feedback_->set_stream_clock_rate(config_.audio_codec.clock_rate);
-
-            // The signal-selection policy (ADR-018 Decision 2).  The
-            // collector owns the decision; the engine only states the
-            // host's intent and the freshness window it wants.
-            plugins::NetFeedbackConfig nfc;
-            nfc.policy = detail::parse_net_feedback_policy(
-                config_.net_feedback_signal);
-            nfc.transport_cc_timeout =
-                core::Milliseconds{config_.net_feedback_transport_cc_timeout_ms};
-            net_feedback_->set_config(nfc);
-        }
-    }
-
-    // ---- XR report consumer (v1.2.0, session plan X1) -------------------
-    //
-    // The consumer decodes the peer's RFC 3611 extended reports.  The
-    // engine's RTCP demux routes the XR sub-packets (payload type 207)
-    // into it; without a consumer the XR sub-packet is recognised and
-    // dropped, which is the pre-v1.2.0 behaviour.
-    //
-    // Failure policy: Warn, like BWE and the net-feedback collector — a
-    // missing consumer degrades to "no XR statistics" with a diagnostic,
-    // not to a failed session.
-    if (!config_.xr_report_name.empty() && !xr_report_) {
-        (void)pal::make_plugin<&pal::resolve_xr_report>(
-            config_.xr_report_name,
-            xr_report_,
-            nullptr,   // the consumer's factory takes no config
-            {.err_open_failed = core::kEngineInternal,  // unused (Warn)
-             .err_missing = core::kEngineInternal,      // unused (Warn)
-             .open_fail_mode = pal::PluginFailureMode::Warn,
-             .missing_mode = pal::PluginFailureMode::Warn,
-             .on_error = on_error_});
-    }
-
-    // ---- Scheduler plugin ------------------------------------------------
-    // Created and opened here; injected into ice_t_ via set_scheduler().
-    // If scheduler_config.enabled is false, scheduler is skipped (direct ICE send).
-    if (config_.scheduler_config.enabled && !scheduler_) {
-        (void)pal::make_plugin<&pal::resolve_scheduler>(
-            config_.scheduler_name,
-            scheduler_,
-            config_.scheduler_config,
-            {.err_open_failed = core::kEngineInternal,
-             .err_missing = core::kEngineInternal,
-             .open_fail_mode = pal::PluginFailureMode::Warn,
-             .missing_mode = pal::PluginFailureMode::Warn,
-             .on_error = on_error_});
-    }
-
-    // ---- Inject into ICE transport ---------------------------------------
-    // ice_t_ is set by the time init_bwe_scheduler() is called
-    // (pre_open / open both create it first).
-    if (ice_t_) {
-        ice_t_->set_bwe(bwe_.get());
-        ice_t_->set_scheduler(scheduler_.get());
-    }
+    impl_->transport_manager.init_bwe_scheduler(
+        config_, on_error_, ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
 }
 
 
@@ -144,99 +40,13 @@ void NimRTCEngine::init_bwe_scheduler() noexcept {
 // per report rather than one per engine tick.
 // ---------------------------------------------------------------------------
 void NimRTCEngine::feed_bwe_from_net_feedback() noexcept {
-    if (!net_feedback_ || !bwe_) return;
-
-    // ---- "Fail loudly" (ADR-018 Decision 2) -----------------------------
-    //
-    // Under the kRequireTransportCc policy the collector reports the
-    // transport-cc path as unavailable instead of falling back silently.
-    // The engine surfaces that once per session.  The estimator keeps
-    // running on the loss/RTT path — a starved estimator is a worse
-    // failure than a degraded one — but the host learns that its
-    // transport-cc path is broken.
-    if (net_feedback_->transport_cc_unavailable() &&
-        !impl_->feedback.transport_cc_unavailable_reported) {
-        impl_->feedback.transport_cc_unavailable_reported = true;
-        core::log::Logger::instance().warn(
-            "engine[bwe]: transport-cc was required but is unavailable "
-            "(the peer did not negotiate it, or its feedback stopped "
-            "arriving) — the estimate is driven by the loss/RTT path");
-    }
-
-    const plugins::NetFeedbackSnapshot snap = net_feedback_->snapshot();
-
-    // Nothing new since the last feed.
-    if (impl_->feedback.has_fed_feedback &&
-        snap.timestamp == impl_->feedback.last_fed_feedback_ts) {
-        return;
-    }
-    impl_->feedback.last_fed_feedback_ts = snap.timestamp;
-    impl_->feedback.has_fed_feedback = true;
-
-    // The collector has not seen any signal yet — nothing to report.
-    if (!snap.has_loss_rtt && !snap.has_transport_cc &&
-        !snap.remb_bps.has_value()) {
-        return;
-    }
-
-    plugins::BweFeedback fb{};
-    fb.timestamp      = snap.timestamp;
-    fb.signal_source  = snap.source;
-    fb.rtt            = snap.rtt;
-    fb.remb_bps       = snap.remb_bps;
-
-    switch (snap.source) {
-        case plugins::NetFeedbackSource::kTransportCc:
-            fb.packets_received = snap.tc_packets_received;
-            fb.packets_lost     = snap.tc_packets_lost;
-            fb.arrival_deltas_ms = snap.tc_arrival_deltas_ms;
-            fb.ack_base_seq     = snap.tc_base_seq;
-            fb.ack_seq_span     = snap.tc_packet_count;
-            {
-                const std::uint32_t total =
-                    snap.tc_packets_received + snap.tc_packets_lost;
-                fb.loss_rate = total > 0
-                    ? static_cast<double>(snap.tc_packets_lost) /
-                      static_cast<double>(total)
-                    : 0.0;
-            }
-            break;
-
-        case plugins::NetFeedbackSource::kLossRtt:
-            fb.loss_rate        = snap.loss_rate;
-            fb.packets_received = snap.packets_received;
-            fb.packets_lost     = snap.packets_lost;
-            break;
-
-        case plugins::NetFeedbackSource::kRemb:
-            // REMB alone carries no loss information; the estimator
-            // treats a REMB-only sample as "clean" and applies its
-            // trust factor.
-            fb.loss_rate        = 0.0;
-            fb.packets_received = snap.packets_received;
-            fb.packets_lost     = snap.packets_lost;
-            break;
-    }
-
-    bwe_->on_feedback(fb);
-    ++impl_->feedback.bwe_feedback_samples;
+    impl_->transport_manager.feed_bwe_from_net_feedback(net_feedback_, bwe_);
 }
 
 
 void NimRTCEngine::shutdown_bwe_scheduler() noexcept {
-    auto close_plugin = [](auto& p) {
-        if (p) p->close();
-        p.reset();
-    };
-    close_plugin(bwe_);
-    close_plugin(net_feedback_);
-    // v1.2.0 (session plan X1): the XR report consumer.
-    close_plugin(xr_report_);
-    close_plugin(scheduler_);
-    if (ice_t_) {
-        ice_t_->set_bwe(nullptr);
-        ice_t_->set_scheduler(nullptr);
-    }
+    impl_->transport_manager.shutdown_bwe_scheduler(
+        ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
 }
 
 

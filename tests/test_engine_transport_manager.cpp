@@ -1,21 +1,26 @@
 /**
  * @file tests/test_engine_transport_manager.cpp
- * @brief A4a (v1-transport-manager-scaffold) — the `detail::TransportManager`
- *        collaborator skeleton.
+ * @brief A4a + A4b1 — the `detail::TransportManager` collaborator skeleton
+ *        and its injected state facade.
  *
- * This slice ships the *shell*: the class is declared, every method is an
- * empty implementation, and nothing is wired into the engine yet.  The
- * tests therefore verify the two things a skeleton can be tested for:
+ * A4a (v1-transport-manager-scaffold) shipped the shell: every public
+ * method is an empty implementation, and nothing is wired into the engine
+ * yet.  A4b1 (v1-transport-manager-facade) turns the class into a *facade*
+ * over the engine's transport state: the constructor receives references
+ * to the five transport members the engine still owns (`dtls` / `srtp` /
+ * `session` / `security` / `feedback`), and the narrow accessors hand them
+ * back as writable references.
  *
- *   - the object constructs and every public method is callable without
- *     crashing (spec acceptance §二.8) — the surface A4b
- *     (v1-transport-manager-wireup) will fill in;
+ * The tests therefore verify:
+ *
+ *   - the object constructs (with injected state) and every public method
+ *     is callable without crashing (spec acceptance §三.8);
+ *   - the five accessors return the **same** objects that were injected
+ *     (by address) and that writes through them land in those objects —
+ *     the "state did not move" criterion (spec acceptance §一.1/§一.2);
  *   - the header honours the discipline the spec pins (§一): it never
  *     names a concrete backend type in code, never includes
  *     `engine_impl.hpp`, and never reaches into the engine's `Impl`.
- *
- * The concrete behaviour (BWE / pacing, DTLS, SRTP, ICE recovery) is A4b's
- * write-set; there is intentionally nothing behavioural to assert here.
  */
 #include <fstream>
 #include <sstream>
@@ -25,6 +30,9 @@
 
 #include "transport_manager.hpp"
 
+#include <nimrtc/dtls/dtls_session_iface.hpp>
+#include <nimrtc/srtp/srtp.hpp>
+
 namespace nimrtc::engine::detail {
 namespace {
 
@@ -32,9 +40,12 @@ namespace {
 // doc-comment mention (the header's own "Contains **no** `ice::IceTransport`
 // ..." note) is not a naming, so the checks below run against a
 // comment/string-stripped copy of the text.
+//
+// A4b1: `SrtpContext` and `IDtlsSession` are *allowed* as forward
+// declarations (spec §二), so they are no longer forbidden; the concrete
+// backends and the libsrtp implementation still are.
 constexpr const char* kForbiddenBackendTypes[] = {
-    "ice::IceTransport", "DtlsSessionWolfSSL", "DtlsSession",
-    "SrtpContext", "libsrtp",
+    "ice::IceTransport", "DtlsSessionWolfSSL", "libsrtp",
 };
 
 /** Strip comments and string/character literals from `src` (keeping line
@@ -99,8 +110,13 @@ std::string read_transport_manager_hpp() {
     return ss.str();
 }
 
-TEST(TransportManagerScaffold, ConstructsAndEveryPublicMethodIsCallable) {
-    TransportManager transport;
+TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
     SessionState state;
 
     transport.init_bwe_scheduler();
@@ -121,15 +137,60 @@ TEST(TransportManagerScaffold, ConstructsAndEveryPublicMethodIsCallable) {
     transport.on_transport_recv(state);
 }
 
-TEST(TransportManagerScaffold, HeaderNamesNoConcreteBackendTypeInCode) {
+TEST(TransportManagerFacade, AccessorsReturnTheInjectedObjects) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EXPECT_EQ(&transport.dtls_session(), &dtls);
+    EXPECT_EQ(&transport.srtp_context(), &srtp);
+    EXPECT_EQ(&transport.transport_session(), &session);
+    EXPECT_EQ(&transport.security_state(), &security);
+    EXPECT_EQ(&transport.feedback_state(), &feedback);
+}
+
+TEST(TransportManagerFacade, WritesThroughTheAccessorsLandInTheInjectedState) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    transport.security_state().srtp_installed = true;
+    EXPECT_TRUE(security.srtp_installed);
+
+    transport.feedback_state().net_feedback_blocks = 7;
+    EXPECT_EQ(feedback.net_feedback_blocks, 7u);
+
+    transport.transport_session().media_stack_id = "webrtc-classic";
+    EXPECT_EQ(session.media_stack_id, "webrtc-classic");
+
+    // The srtp facade slot starts empty (the engine owns the context); a
+    // write through the accessor must land in the injected unique_ptr.
+    EXPECT_TRUE(transport.srtp_context() == nullptr);
+    transport.srtp_context() = std::unique_ptr<nimrtc::srtp::SrtpContext>();
+    EXPECT_TRUE(transport.srtp_context() == nullptr);
+}
+
+TEST(TransportManagerFacade, HeaderNamesNoConcreteBackendTypeInCode) {
     const std::string code = sanitize(read_transport_manager_hpp());
     for (const char* type : kForbiddenBackendTypes) {
         EXPECT_EQ(code.find(type), std::string::npos)
             << type << " must not appear in transport_manager.hpp code";
     }
+    // `SrtpContext` / `IDtlsSession` may appear *only* as forward
+    // declarations, never as a definition (spec acceptance §一.4).
+    EXPECT_NE(code.find("class SrtpContext;"), std::string::npos)
+        << "transport_manager.hpp must forward-declare SrtpContext";
+    EXPECT_EQ(code.find("SrtpContext {"), std::string::npos)
+        << "transport_manager.hpp must not define SrtpContext";
 }
 
-TEST(TransportManagerScaffold, HeaderNeverIncludesEngineImplNorNamesItsImpl) {
+TEST(TransportManagerFacade, HeaderNeverIncludesEngineImplNorNamesItsImpl) {
     const std::string code = sanitize(read_transport_manager_hpp());
     EXPECT_EQ(code.find("#include \"engine_impl.hpp\""), std::string::npos)
         << "transport_manager.hpp must not include the engine impl header";

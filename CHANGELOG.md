@@ -171,6 +171,14 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `.cpp` 是每个方法的空实现，保证 engine target 仍可编译。**不搬任何传输逻辑**——
   传输编排的搬移见 `v1-transport-manager-wireup`（A4b，本片的依赖方）。
 
+- **`TransportManager` 获得指向引擎传输状态的窄访问器（v1-transport-manager-facade，A4b1）。**
+  只加门面，**状态不搬家**，**行为不变**：`Impl` 里的 5 个传输成员
+  （`dtls` / `srtp` / `session` / `security` / `feedback`）原地不动，其它引用
+  这些成员的 TU 一行不改；`TransportManager` 改为注入式构造——持有这 5 个成员的
+  **引用**（不拥有），并暴露 `dtls_session()` / `srtp_context()` /
+  `transport_session()` / `security_state()` / `feedback_state()` 五个可写访问器。
+  后续 A4b2~A4b6 每片只需改 `engine_transport.cpp` 与 `transport_manager.cpp`。
+
 - **RTCP 行为收进 `RtcpProcessor` 协作类，行为不变（v1-rtcp-processor-collaborator）。**
   `engine_media.cpp` 不再既管音视频又管 RTCP：接收端序列 / jitter 记账
   （RFC 3550 A.1）、接收报告（§6.4.2）、入站解复用、XR / TMMBR 编码

@@ -36,10 +36,19 @@
 #include <span>
 
 #include "engine_feedback_state.hpp"   // detail::FeedbackState (type only)
+#include "engine_rate_window.hpp"      // detail::RateWindow (type only)
 #include "engine_security_state.hpp"   // detail::SecurityState (type only)
 #include "engine_session_state.hpp"    // detail::SessionState (type only)
 #include "engine_xr_state.hpp"         // detail::XrState (type only)
-#include "engine_video_state.hpp"      // detail::VideoState (type only)
+#include "video_stream_set.hpp"        // detail::VideoStreamSet (type only)
+//
+// ADR-080 (v1-transport-manager-pacing): every header included here — direct
+// or transitive — must compile unconditionally.  `engine_video_state.hpp` is
+// deliberately **not** included: it drags in `video_stats_bridge.hpp`, which
+// sizes `detail::VideoState` differently under `NIMRTC_HAS_VIDEO_STATS`, and a
+// `VideoState&` crossing the engine/test TU boundary would be an ODR violation.
+// The pacing methods therefore take the unconditionally-compiled pieces
+// (`VideoStreamSet` / `RateWindow`) instead of the whole aggregate.
 
 #include <nimrtc/engine/engine.hpp>               // EngineConfig / EngineErrorCallback /
                                                   // EnginePeerRestartCallback / IceCandidatePairInfo
@@ -124,12 +133,21 @@ public:
     // `scheduler_`, `bwe_`, `audio_bitrate_current_bps_`,
     // `video_bitrate_controller_`, `video_codec_`) are passed in as
     // parameters by the forwarding stubs in `engine_transport.cpp` (A4b2's
-    // "参数传入" pattern).  `impl_->xr` / `impl_->video_state` ride the same
-    // path: the injected-constructor contract is frozen by A4b1 (the pimpl
-    // holds exactly five references), so the state stays in the engine's
-    // `Impl` and is handed over per call — the spec §二's preferred fallback.
+    // "参数传入" pattern).  `impl_->xr` rides the same path: the
+    // injected-constructor contract is frozen by A4b1 (the pimpl holds
+    // exactly five references), so the state stays in the engine's `Impl`
+    // and is handed over per call — the spec §二's preferred fallback.
     // The `unique_ptr` slots are references so the reset performed here
     // writes back to the engine's copies.
+    //
+    // ADR-080 (decision 2): `feed_video_measured_bitrate` and
+    // `compute_video_stream_shares` do **not** take `detail::VideoState&`.
+    // The whole aggregate is conditionally compiled (`NIMRTC_HAS_VIDEO_STATS`
+    // resizes `VideoStatsBridge`), so passing it across the engine/test TU
+    // boundary would be an ODR violation.  The methods take the pieces they
+    // actually use — `VideoStreamSet` / `video_bytes_sent` / `RateWindow`,
+    // all unconditionally compiled — and the forwarding stubs unwrap the
+    // aggregate into them.
     void update_pacing_rates(
         const EngineConfig& config,
         std::unique_ptr<plugins::IScheduler>& scheduler,
@@ -138,13 +156,15 @@ public:
         detail::XrState& xr) noexcept;
     void feed_video_measured_bitrate(
         std::unique_ptr<plugins::IVideoBitrateController>& controller,
-        detail::VideoState& video_state) noexcept;
+        detail::VideoStreamSet& video_streams,
+        std::uint64_t& video_bytes_sent,
+        detail::RateWindow& video_rate_window) noexcept;
     void compute_video_stream_shares(
         std::uint32_t estimate,
         const EngineConfig& config,
         std::unique_ptr<plugins::IVideoCodec>& video_codec,
         detail::XrState& xr,
-        detail::VideoState& video_state) noexcept;
+        detail::VideoStreamSet& video_streams) noexcept;
 
     // ---- transport strategy / session ----
     std::uint32_t init_transport_strategy(

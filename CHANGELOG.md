@@ -48,6 +48,30 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   传入（A4b2 的「参数传入」模式），`impl_->feedback` 走 `feedback_state()`
   窄访问器。`engine_impl.hpp` 与公共头 `engine.hpp` 零改动。
 
+- **节奏控制 / 码率分配搬进 `detail::TransportManager`
+  （v1-transport-manager-pacing，A4b4）。** 只搬家，**行为不变**：
+  `update_pacing_rates`（音频 / 视频 class 速率拆分：BWE 估计经 peer
+  TMMBR 限速钳制，编码器当前速率优先于分配额、peer 限速压过两者）、
+  `feed_video_measured_bitrate`（默认流 + 每路扩展流的实测码率 fan-out，
+  按各自 `RateWindow` 的一秒窗口观测）与 `compute_video_stream_shares`
+  （reserved-audio / elastic-video 的 `allocate_bandwidth` 拆分与每流
+  `share_bps` 写回）从 `engine_transport.cpp` 整段搬入
+  `transport_manager.cpp` 的真实实现；`engine_transport.cpp` 里对应成员
+  缩减为**纯转发桩**（单条转发语句，无逻辑）。引擎成员（`EngineConfig`、
+  `scheduler_` / `bwe_` / `video_codec_` / `video_bitrate_controller_`、
+  `audio_bitrate_current_bps_`）改由转发桩以参数传入；音频码率上限
+  `resolve_audio_bitrate_ceiling()` 抽成自由函数
+  `detail::resolve_audio_bitrate_ceiling`（`engine_audio_bitrate_ceiling.{hpp,cpp}`，
+  引擎旧方法转发、`TransportManager` 直接调用 —— 单一实现不漂移）。
+  `engine_impl.hpp` 与公共头 `engine.hpp` 零改动。**ADR-080 跨 TU 布局一致**
+  （`docs/adr/ADR-080-cross-tu-layout-consistency.md`）：`detail::VideoState`
+  经 `video_stats_bridge.hpp` 牵出 `NIMRTC_HAS_VIDEO_STATS` 条件编译，跨
+  engine/test TU 传 `VideoState&` 是 ODR 违规 —— `transport_manager.hpp`
+  不再 include `engine_video_state.hpp`，方法签名收窄为无条件编译的
+  `VideoStreamSet&` + `video_bytes_sent` + `RateWindow&`；同时
+  `NIMRTC_HAS_VIDEO_STATS=1` 由 `PRIVATE` 改 `PUBLIC`（布局一致传染给
+  所有消费者）。
+
 ### Fixed
 
 - **The build wrote its DTLS test certificate into a vendored submodule,

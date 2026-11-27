@@ -226,6 +226,19 @@ TEST(TransportManagerFacade, HeaderNeverIncludesEngineImplNorNamesItsImpl) {
         << "transport_manager.hpp must not reach into impl_";
 }
 
+TEST(TransportManagerFacade, HeaderOmitsVideoStateIncludeAndVideoStateParams) {
+    // ADR-080 (v1-transport-manager-pacing): `engine_video_state.hpp` drags in
+    // `video_stats_bridge.hpp`, which sizes `detail::VideoState` differently
+    // under `NIMRTC_HAS_VIDEO_STATS` — a `VideoState&` crossing the
+    // engine/test TU boundary would be an ODR violation.  The header must
+    // neither include that state header nor take the aggregate as a parameter.
+    const std::string code = sanitize(read_transport_manager_hpp());
+    EXPECT_EQ(code.find("engine_video_state.hpp"), std::string::npos)
+        << "transport_manager.hpp must not include engine_video_state.hpp";
+    EXPECT_EQ(code.find("VideoState&"), std::string::npos)
+        << "TransportManager methods must not take detail::VideoState&";
+}
+
 // ---------------------------------------------------------------------------
 // v1-transport-manager-session (A4b2): the four moved methods' behaviour.
 //
@@ -436,7 +449,7 @@ public:
     void on_feedback(plugins::BweFeedback feedback) noexcept override {
         feedbacks.push_back(feedback);
     }
-    plugins::BweEstimate estimate() const noexcept override { return {}; }
+    plugins::BweEstimate estimate() const noexcept override { return est; }
     void update_config(plugins::BweConfig cfg) noexcept override { cfg_ = std::move(cfg); }
     plugins::BweConfig config() const noexcept override { return cfg_; }
     void reset() noexcept override {}
@@ -445,6 +458,7 @@ public:
         return counters_;
     }
     std::vector<plugins::BweFeedback> feedbacks;
+    plugins::BweEstimate est;
 
 private:
     plugins::BweConfig cfg_;
@@ -543,9 +557,20 @@ public:
     plugins::SchedulerStats stats() const noexcept override { return {}; }
     plugins::SchedulerConfig config() const noexcept override { return cfg_; }
 
+    // Per-class pacing (the members under test)
+    void set_pacing_rate(plugins::PacedClass cls, std::uint32_t bps) noexcept override {
+        pacing_rates[static_cast<std::size_t>(cls)] = bps;
+        ++pacing_rate_calls;
+    }
+    std::uint32_t pacing_rate(plugins::PacedClass cls) const noexcept override {
+        return pacing_rates[static_cast<std::size_t>(cls)];
+    }
+
     std::shared_ptr<FakeLifecycleCounters> counters() const noexcept {
         return counters_;
     }
+    std::uint32_t pacing_rates[plugins::kPacedClassCount] = {0, 0, 0};
+    int pacing_rate_calls = 0;
 
 private:
     plugins::SchedulerConfig cfg_;
@@ -940,6 +965,435 @@ TEST(TransportManagerBwe, ShutdownBweSchedulerClosesPluginsAndDetachesIce) {
     EXPECT_EQ(ice.injected_bwe, nullptr);
     EXPECT_EQ(ice.set_scheduler_calls, 2);
     EXPECT_EQ(ice.injected_scheduler, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// v1-transport-manager-pacing (A4b4): the three moved pacing methods.
+//
+// The moved bodies are exercised with the recording fakes above plus the
+// video-side doubles below.  The tests pin the *behaviour* the move must
+// preserve: the audio / video class split and the "encoder rate wins over
+// the allocation, the peer TMMBR limit wins over both" rule; the per-stream
+// measured-bitrate fan-out; and the share write-back.
+// ---------------------------------------------------------------------------
+
+/** Video codec double: reports a configurable encoder ceiling.  Only the
+ *  pure virtuals are implemented; the split-seam defaults (set_params,
+ *  params, capabilities, ...) are inherited. */
+NIMRTC_SUPPRESS_DEPRECATION_BEGIN
+class FakeVideoCodec final : public plugins::IVideoCodec {
+public:
+    const char* name() const noexcept override { return "fake_video_codec"; }
+    plugins::Status open() noexcept override { return plugins::kOk; }
+    void close() noexcept override {}
+
+    bool can_encode() const noexcept override { return true; }
+    bool can_decode() const noexcept override { return true; }
+
+    plugins::VideoCodecKind kind() const noexcept override {
+        return plugins::VideoCodecKind::kH264;
+    }
+    std::string_view codec_name() const noexcept override { return "fake-h264"; }
+
+    plugins::Status encode(const plugins::VideoFrame&, std::uint8_t*, std::size_t,
+                           plugins::EncodedVideoFrame&) noexcept override {
+        return plugins::kOk;
+    }
+    plugins::Status decode(const plugins::EncodedVideoFrame&, plugins::VideoFrame&,
+                           std::uint8_t* const*) noexcept override {
+        return plugins::kOk;
+    }
+    plugins::Status force_keyframe() noexcept override { return plugins::kOk; }
+    plugins::Status update_config(plugins::VideoCodecConfig cfg) noexcept override {
+        cfg_ = cfg;
+        return plugins::kOk;
+    }
+    plugins::VideoCodecConfig config() const noexcept override { return cfg_; }
+    plugins::VideoCodecStats stats() const noexcept override { return {}; }
+    std::uint8_t payload_type() const noexcept override { return cfg_.payload_type; }
+
+    plugins::VideoCodecConfig cfg_{};
+};
+NIMRTC_SUPPRESS_DEPRECATION_END
+
+/** Video rate-controller double: records every measured bitrate. */
+class FakeVideoBitrateController final : public plugins::IVideoBitrateController {
+public:
+    const char* name() const noexcept override { return "fake_video_bitrate_controller"; }
+    plugins::Status open() noexcept override { return plugins::kOk; }
+    void close() noexcept override {}
+
+    plugins::Status set_config(plugins::VideoBitrateControllerConfig cfg) noexcept override {
+        cfg_ = cfg;
+        return plugins::kOk;
+    }
+    plugins::VideoBitrateControllerConfig config() const noexcept override { return cfg_; }
+    void on_bandwidth_estimate(std::uint32_t) noexcept override {}
+    void on_measured_bitrate(std::uint32_t bps) noexcept override {
+        measured_bps.push_back(bps);
+    }
+    void on_keyframe_requested() noexcept override {}
+    plugins::VideoLadderLevel current_level() const noexcept override { return {}; }
+    plugins::VideoBitrateControllerStats stats() const noexcept override { return {}; }
+    plugins::Status set_level(std::uint32_t) noexcept override { return plugins::kOk; }
+
+    std::vector<std::uint32_t> measured_bps;
+
+private:
+    plugins::VideoBitrateControllerConfig cfg_{};
+};
+
+/** Build an extra stream with a configurable weight and encoder ceiling. */
+std::unique_ptr<VideoStream> make_extra_stream(VideoStreamId id,
+                                               std::uint32_t weight,
+                                               std::uint32_t codec_ceiling_bps) {
+    auto stream = std::make_unique<VideoStream>();
+    stream->id = std::move(id);
+    stream->weight = weight;
+    if (codec_ceiling_bps > 0) {
+        stream->codec = std::make_unique<FakeVideoCodec>();
+        static_cast<FakeVideoCodec*>(stream->codec.get())->cfg_.bitrate_bps =
+            codec_ceiling_bps;
+    }
+    return stream;
+}
+
+/** The monotonic now, in microseconds — the same clock the moved bodies
+ *  use, so a pre-seeded anchor sits exactly one window in the past. */
+std::int64_t now_us() {
+    return static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            core::SteadyClock::now().time_since_epoch()).count());
+}
+
+TEST(TransportManagerPacing, UpdatePacingRatesSplitsAudioAndVideoClassRates) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    config.media_pacing_enabled = true;
+    XrState xr;
+    std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+
+    // The split was already computed (compute_video_stream_shares) — the
+    // pacer reads the result rather than recomputing it.
+    rb->est.target_bitrate_bps = 1'000'000;
+    transport.feedback_state().pacing_allocation_.targets = {32000u, 193600u, 193600u, 580800u};
+    transport.feedback_state().video_ceiling_total_bps = 968000u;
+
+    transport.update_pacing_rates(config, scheduler, bwe, 0, xr);
+
+    // The audio class runs at its allocation; the video class at the sum of
+    // the streams' shares of what the audio left.
+    ASSERT_EQ(rs->pacing_rate_calls, 2);
+    EXPECT_EQ(rs->pacing_rates[static_cast<std::size_t>(plugins::PacedClass::kAudio)],
+              32000u);
+    EXPECT_EQ(rs->pacing_rates[static_cast<std::size_t>(plugins::PacedClass::kVideo)],
+              968000u);
+}
+
+TEST(TransportManagerPacing, UpdatePacingRatesEncoderRateWinsAndPeerLimitWinsOverBoth) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    config.media_pacing_enabled = true;
+    XrState xr;
+    std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+
+    rb->est.target_bitrate_bps = 1'000'000;
+    transport.feedback_state().pacing_allocation_.targets = {32000u, 968000u, 0u};
+    transport.feedback_state().video_ceiling_total_bps = 968000u;
+    xr.peer_tmmbr_limit_bps = 40000u;
+
+    // The encoder is still producing 50 kbps while the allocation is 32 kbps;
+    // pacing the audio below what it is still sending would add latency.
+    transport.update_pacing_rates(config, scheduler, bwe, 50000, xr);
+
+    // ...but never above the peer's TMMBR limit: the tighter of the two wins.
+    ASSERT_EQ(rs->pacing_rate_calls, 2);
+    EXPECT_EQ(rs->pacing_rates[static_cast<std::size_t>(plugins::PacedClass::kAudio)],
+              40000u);
+    EXPECT_EQ(rs->pacing_rates[static_cast<std::size_t>(plugins::PacedClass::kVideo)],
+              968000u);
+}
+
+TEST(TransportManagerPacing, UpdatePacingRatesSkipsWhenOffNullOrNoEstimate) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    XrState xr;
+
+    // Pacing disabled: even with a full allocation and estimate, no rate is
+    // pushed.
+    {
+        std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+        std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+        auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+        static_cast<RecordingBwe*>(bwe.get())->est.target_bitrate_bps = 1'000'000;
+        transport.feedback_state().pacing_allocation_.targets = {32000u, 968000u};
+        config.media_pacing_enabled = false;
+        transport.update_pacing_rates(config, scheduler, bwe, 0, xr);
+        EXPECT_EQ(rs->pacing_rate_calls, 0);
+    }
+
+    // No estimate yet: reading it as "no bandwidth at all" would freeze the
+    // stream, so the pacer keeps the rates it has.
+    {
+        std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+        std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+        auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+        config.media_pacing_enabled = true;
+        transport.feedback_state().pacing_allocation_.targets = {32000u, 968000u};
+        transport.update_pacing_rates(config, scheduler, bwe, 0, xr);
+        EXPECT_EQ(rs->pacing_rate_calls, 0);
+    }
+
+    // No estimator: there is nothing to read the budget from.
+    {
+        std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
+        auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+        std::unique_ptr<plugins::IBwe> bwe;
+        transport.feedback_state().pacing_allocation_.targets = {32000u, 968000u};
+        transport.update_pacing_rates(config, scheduler, bwe, 0, xr);
+        EXPECT_EQ(rs->pacing_rate_calls, 0);
+    }
+}
+
+TEST(TransportManagerPacing, FeedVideoMeasuredBitrateFeedsDefaultAndExtraControllers) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    // The engine's `video_state` is a large per-engine blob; the
+    // TransportManager seam takes the unconditionally-compiled pieces of it
+    // (ADR-080 decision 2), which are small enough for the test stack.
+    detail::VideoStreamSet video_streams;
+    detail::RateWindow video_rate_window;
+    std::uint64_t video_bytes_sent = 0;
+    std::unique_ptr<plugins::IVideoBitrateController> controller =
+        std::make_unique<FakeVideoBitrateController>();
+    auto* default_ctrl = static_cast<FakeVideoBitrateController*>(controller.get());
+
+    auto extra = make_extra_stream("screen", 1, 0);
+    auto* extra_ctrl = new FakeVideoBitrateController();
+    extra->controller.reset(extra_ctrl);
+    video_streams.streams.push_back(std::move(extra));
+
+    // Pre-seed both windows so this single call closes them (no sleep: the
+    // anchor sits exactly one window in the past).
+    constexpr std::uint64_t kDefaultDeltaBytes = 100'000;
+    constexpr std::uint64_t kExtraDeltaBytes = 50'000;
+    const std::int64_t t = now_us();
+    video_rate_window.have_anchor = true;
+    video_rate_window.anchor_bytes = 10'000;
+    video_rate_window.anchor_us = t - detail::RateWindow::kWindowUs;
+    video_bytes_sent = 10'000 + kDefaultDeltaBytes;
+
+    auto* extra_raw = video_streams.streams[0].get();
+    extra_raw->rate_window.have_anchor = true;
+    extra_raw->rate_window.anchor_bytes = 5'000;
+    extra_raw->rate_window.anchor_us = t - detail::RateWindow::kWindowUs;
+    extra_raw->bytes_sent = 5'000 + kExtraDeltaBytes;
+
+    transport.feed_video_measured_bitrate(controller, video_streams,
+                                          video_bytes_sent, video_rate_window);
+
+    // Each stream is handed its own measured rate (bytes * 8 over one second).
+    ASSERT_EQ(default_ctrl->measured_bps.size(), 1u);
+    EXPECT_NEAR(default_ctrl->measured_bps[0],
+                static_cast<std::uint32_t>(kDefaultDeltaBytes * 8),
+                static_cast<std::uint32_t>(kDefaultDeltaBytes * 8 / 20));
+    ASSERT_EQ(extra_ctrl->measured_bps.size(), 1u);
+    EXPECT_NEAR(extra_ctrl->measured_bps[0],
+                static_cast<std::uint32_t>(kExtraDeltaBytes * 8),
+                static_cast<std::uint32_t>(kExtraDeltaBytes * 8 / 20));
+}
+
+TEST(TransportManagerPacing, FeedVideoMeasuredBitrateFeedsOnlyStreamsWithControllers) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    detail::VideoStreamSet video_streams;
+    detail::RateWindow video_rate_window;
+    std::uint64_t video_bytes_sent = 0;
+    std::unique_ptr<plugins::IVideoBitrateController> controller;  // default absent
+
+    auto no_ctrl = make_extra_stream("no-ctrl", 1, 0);
+    auto ctrl_stream = make_extra_stream("ctrl", 1, 0);
+    auto* ctrl = new FakeVideoBitrateController();
+    ctrl_stream->controller.reset(ctrl);
+    video_streams.streams.push_back(std::move(no_ctrl));
+    video_streams.streams.push_back(std::move(ctrl_stream));
+
+    constexpr std::uint64_t kNoCtrlDeltaBytes = 20'000;
+    constexpr std::uint64_t kCtrlDeltaBytes = 40'000;
+    const std::int64_t t = now_us();
+    auto* no_ctrl_raw = video_streams.streams[0].get();
+    no_ctrl_raw->rate_window.have_anchor = true;
+    no_ctrl_raw->rate_window.anchor_bytes = 1'000;
+    no_ctrl_raw->rate_window.anchor_us = t - detail::RateWindow::kWindowUs;
+    no_ctrl_raw->bytes_sent = 1'000 + kNoCtrlDeltaBytes;
+    auto* ctrl_raw = video_streams.streams[1].get();
+    ctrl_raw->rate_window.have_anchor = true;
+    ctrl_raw->rate_window.anchor_bytes = 2'000;
+    ctrl_raw->rate_window.anchor_us = t - detail::RateWindow::kWindowUs;
+    ctrl_raw->bytes_sent = 2'000 + kCtrlDeltaBytes;
+
+    transport.feed_video_measured_bitrate(controller, video_streams,
+                                          video_bytes_sent, video_rate_window);
+
+    // Only the stream that owns a controller is measured.
+    EXPECT_EQ(ctrl->measured_bps.size(), 1u);
+    EXPECT_NEAR(ctrl->measured_bps[0],
+                static_cast<std::uint32_t>(kCtrlDeltaBytes * 8),
+                static_cast<std::uint32_t>(kCtrlDeltaBytes * 8 / 20));
+}
+
+TEST(TransportManagerPacing, ComputeVideoStreamSharesWritesDefaultAndExtraShares) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    config.audio_bitrate_bps = 0;      // mono: default audio ceiling 32 kbps
+    config.pcm_channels = 1;
+    config.audio_bwe_share = 0.1;
+    config.audio_min_bitrate_bps = 8000;
+    XrState xr;
+    detail::VideoStreamSet video_streams;
+    video_streams.default_weight = 1;
+
+    // The default stream's encoder ceiling is the engine's own codec member.
+    std::unique_ptr<plugins::IVideoCodec> video_codec = std::make_unique<FakeVideoCodec>();
+    static_cast<FakeVideoCodec*>(video_codec.get())->cfg_.bitrate_bps = 200'000;
+
+    // The extra streams: a screen (weight 1) and a camera (weight 3), both
+    // without a ceiling of their own.
+    video_streams.streams.push_back(make_extra_stream("screen", 1, 0));
+    video_streams.streams.push_back(make_extra_stream("camera", 3, 0));
+
+    transport.compute_video_stream_shares(1'000'000, config, video_codec, xr, video_streams);
+
+    // Reserved audio: clamp(1,000,000 * 0.1, 8,000, 32,000) = 32,000.  The
+    // elastic pool is 968,000, split 1:1:3 — the default stream keeps
+    // targets[1], each extra stream its own targets[2+i].
+    const auto& alloc = transport.feedback_state().pacing_allocation_;
+    ASSERT_EQ(alloc.targets.size(), 4u);
+    EXPECT_EQ(alloc.targets[0], 32000u);
+    EXPECT_EQ(video_streams.default_share_bps, 193600u);
+    EXPECT_EQ(video_streams.streams[0]->share_bps, 193600u);
+    EXPECT_EQ(video_streams.streams[1]->share_bps, 580800u);
+    EXPECT_EQ(transport.feedback_state().video_ceiling_total_bps, 200'000u);
+}
+
+TEST(TransportManagerPacing, ComputeVideoStreamSharesClampsToPeerTmmbrLimit) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    config.audio_bitrate_bps = 0;
+    config.pcm_channels = 1;
+    config.audio_bwe_share = 0.1;
+    config.audio_min_bitrate_bps = 8000;
+    XrState xr;
+    xr.peer_tmmbr_limit_bps = 20'000;   // below the mono ceiling of 32 kbps
+    detail::VideoStreamSet video_streams;
+    video_streams.default_weight = 1;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    transport.compute_video_stream_shares(1'000'000, config, video_codec, xr, video_streams);
+
+    // The peer's limit caps the reserved audio at 20,000; the video keeps
+    // the whole 980,000 the audio left.
+    const auto& alloc = transport.feedback_state().pacing_allocation_;
+    ASSERT_EQ(alloc.targets.size(), 2u);
+    EXPECT_EQ(alloc.targets[0], 20'000u);
+    EXPECT_EQ(video_streams.default_share_bps, 980'000u);
+}
+
+TEST(TransportManagerPacing, ComputeVideoStreamSharesReportsDeficitWhenAudioFloorExceedsEstimate) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    config.audio_bitrate_bps = 0;
+    config.pcm_channels = 1;
+    config.audio_bwe_share = 0.1;
+    config.audio_min_bitrate_bps = 8000;
+    XrState xr;
+    detail::VideoStreamSet video_streams;
+    video_streams.default_weight = 1;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    transport.compute_video_stream_shares(5'000, config, video_codec, xr, video_streams);
+
+    // The audio keeps its hard floor even in deficit; the elastic stream is
+    // starved and the session reports the deficit rather than hiding it.
+    const auto& alloc = transport.feedback_state().pacing_allocation_;
+    ASSERT_EQ(alloc.targets.size(), 2u);
+    EXPECT_TRUE(alloc.deficit);
+    EXPECT_EQ(alloc.targets[0], 8'000u);
+    EXPECT_EQ(video_streams.default_share_bps, 0u);
+}
+
+TEST(TransportManagerPacing, ComputeVideoStreamSharesZeroEstimateClearsTargets) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    XrState xr;
+    detail::VideoStreamSet video_streams;
+    video_streams.default_share_bps = 12345;   // survives
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    transport.compute_video_stream_shares(0, config, video_codec, xr, video_streams);
+
+    // No estimate: no promise.  The allocation is cleared and the shares are
+    // not touched — the controller falls back to the raw estimate.
+    EXPECT_TRUE(transport.feedback_state().pacing_allocation_.targets.empty());
+    EXPECT_EQ(video_streams.default_share_bps, 12345u);
 }
 
 }  // namespace

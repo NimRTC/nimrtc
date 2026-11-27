@@ -293,10 +293,12 @@ void TransportManager::shutdown_bwe_scheduler(
 // ---------------------------------------------------------------------------
 // Pacing / bitrate allocation (moved from `engine_transport.cpp`; behaviour
 // unchanged).  The engine members the bodies used to reach are passed in as
-// parameters by the forwarding stubs (A4b2's "参数传入" pattern); `xr` /
-// `video_state` ride the same path — the injected-constructor contract is
-// frozen (A4b1), so the state stays in the engine's `Impl` and is handed
-// over per call (spec §二's preferred fallback).
+// parameters by the forwarding stubs (A4b2's "参数传入" pattern); `xr` rides
+// the same path — the injected-constructor contract is frozen (A4b1), so the
+// state stays in the engine's `Impl` and is handed over per call (spec §二's
+// preferred fallback).  `video_state` does **not** ride the path: ADR-080
+// narrows the contract to its unconditionally-compiled pieces
+// (`VideoStreamSet` / `video_bytes_sent` / `RateWindow`) — see the header.
 // ---------------------------------------------------------------------------
 void TransportManager::update_pacing_rates(
     const EngineConfig& config,
@@ -382,11 +384,13 @@ void TransportManager::update_pacing_rates(
 
 void TransportManager::feed_video_measured_bitrate(
     std::unique_ptr<plugins::IVideoBitrateController>& controller,
-    detail::VideoState& video_state) noexcept {
+    detail::VideoStreamSet& video_streams,
+    std::uint64_t& video_bytes_sent,
+    detail::RateWindow& video_rate_window) noexcept {
     // The default stream's controller is the engine's own member; the
     // extra streams each have their own.
     const bool have_default = (controller != nullptr);
-    const bool have_extra = !video_state.video_streams.streams.empty();
+    const bool have_extra = !video_streams.streams.empty();
     if (!have_default && !have_extra) return;
 
     const std::int64_t now_us = static_cast<std::int64_t>(
@@ -399,8 +403,7 @@ void TransportManager::feed_video_measured_bitrate(
     // (post-SRTP, so it is what the peer actually receives).
     if (have_default) {
         std::uint32_t measured_bps = 0;
-        if (video_state.video_rate_window.observe(video_state.video_bytes_sent,
-                                                  now_us, measured_bps)) {
+        if (video_rate_window.observe(video_bytes_sent, now_us, measured_bps)) {
             controller->on_measured_bitrate(measured_bps);
         }
     }
@@ -409,7 +412,7 @@ void TransportManager::feed_video_measured_bitrate(
     //
     // Each extra stream keeps its own counter (`VideoStream::bytes_sent`)
     // and its own window, and is handed its own rate.
-    for (auto& stream : video_state.video_streams.streams) {
+    for (auto& stream : video_streams.streams) {
         if (!stream->controller) continue;
         std::uint32_t measured_bps = 0;
         if (stream->rate_window.observe(stream->bytes_sent, now_us,
@@ -424,7 +427,7 @@ void TransportManager::compute_video_stream_shares(
     const EngineConfig& config,
     std::unique_ptr<plugins::IVideoCodec>& video_codec,
     detail::XrState& xr,
-    detail::VideoState& video_state) noexcept {
+    detail::VideoStreamSet& video_streams) noexcept {
     detail::BandwidthAllocation& alloc = feedback_state().pacing_allocation_;
     alloc.targets.clear();
     if (estimate == 0) return;
@@ -477,7 +480,7 @@ void TransportManager::compute_video_stream_shares(
     // share is written back to its own state (`VideoStream::share_bps`)
     // so the per-stream statistics (H4) and the per-stream rate
     // controller (plan D) see the same number the pacer uses.
-    const std::size_t video_demands = 1u + video_state.video_streams.streams.size();
+    const std::size_t video_demands = 1u + video_streams.streams.size();
     demands.reserve(1u + video_demands);
 
     std::uint32_t video_ceiling_total = 0;
@@ -487,12 +490,12 @@ void TransportManager::compute_video_stream_shares(
 
         detail::BandwidthDemand video_demand;
         video_demand.reserved   = false;
-        video_demand.weight      = video_state.video_streams.default_weight;
+        video_demand.weight      = video_streams.default_weight;
         video_demand.ceiling_bps = default_ceiling;
         demands.push_back(video_demand);
         video_ceiling_total += default_ceiling;
 
-        for (const auto& stream : video_state.video_streams.streams) {
+        for (const auto& stream : video_streams.streams) {
             detail::BandwidthDemand d;
             d.reserved   = false;
             d.weight      = stream->weight;
@@ -518,7 +521,7 @@ void TransportManager::compute_video_stream_shares(
     // same one.  The default stream's share lives in the set (its plugin
     // instances are the engine's own members).
     {
-        const auto& streams = video_state.video_streams;
+        const auto& streams = video_streams;
         for (std::size_t i = 0; i < streams.streams.size(); ++i) {
             const std::size_t idx = 2 + i;
             if (idx < alloc.targets.size()) {
@@ -531,7 +534,7 @@ void TransportManager::compute_video_stream_shares(
             }
         }
         if (alloc.targets.size() > 1) {
-            video_state.video_streams.default_share_bps =
+            video_streams.default_share_bps =
                 alloc.targets[1];
         }
     }

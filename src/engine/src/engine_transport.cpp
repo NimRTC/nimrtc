@@ -736,14 +736,18 @@ void NimRTCEngine::update_pacing_rates() noexcept {
 
 void NimRTCEngine::feed_video_measured_bitrate() noexcept {
     impl_->transport_manager.feed_video_measured_bitrate(
-        video_bitrate_controller_, impl_->video_state);
+        video_bitrate_controller_,
+        impl_->video_state.video_streams,
+        impl_->video_state.video_bytes_sent,
+        impl_->video_state.video_rate_window);
 }
 
 
 void NimRTCEngine::compute_video_stream_shares(
     std::uint32_t estimate) noexcept {
     impl_->transport_manager.compute_video_stream_shares(
-        estimate, config_, video_codec_, impl_->xr, impl_->video_state);
+        estimate, config_, video_codec_, impl_->xr,
+        impl_->video_state.video_streams);
 }
 
 

@@ -422,7 +422,13 @@ if(NIMRTC_MODULE_VIDEO_STATS)
     target_link_libraries(nimrtc_engine PRIVATE nimrtc::video_stats)
     # The bridge (`src/engine/src/video_stats_bridge.hpp`) compiles the real
     # sink when this is defined, and compiles to no-ops when it is not.
-    target_compile_definitions(nimrtc_engine PRIVATE NIMRTC_HAS_VIDEO_STATS=1)
+    #
+    # ADR-080 (v1-transport-manager-pacing): PUBLIC, not PRIVATE.  The macro
+    # resizes `detail::VideoState` (`VideoStatsBridge`), and every TU that
+    # includes the engine headers — engine, tests, consumers — must see the
+    # same layout or the object is an ODR violation.  PRIVATE made the layout
+    # differ between the engine TU and the test TU.
+    target_compile_definitions(nimrtc_engine PUBLIC NIMRTC_HAS_VIDEO_STATS=1)
 endif()
 if(NIMRTC_MODULE_H264)
     target_link_libraries(nimrtc_engine PRIVATE nimrtc::h264)

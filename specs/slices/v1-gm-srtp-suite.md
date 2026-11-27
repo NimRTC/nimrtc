@@ -156,4 +156,40 @@ case CryptoSuite::Sm4Gcm: return "SM4-GCM";
 
 ## 实施发现
 
-（实施结束时填写。）
+（2026-11-27 实施结束填写。）
+
+1. **`CryptoSuite` 追加 `Sm4Gcm`**：按 §目标.1 追加在枚举末尾（底层值 4），
+   已有四个值未动，`NIMRTC_API_STABLE` 标记保留在枚举类型上。改动仅在
+   `srtp.hpp` 一个文件。
+
+2. **未改任何实现文件——§范围 的"最小 case"例外未触发。** 对
+   `CryptoSuite` 做 `switch` 的唯一实现是 `srtp.cpp` 的
+   `to_lib_profile()`（公共 API `to_libsrtp_profile()` 的 libsrtp profile 映射，
+   非名称映射函数）。它没有 `default:` 标签但有 switch 后的兜底 `return`。
+   实测：在该公共头被包含的 TU 上以 MSVC `/W4 /WX` 编译 `nimrtc_srtp`，
+   `srtp.cpp` 重新编译零告警（MSVC 未对未覆盖的 `Sm4Gcm` 报 C4062），
+   因此按 §目标.3 的"已有兜底则不为它新增行为"，没有为 `Sm4Gcm`
+   增加任何 `case`。`to_libsrtp_profile(CryptoSuite::Sm4Gcm)` 因此仍走
+   原有兜底路径（返回 `srtp_profile_aes128_cm_sha1_80`），与改动前
+   对未知枚举值的行为完全一致——本片没有实现任何 SM4 行为。
+
+3. **验收二（底层值钉住）采用"单元测试"一侧，而非 header 内 `static_assert`。**
+   实施中曾尝试在 `srtp.hpp` 内加 `static_assert(static_cast<int>(...)==N)` 钉住
+   底层值，但 `scripts/api_freeze_scan.js` 把命名空间作用域的 `static_assert(...);`
+   误解析为一个无标记的 `function` 符号，导致公共面门禁（验收五）失败
+   （Missing=1，exit 1）。按验收二「static_assert **或** 单元测试」的任选表述，
+   移除 header 内 `static_assert`，改由验收测试套件的单元测试钉住
+   `static_cast<int>(Aes128CmSha1_80)==0` 等。`srtp.hpp` 最终只含
+   §目标.1 的枚举追加，无其它改动。
+
+4. **公共面门禁实测通过**：`node scripts/api_freeze_scan.js` 退出码 0
+   （Missing=0，`CryptoSuite` 保持 STABLE 分类，新增枚举值属加法变更）；
+   `python scripts/check_api_manifest.py` 通过（198 个公共头与清单一致，
+   本片未新增 / 删除公共头）。
+
+5. **名称映射**：全树没有把 `CryptoSuite` 映射到字符串 / 名称的 `switch` 或
+   查表函数（`suite_name()` / `to_string` 均不存在），§目标.3 的可选分支
+   不适用，无需为 `Sm4Gcm` 增加字符串返回值。
+
+6. **行为无变更**：`git diff` 中 `src/modules/srtp/` 除公共头外为空；
+   `ctest -R 'Srtp|srtp'` 全绿（现有 AES 套件测试不受影响，见门禁实测）。

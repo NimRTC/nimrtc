@@ -63,6 +63,7 @@ enum class NIMRTC_API_STABLE CryptoSuite {
     Aes128CmSha1_32,   // AES-128-CM, HMAC-SHA1-32 auth
     Aes128Gcm_128,     // AES-128-GCM, no auth tag (AEAD)
     Aes256CmSha1_80,   // AES-256-CM, HMAC-SHA1-80 auth
+    Sm4Gcm,            // SM4-GCM, AEAD (national-crypto); backend in v1-gm-srtp-backend
 };
 
 // Convert suite to libsrtp profile id

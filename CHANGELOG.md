@@ -35,6 +35,19 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `engine.hpp` 零改动；后续 A4b3~A4b6 每片只需改 `engine_transport.cpp`
   与 `transport_manager.cpp`。
 
+- **BWE / 调度搬进 `detail::TransportManager`（v1-transport-manager-bwe，
+  A4b3）。** 只搬家，**行为不变**：`init_bwe_scheduler`（BWE /
+  net-feedback / XR 消费者 / scheduler 四个插件的解析、创建、打开与注入
+  ICE）、`feed_bwe_from_net_feedback`（快照 → `BweFeedback` 的转换、按
+  时间戳去重、transport-cc 不可用的「响亮失败」上报）与
+  `shutdown_bwe_scheduler`（插件关闭 + `set_bwe(nullptr)` /
+  `set_scheduler(nullptr)` 解绑）从 `engine_transport.cpp` 整段搬入
+  `transport_manager.cpp` 的真实实现；`engine_transport.cpp` 里对应成员
+  缩减为**转发桩**（函数体 ≤ 3 行）。引擎成员（`EngineConfig`、
+  `on_error_`、`ice_t_`、四个插件 `unique_ptr` 槽位）改由转发桩以参数
+  传入（A4b2 的「参数传入」模式），`impl_->feedback` 走 `feedback_state()`
+  窄访问器。`engine_impl.hpp` 与公共头 `engine.hpp` 零改动。
+
 ### Fixed
 
 - **The build wrote its DTLS test certificate into a vendored submodule,

@@ -23,10 +23,13 @@
  *     `engine_impl.hpp`, and never reaches into the engine's `Impl`.
  */
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -397,6 +400,546 @@ TEST(TransportManagerSession, ShellStrategyWiresTheWholeSessionWithDefaultPlugin
     const auto rc4 = transport.init_dtls_handshake(state, config, on_error, ice,
                                                    [](const plugins::BufferView&) {});
     ASSERT_EQ(rc4, 0u);
+}
+
+// ---------------------------------------------------------------------------
+// v1-transport-manager-bwe (A4b3): the three BWE / scheduler methods.
+//
+// The moved bodies are exercised with recording test doubles that derive
+// from the plugins::I* interfaces only — no concrete backend type is named
+// in this TU.  The fakes that need to be created by `pal::make_plugin` are
+// registered in the process-wide registry under test-only ids ("test_rec_*"),
+// so they never collide with the built-in "aimd" / "nimrtc_net_feedback" /
+// "nimrtc_xr" / "strict_priority" ids the engine's default config names.
+// ---------------------------------------------------------------------------
+
+// Open/close counters kept in shared_ptr so a test can observe close() even
+// after shutdown_bwe_scheduler resets the owning unique_ptr slots (which
+// destroys the fake — reading a plain member there would be use-after-free).
+struct FakeLifecycleCounters {
+    int opens = 0;
+    int closes = 0;
+};
+
+class RecordingBwe final : public plugins::IBwe {
+public:
+    explicit RecordingBwe(
+        plugins::BweConfig cfg = {},
+        std::shared_ptr<FakeLifecycleCounters> counters =
+            std::make_shared<FakeLifecycleCounters>())
+        : cfg_(std::move(cfg)), counters_(std::move(counters)) {}
+
+    const char* name() const noexcept override { return "recording_bwe"; }
+    plugins::Status open() noexcept override { ++counters_->opens; return plugins::kOk; }
+    void close() noexcept override { ++counters_->closes; }
+
+    void on_feedback(plugins::BweFeedback feedback) noexcept override {
+        feedbacks.push_back(feedback);
+    }
+    plugins::BweEstimate estimate() const noexcept override { return {}; }
+    void update_config(plugins::BweConfig cfg) noexcept override { cfg_ = std::move(cfg); }
+    plugins::BweConfig config() const noexcept override { return cfg_; }
+    void reset() noexcept override {}
+
+    std::shared_ptr<FakeLifecycleCounters> counters() const noexcept {
+        return counters_;
+    }
+    std::vector<plugins::BweFeedback> feedbacks;
+
+private:
+    plugins::BweConfig cfg_;
+    std::shared_ptr<FakeLifecycleCounters> counters_;
+};
+
+class ScriptedNetFeedback final : public plugins::INetFeedback {
+public:
+    explicit ScriptedNetFeedback(
+        std::shared_ptr<FakeLifecycleCounters> counters =
+            std::make_shared<FakeLifecycleCounters>())
+        : counters_(std::move(counters)) {}
+
+    const char* name() const noexcept override { return "recording_net_feedback"; }
+    plugins::Status open() noexcept override { ++counters_->opens; return plugins::kOk; }
+    void close() noexcept override { ++counters_->closes; }
+
+    void on_rtcp_block(std::uint8_t, std::uint8_t, core::ByteSpan,
+                       core::TimePoint) noexcept override {}
+    void on_local_sender_report(std::uint32_t, core::TimePoint) noexcept override {}
+    void set_stream_clock_rate(std::uint32_t hz) noexcept override { clock_rate = hz; }
+    plugins::NetFeedbackSnapshot snapshot() const noexcept override { return snap; }
+    void set_config(const plugins::NetFeedbackConfig& cfg) noexcept override {
+        applied_config = cfg;
+        ++config_sets;
+    }
+    plugins::NetFeedbackConfig config() const noexcept override { return applied_config; }
+    void set_peer_capabilities(const plugins::NetFeedbackCapabilities&) noexcept override {}
+    plugins::NetFeedbackCapabilities peer_capabilities() const noexcept override { return {}; }
+    bool transport_cc_unavailable() const noexcept override { return unavailable; }
+    void evaluate(core::TimePoint) noexcept override {}
+    void reset() noexcept override {}
+
+    std::shared_ptr<FakeLifecycleCounters> counters() const noexcept {
+        return counters_;
+    }
+    int config_sets = 0;
+    std::uint32_t clock_rate = 0;
+    plugins::NetFeedbackConfig applied_config;
+    plugins::NetFeedbackSnapshot snap;
+    bool unavailable = false;
+
+private:
+    std::shared_ptr<FakeLifecycleCounters> counters_;
+};
+
+class RecordingNetFeedbackFactory final : public plugins::INetFeedbackFactory {
+public:
+    std::string_view id() const noexcept override { return "test_rec_net_feedback"; }
+    std::string_view display_name() const noexcept override { return "recording net-feedback"; }
+    plugins::INetFeedback* create() const override { return new ScriptedNetFeedback(); }
+};
+
+class RecordingXrReport final : public plugins::IXrReport {
+public:
+    explicit RecordingXrReport(
+        std::shared_ptr<FakeLifecycleCounters> counters =
+            std::make_shared<FakeLifecycleCounters>())
+        : counters_(std::move(counters)) {}
+
+    const char* name() const noexcept override { return "recording_xr"; }
+    plugins::Status open() noexcept override { ++counters_->opens; return plugins::kOk; }
+    void close() noexcept override { ++counters_->closes; }
+
+    void on_rtcp_block(std::uint8_t, core::ByteSpan, core::TimePoint) noexcept override {}
+    plugins::XrReportSnapshot snapshot() const noexcept override { return {}; }
+    void reset() noexcept override {}
+
+    std::shared_ptr<FakeLifecycleCounters> counters() const noexcept {
+        return counters_;
+    }
+
+private:
+    std::shared_ptr<FakeLifecycleCounters> counters_;
+};
+
+class RecordingScheduler final : public plugins::IScheduler {
+public:
+    explicit RecordingScheduler(
+        plugins::SchedulerConfig cfg = {},
+        std::shared_ptr<FakeLifecycleCounters> counters =
+            std::make_shared<FakeLifecycleCounters>())
+        : cfg_(std::move(cfg)), counters_(std::move(counters)) {}
+
+    const char* name() const noexcept override { return "recording_scheduler"; }
+    plugins::Status open() noexcept override { ++counters_->opens; return plugins::kOk; }
+    void close() noexcept override { ++counters_->closes; }
+
+    void enqueue(plugins::Priority, core::ByteSpan, plugins::Addr) noexcept override {}
+    void enqueue_owned(plugins::Priority, std::vector<std::uint8_t>&&,
+                       plugins::Addr) noexcept override {}
+    int drain(int) noexcept override { return 0; }
+    int drain_with(int, plugins::DrainCallback) noexcept override { return 0; }
+    void on_bwe_update(std::uint32_t) noexcept override {}
+    void reset() noexcept override {}
+    plugins::SchedulerStats stats() const noexcept override { return {}; }
+    plugins::SchedulerConfig config() const noexcept override { return cfg_; }
+
+    std::shared_ptr<FakeLifecycleCounters> counters() const noexcept {
+        return counters_;
+    }
+
+private:
+    plugins::SchedulerConfig cfg_;
+    std::shared_ptr<FakeLifecycleCounters> counters_;
+};
+
+/** Recording ICE transport: captures set_bwe / set_scheduler injection. */
+class RecordingIce final : public plugins::IICETransport {
+public:
+    const char* name() const noexcept override { return "recording_ice"; }
+    plugins::Status open() noexcept override { return plugins::kOk; }
+    void close() noexcept override {}
+
+    // ITransport
+    void set_callbacks(plugins::RecvCallback, plugins::ErrorCallback) noexcept override {}
+    plugins::Status send(plugins::BufferView, plugins::Addr = {}) noexcept override {
+        return plugins::kOk;
+    }
+    int recv() noexcept override { return 0; }
+    plugins::Addr local_addr() const noexcept override { return {}; }
+    plugins::Addr remote_addr() const noexcept override { return {}; }
+
+    // IICETransport
+    plugins::IceState state() const noexcept override { return plugins::IceState::Disconnected; }
+    std::string local_ufrag() const noexcept override { return {}; }
+    std::string local_password() const noexcept override { return {}; }
+    bool wait_for_gathering(int) noexcept override { return false; }
+    std::vector<std::string> gathered_local_candidates() const noexcept override { return {}; }
+    plugins::Status set_remote_description(std::string_view) noexcept override { return plugins::kOk; }
+    plugins::Status add_remote_candidate(std::string_view) noexcept override { return plugins::kOk; }
+    void set_bind_address(std::string_view) noexcept override {}
+    void set_stun_server(std::string_view, std::uint16_t) noexcept override {}
+    void set_local_port_range(std::uint16_t, std::uint16_t) noexcept override {}
+    void add_turn_server(std::string_view, std::uint16_t, std::string_view,
+                         std::string_view) noexcept override {}
+
+    // BWE / scheduler injection (the members under test)
+    void set_bwe(plugins::IBwe* b) noexcept override {
+        injected_bwe = b;
+        ++set_bwe_calls;
+    }
+    void set_scheduler(plugins::IScheduler* s) noexcept override {
+        injected_scheduler = s;
+        ++set_scheduler_calls;
+    }
+
+    plugins::IBwe* injected_bwe = nullptr;
+    plugins::IScheduler* injected_scheduler = nullptr;
+    int set_bwe_calls = 0;
+    int set_scheduler_calls = 0;
+};
+
+/** Register the recording fakes once (static factories live for the whole
+ *  process, so the registry never holds a dangling pointer).  The ids are
+ *  test-only and never collide with the built-in plugin ids. */
+void ensure_bwe_test_plugins_registered() {
+    static const plugins::SimpleBweFactory<RecordingBwe> bwe_factory{
+        "test_rec_bwe", "recording bwe"};
+    static const RecordingNetFeedbackFactory nf_factory;
+    static const plugins::SimpleXrReportFactory<RecordingXrReport> xr_factory{
+        "test_rec_xr", "recording xr"};
+    static const plugins::SimpleSchedulerFactory<RecordingScheduler> sched_factory{
+        "test_rec_sched", "recording scheduler"};
+    static bool registered = false;
+    if (registered) return;
+    registered = true;
+    auto& reg = core::PluginRegistry::instance();
+    reg.register_bwe("test_rec_bwe", &bwe_factory);
+    reg.register_net_feedback("test_rec_net_feedback", &nf_factory);
+    reg.register_xr_report("test_rec_xr", &xr_factory);
+    reg.register_scheduler("test_rec_sched", &sched_factory);
+}
+
+TEST(TransportManagerBwe, InitBweSchedulerCreatesAndInjectsPluginsWhenConfigured) {
+    ensure_bwe_test_plugins_registered();
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    config.bwe_name = "test_rec_bwe";
+    config.net_feedback_name = "test_rec_net_feedback";
+    config.xr_report_name = "test_rec_xr";
+    config.scheduler_name = "test_rec_sched";
+    config.scheduler_config.enabled = true;
+    config.audio_codec.clock_rate = 48000;
+
+    RecordingIce ice;
+    std::unique_ptr<plugins::IBwe> bwe;
+    std::unique_ptr<plugins::INetFeedback> net_feedback;
+    std::unique_ptr<plugins::IXrReport> xr_report;
+    std::unique_ptr<plugins::IScheduler> scheduler;
+
+    transport.init_bwe_scheduler(config, on_error, &ice, bwe, net_feedback, xr_report, scheduler);
+
+    // All four plugins were created and opened through the registry.
+    ASSERT_NE(bwe, nullptr);
+    ASSERT_NE(net_feedback, nullptr);
+    ASSERT_NE(xr_report, nullptr);
+    ASSERT_NE(scheduler, nullptr);
+    EXPECT_EQ(static_cast<RecordingBwe*>(bwe.get())->counters()->opens, 1);
+    EXPECT_EQ(static_cast<ScriptedNetFeedback*>(net_feedback.get())->counters()->opens, 1);
+
+    // Injected into the ICE transport (the engine never re-assigns ice_t_,
+    // so the injection happens here, not in the stub).
+    EXPECT_EQ(ice.set_bwe_calls, 1);
+    EXPECT_EQ(ice.set_scheduler_calls, 1);
+    EXPECT_EQ(ice.injected_bwe, bwe.get());
+    EXPECT_EQ(ice.injected_scheduler, scheduler.get());
+
+    // The collector got the stream clock rate and the parsed signal policy
+    // (ADR-018 Decision 2: the host only states intent; the collector owns
+    // the decision).
+    auto* nf = static_cast<ScriptedNetFeedback*>(net_feedback.get());
+    EXPECT_EQ(nf->clock_rate, 48000u);
+    EXPECT_EQ(nf->config_sets, 1);
+    EXPECT_EQ(nf->applied_config.policy, plugins::NetFeedbackPolicy::kAuto);
+    EXPECT_EQ(nf->applied_config.transport_cc_timeout, core::Milliseconds{3000});
+}
+
+TEST(TransportManagerBwe, InitBweSchedulerSkipsPluginsWhenNamesEmptyOrDisabled) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    config.bwe_name = "";
+    config.net_feedback_name = "";
+    config.xr_report_name = "";
+    config.scheduler_config.enabled = false;
+
+    RecordingIce ice;
+    std::unique_ptr<plugins::IBwe> bwe;
+    std::unique_ptr<plugins::INetFeedback> net_feedback;
+    std::unique_ptr<plugins::IXrReport> xr_report;
+    std::unique_ptr<plugins::IScheduler> scheduler;
+
+    transport.init_bwe_scheduler(config, on_error, &ice, bwe, net_feedback, xr_report, scheduler);
+
+    // Nothing was created ...
+    EXPECT_EQ(bwe, nullptr);
+    EXPECT_EQ(net_feedback, nullptr);
+    EXPECT_EQ(xr_report, nullptr);
+    EXPECT_EQ(scheduler, nullptr);
+
+    // ... but the (null) plugin slots are still injected into ICE — the
+    // original body injected unconditionally and the move keeps that.
+    EXPECT_EQ(ice.set_bwe_calls, 1);
+    EXPECT_EQ(ice.injected_bwe, nullptr);
+    EXPECT_EQ(ice.set_scheduler_calls, 1);
+    EXPECT_EQ(ice.injected_scheduler, nullptr);
+}
+
+TEST(TransportManagerBwe, FeedBweForwardsSnapshotAndDedups) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    std::unique_ptr<plugins::INetFeedback> net_feedback =
+        std::make_unique<ScriptedNetFeedback>();
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    auto* nf = static_cast<ScriptedNetFeedback*>(net_feedback.get());
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+
+    const core::TimePoint t0 = core::TimePoint{core::Milliseconds{1000}};
+    nf->snap.source = plugins::NetFeedbackSource::kLossRtt;
+    nf->snap.has_loss_rtt = true;
+    nf->snap.has_rtt = true;
+    nf->snap.timestamp = t0;
+    nf->snap.loss_rate = 0.05;
+    nf->snap.packets_received = 100;
+    nf->snap.packets_lost = 5;
+    nf->snap.rtt = core::Milliseconds{20};
+
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+
+    ASSERT_EQ(rb->feedbacks.size(), 1u);
+    EXPECT_EQ(rb->feedbacks[0].signal_source, plugins::NetFeedbackSource::kLossRtt);
+    EXPECT_EQ(rb->feedbacks[0].loss_rate, 0.05);
+    EXPECT_EQ(rb->feedbacks[0].packets_received, 100u);
+    EXPECT_EQ(rb->feedbacks[0].packets_lost, 5u);
+    EXPECT_EQ(rb->feedbacks[0].rtt, core::Milliseconds{20});
+    EXPECT_EQ(feedback.bwe_feedback_samples, 1u);
+    EXPECT_TRUE(feedback.has_fed_feedback);
+    EXPECT_EQ(feedback.last_fed_feedback_ts, t0);
+
+    // The snapshot timestamp did not move — the estimator is fed once per
+    // report, not once per engine tick.
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+    EXPECT_EQ(rb->feedbacks.size(), 1u);
+
+    // A new report (new timestamp) feeds again.
+    const core::TimePoint t1 = core::TimePoint{core::Milliseconds{2000}};
+    nf->snap.timestamp = t1;
+    nf->snap.loss_rate = 0.10;
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+    ASSERT_EQ(rb->feedbacks.size(), 2u);
+    EXPECT_EQ(rb->feedbacks[1].loss_rate, 0.10);
+    EXPECT_EQ(feedback.bwe_feedback_samples, 2u);
+    EXPECT_EQ(feedback.last_fed_feedback_ts, t1);
+}
+
+TEST(TransportManagerBwe, FeedBweMapsTransportCcSnapshot) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    std::unique_ptr<plugins::INetFeedback> net_feedback =
+        std::make_unique<ScriptedNetFeedback>();
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    auto* nf = static_cast<ScriptedNetFeedback*>(net_feedback.get());
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+
+    nf->snap.source = plugins::NetFeedbackSource::kTransportCc;
+    nf->snap.has_transport_cc = true;
+    nf->snap.timestamp = core::TimePoint{core::Milliseconds{1000}};
+    nf->snap.tc_packets_received = 90;
+    nf->snap.tc_packets_lost = 10;
+    nf->snap.tc_base_seq = 4000;
+    nf->snap.tc_packet_count = 100;
+    nf->snap.tc_arrival_deltas_ms = {5.0, 6.0, 7.0};
+
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+
+    ASSERT_EQ(rb->feedbacks.size(), 1u);
+    EXPECT_EQ(rb->feedbacks[0].signal_source, plugins::NetFeedbackSource::kTransportCc);
+    EXPECT_EQ(rb->feedbacks[0].packets_received, 90u);
+    EXPECT_EQ(rb->feedbacks[0].packets_lost, 10u);
+    EXPECT_DOUBLE_EQ(rb->feedbacks[0].loss_rate, 0.1);
+    EXPECT_EQ(rb->feedbacks[0].ack_base_seq, 4000u);
+    EXPECT_EQ(rb->feedbacks[0].ack_seq_span, 100u);
+    EXPECT_EQ(rb->feedbacks[0].arrival_deltas_ms.size(), 3u);
+}
+
+TEST(TransportManagerBwe, FeedBweSkipsSnapshotWithoutSignals) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    std::unique_ptr<plugins::INetFeedback> net_feedback =
+        std::make_unique<ScriptedNetFeedback>();
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    auto* nf = static_cast<ScriptedNetFeedback*>(net_feedback.get());
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+
+    // No loss/RTT, no transport-cc, no REMB: the collector has not seen
+    // any signal yet.  The de-dup state is still stamped (the original
+    // body updates it before the signal check), so a later signal on the
+    // same timestamp would be de-duplicated.
+    nf->snap.timestamp = core::TimePoint{core::Milliseconds{1000}};
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+    EXPECT_EQ(rb->feedbacks.size(), 0u);
+    EXPECT_TRUE(feedback.has_fed_feedback);
+
+    // A real signal on a new timestamp feeds.
+    nf->snap.timestamp = core::TimePoint{core::Milliseconds{2000}};
+    nf->snap.has_loss_rtt = true;
+    nf->snap.loss_rate = 0.01;
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+    ASSERT_EQ(rb->feedbacks.size(), 1u);
+    EXPECT_EQ(rb->feedbacks[0].loss_rate, 0.01);
+}
+
+TEST(TransportManagerBwe, FeedBweNeedsBothCollectorAndEstimator) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    // No collector → nothing to aggregate, no feed, no state touched.
+    std::unique_ptr<plugins::INetFeedback> net_feedback;
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+    EXPECT_EQ(feedback.has_fed_feedback, false);
+
+    // No estimator → the snapshot is not consumed.
+    net_feedback = std::make_unique<ScriptedNetFeedback>();
+    bwe.reset();
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+    EXPECT_EQ(feedback.has_fed_feedback, false);
+}
+
+TEST(TransportManagerBwe, FeedBweReportsTransportCcUnavailableOncePerSession) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    std::unique_ptr<plugins::INetFeedback> net_feedback =
+        std::make_unique<ScriptedNetFeedback>();
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    auto* nf = static_cast<ScriptedNetFeedback*>(net_feedback.get());
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+
+    // kRequireTransportCc reports the broken path once per session
+    // (ADR-018 Decision 2's "fail loudly"); the estimator keeps running on
+    // the loss/RTT path.
+    nf->unavailable = true;
+    nf->snap.has_loss_rtt = true;
+    nf->snap.loss_rate = 0.02;
+    nf->snap.timestamp = core::TimePoint{core::Milliseconds{1000}};
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+    EXPECT_TRUE(feedback.transport_cc_unavailable_reported);
+    EXPECT_EQ(rb->feedbacks.size(), 1u);
+
+    // The report is made once: the flag is already set, so a later feed
+    // only advances the estimate.
+    nf->snap.timestamp = core::TimePoint{core::Milliseconds{2000}};
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+    EXPECT_EQ(rb->feedbacks.size(), 2u);
+}
+
+TEST(TransportManagerBwe, ShutdownBweSchedulerClosesPluginsAndDetachesIce) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    // shutdown only closes and detaches — creation belongs to
+    // init_bwe_scheduler (covered by the Init* tests) — so the fakes are
+    // constructed directly.  Their counters live in shared_ptrs that survive
+    // the reset, so close() stays observable after the objects are gone.
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    std::unique_ptr<plugins::INetFeedback> net_feedback =
+        std::make_unique<ScriptedNetFeedback>();
+    std::unique_ptr<plugins::IXrReport> xr_report =
+        std::make_unique<RecordingXrReport>();
+    std::unique_ptr<plugins::IScheduler> scheduler =
+        std::make_unique<RecordingScheduler>();
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+    auto* nf = static_cast<ScriptedNetFeedback*>(net_feedback.get());
+    auto* rx = static_cast<RecordingXrReport*>(xr_report.get());
+    auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
+
+    // Mimic what init_bwe_scheduler does before shutdown: open each plugin
+    // and inject them into the ICE transport.
+    ASSERT_EQ(rb->open(), plugins::kOk);
+    ASSERT_EQ(nf->open(), plugins::kOk);
+    ASSERT_EQ(rx->open(), plugins::kOk);
+    ASSERT_EQ(rs->open(), plugins::kOk);
+    RecordingIce ice;
+    ice.set_bwe(bwe.get());
+    ice.set_scheduler(scheduler.get());
+
+    // Hold the counters past the reset so close() is still observable.
+    const auto bwe_counts = rb->counters();
+    const auto nf_counts = nf->counters();
+    const auto xr_counts = rx->counters();
+    const auto sched_counts = rs->counters();
+
+    transport.shutdown_bwe_scheduler(&ice, bwe, net_feedback, xr_report, scheduler);
+
+    // Each plugin was closed exactly once and the owning slots were reset.
+    EXPECT_EQ(bwe, nullptr);
+    EXPECT_EQ(net_feedback, nullptr);
+    EXPECT_EQ(xr_report, nullptr);
+    EXPECT_EQ(scheduler, nullptr);
+    EXPECT_EQ(bwe_counts->opens, 1);
+    EXPECT_EQ(bwe_counts->closes, 1);
+    EXPECT_EQ(nf_counts->opens, 1);
+    EXPECT_EQ(nf_counts->closes, 1);
+    EXPECT_EQ(xr_counts->opens, 1);
+    EXPECT_EQ(xr_counts->closes, 1);
+    EXPECT_EQ(sched_counts->opens, 1);
+    EXPECT_EQ(sched_counts->closes, 1);
+
+    // The ICE transport is detached.
+    EXPECT_EQ(ice.set_bwe_calls, 2);          // inject + detach
+    EXPECT_EQ(ice.injected_bwe, nullptr);
+    EXPECT_EQ(ice.set_scheduler_calls, 2);
+    EXPECT_EQ(ice.injected_scheduler, nullptr);
 }
 
 }  // namespace

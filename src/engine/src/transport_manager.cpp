@@ -3,20 +3,43 @@
  * @brief The engine's ICE / DTLS / SRTP orchestration — currently a shell.
  *
  * A4a (v1-transport-manager-scaffold) ships the class skeleton and this
- * empty implementation so the engine target still compiles; A4b
- * (v1-transport-manager-wireup) moves the transport-plane behaviour out of
- * `engine_transport.cpp` into these methods.  No logic lives here yet.
+ * empty implementation so the engine target still compiles.  A4b1
+ * (v1-transport-manager-facade) adds the injected constructor and the
+ * five narrow accessors: the class becomes a facade over the engine's
+ * transport state, holding references and owning nothing.  No transport
+ * logic lives here yet (that is A4b2–A4b6).
  */
 #include "transport_manager.hpp"
+
+#include <memory>
 
 namespace nimrtc::engine::detail {
 
 struct TransportManager::Impl {
-    // A4a: empty shell — A4b fills the pimpl state.
+    // References, not ownership.  The engine's `Impl` owns the state and
+    // outlives this facade; these references die with this pimpl.
+    std::weak_ptr<nimrtc::dtls::IDtlsSession>& dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext>& srtp;
+    nimrtc::TransportSession& session;
+    detail::SecurityState& security;
+    detail::FeedbackState& feedback;
 };
 
-TransportManager::TransportManager() = default;
+TransportManager::TransportManager(
+    std::weak_ptr<nimrtc::dtls::IDtlsSession>& dtls,
+    std::unique_ptr<nimrtc::srtp::SrtpContext>& srtp,
+    nimrtc::TransportSession& session,
+    detail::SecurityState& security,
+    detail::FeedbackState& feedback)
+    : impl_(std::make_unique<Impl>(Impl{dtls, srtp, session, security, feedback})) {}
+
 TransportManager::~TransportManager() = default;
+
+std::weak_ptr<nimrtc::dtls::IDtlsSession>& TransportManager::dtls_session() { return impl_->dtls; }
+std::unique_ptr<nimrtc::srtp::SrtpContext>& TransportManager::srtp_context() { return impl_->srtp; }
+nimrtc::TransportSession& TransportManager::transport_session() { return impl_->session; }
+detail::SecurityState& TransportManager::security_state() { return impl_->security; }
+detail::FeedbackState& TransportManager::feedback_state() { return impl_->feedback; }
 
 // ---- BWE / pacing (A4b fills in) ----
 void TransportManager::init_bwe_scheduler() {}

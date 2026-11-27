@@ -290,59 +290,22 @@ int NimRTCEngine::tick() noexcept {
     // feedback that arrived since the last tick.
     feed_bwe_from_net_feedback();
 
-    // ---- Push BWE estimate into the scheduler (P2/P3 wiring) -------------
-    // estimate() is cheap (reads an atomic snapshot in the AIMD impl) and
-    // tick is on the engine thread, so no extra locks.  We skip the push
-    // when target_bps == 0 so the scheduler keeps its previous budget
-    // rather than reading "0 = total sender pause" on a transient BWE
-    // startup glitch.  Both pointers may be null in the "transport" profile.
-    //
-    // v1.2.0 (session plan X5): the budget is *also* clamped by the
-    // peer's TMMBR limit.  A peer that told us "you may not send me
-    // more than this" (RFC 5104 §4.2.1.2) is a constraint the engine
-    // has to honour — the TMMBN it answers with is a promise that the
-    // limit is in force, so the scheduler must not be allowed to spend
-    // more than the peer allows.  The tightest of the two wins.
-    if (bwe_ && scheduler_) {
-        std::uint32_t target_bps = bwe_->estimate().target_bitrate_bps;
-        const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
-        if (peer_limit > 0 && (target_bps == 0 || target_bps > peer_limit)) {
-            target_bps = peer_limit;
-        }
-        if (target_bps > 0) {
-            scheduler_->on_bwe_update(target_bps);
-        }
-    }
+    // ---- Push the BWE estimate into the scheduler (P2/P3 wiring) --------
+    // The budget is clamped by the peer's TMMBR limit (session plan X5);
+    // a target of 0 keeps the scheduler's previous budget.  Both pointers
+    // may be null in the "transport" profile.
+    impl_->transport_manager.push_bwe_estimate_to_scheduler(
+        bwe_, scheduler_, impl_->xr);
 
-    // ---- The per-stream bandwidth split (remote-desktop plan D5) ---------
-    //
+    // ---- The per-stream bandwidth split (remote-desktop plan D5) --------
     // The session budget is divided between the reserved audio and the
-    // elastic video streams, and each video stream's target is written
-    // back to its own state.
-    //
-    // This runs *before* the pacing update and the rate-control update,
-    // because both of them consume the split: the pacer needs the class
-    // rates, and the rate controllers need each stream's own share.  By
-    // computing the split once, in one place, the number the pacer uses
-    // and the number a stream's controller is handed are one number by
-    // construction rather than by coincidence.
-    //
-    // The split does **not** depend on the pacer: it is a property of the
-    // link budget, so it is computed even when there is no scheduler (or
-    // when media pacing is disabled).  That independence is what makes
-    // the D5 acceptance criterion — "with two video streams and one
-    // audio stream the allocation is the documented split" — true in
-    // *every* configuration, not only the paced one.
-    if (bwe_) {
-        std::uint32_t budget = bwe_->estimate().target_bitrate_bps;
-        const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
-        if (peer_limit > 0 && (budget == 0 || budget > peer_limit)) {
-            budget = peer_limit;
-        }
-        if (budget > 0) {
-            compute_video_stream_shares(budget);
-        }
-    }
+    // elastic video streams, and each stream's target is written back to
+    // its own state.  Runs *before* the pacing and rate-control updates,
+    // which both consume the split — the pacer and the controllers read
+    // the *same* numbers, because there is only one computation.
+    impl_->transport_manager.compute_video_stream_shares_from_bwe(
+        bwe_, config_, video_codec_, impl_->xr,
+        impl_->video_state.video_streams);
 
     // ---- Split the estimate between the traffic classes (v1.2.0 M3, P2) -
     // The aggregate budget above is the *ceiling*; the per-class buckets
@@ -361,28 +324,10 @@ int NimRTCEngine::tick() noexcept {
     maybe_update_audio_bitrate();
 
     // ---- BWE-linked video rate control (remote-desktop plan D1 / D4) -----
-    //
-    // The video rate controller watches the same estimate the audio
-    // path does, but it also owns the ladder: the resolution, the frame
-    // rate and the bitrate the encoder is asked to produce.  The
-    // controller's decision reaches the encoder through
-    // `apply_video_encoder_params()`, so this call only has to hand it
-    // the link's opinion.
-    //
-    // Remote-desktop plan D5 / H1: the controller is handed the
-    // stream's **share** of the estimate, not the whole session
-    // estimate — `IVideoBitrateController::on_bandwidth_estimate()`
-    // says so explicitly ("the engine has already applied the
-    // per-stream share rule before calling this").
-    //
-    // The split was computed by `compute_video_stream_shares()` earlier
-    // in this tick — the *same* function the pacer uses, so the number
-    // the controller sees and the number the pacer uses are one number
-    // by construction.
-    //
-    // Until the split has a value (no estimate yet), the raw estimate
-    // is used, so a session that has not heard from the network yet
-    // still adapts.
+    // Each controller is handed its stream's **share** of the estimate
+    // (D5 / H1 — the split computed above, the *same* number the pacer
+    // uses).  Until the split has a value, the raw estimate is used, so
+    // a session that has not heard from the network yet still adapts.
     if (bwe_) {
         const std::uint32_t estimate = bwe_->estimate().target_bitrate_bps;
         if (estimate > 0) {
@@ -423,93 +368,40 @@ int NimRTCEngine::tick() noexcept {
     feed_video_measured_bitrate();
 
     // ---- Emit the pending DTMF events (v1.2.0, RFC 4733 §2.5) ---------
-    //
-    // RFC 4733 §2.5.1.2 describes the event as a *sequence*: the packet
-    // is repeated while the key is held, each repeat carrying a larger
-    // duration, and the last one carries the end-of-event bit.  The
-    // repeats are therefore paced by the clock, and the clock here is
-    // the engine's tick.
-    //
-    // This runs before the scheduler drain below, so the packet the
+    // The event is a *sequence* of repeats paced by the clock — the
+    // engine's tick.  Runs before the scheduler drain, so the packet the
     // tick produces goes out in the same tick.
     pump_dtmf_tx();
 
-    // ---- Pump the capture device into the encoder (plan A10) ------------
-    //
-    // The automatic video path: one frame is popped from the capture
-    // device's bounded queue and driven through the encoder.  The pump
-    // runs *here*, on the tick thread, so the codec is only ever
-    // touched from one thread (RD-6) — the capture device fills its
-    // queue from its own thread, and the engine only polls it.
-    //
-    // It runs before the scheduler drain below, so a frame the pump
-    // encodes in this tick goes out in this same tick.
-    //
-    // `pump_video_capture()` is a no-op when there is no capture device,
-    // when the host disabled the pump (`EngineConfig::
-    // video_capture_pump`), or when the queue is empty — which is the
-    // common case, because the capture cadence is slower than the tick.
+    // ---- Pump the capture devices into the encoders (plan A10 / D1) -----
+    // One frame is popped from each device's bounded queue and driven
+    // through the encoder.  Both pumps run here, on the tick thread, so
+    // the codec and 3A are only ever touched from one thread (RD-6);
+    // each is a no-op when the device is absent, disabled, or its queue
+    // is empty.
     pump_video_capture();
-
-    // ---- Pump the audio source device into the outbound path (plan D1) --
-    //
-    // The audio counterpart of the video pump above: one frame is popped
-    // from the audio source device's bounded queue and run through the
-    // same outbound chain the host drives with `send_audio()`.  It runs
-    // here, on the tick thread, so the 3A and the codec are only ever
-    // touched from one thread (RD-6) — the device fills its queue from
-    // its own thread, and the engine only polls it.
-    //
-    // `pump_audio_capture()` is a no-op when there is no audio source
-    // device or when the queue is empty.
     pump_audio_capture();
 
     // ---- Re-offer the held key-frame request (plan B14) -----------------
-    //
-    // The key-frame storm limiter *defers* a request that arrives too
-    // soon after the last one: the request is **held**, not dropped, so
-    // the picture still recovers even when the peer only asked once.
-    //
-    // The retry lives here, in the tick, because the limiter does not
-    // own a clock — the engine does.  When the limiter grants the
-    // held request, it publishes it through the *same* door an inbound
-    // PLI uses, so there is exactly one place that arms the encoder.
+    // The limiter defers a request that arrives too soon; the retry
+    // lives here because the limiter does not own a clock — the engine
+    // does.  A granted request publishes through the same door an
+    // inbound PLI uses, so there is exactly one place that arms the
+    // encoder.
     retry_pending_keyframe();
-
 
     // ---- Drain the scheduler (if enabled) ---------------------------------
     // The scheduler holds outbound packets (audio / video / control) and
-    // dispatches them in priority order.  drain_with() invokes our callback
-    // for each packet; we send it through ICE.
-    //
-    // Q5: the gate.  When the transport is dead (ICE failed, or dropped
-    // after having been up), the packets in the scheduler cannot go
-    // anywhere -- libjuice refuses every one of them with "Send while
-    // ICE is not connected".  Draining them anyway is what produced
-    // 26 627 refusals in the 24 h soak.  The drain is therefore skipped
-    // entirely, and the callback keeps its own guard as a belt-and-braces
-    // for the packets that were already queued when the link died.
-    if (scheduler_ && !impl_->session_state.ice_send_blocked.load(
-                           std::memory_order_acquire)) {
-        scheduler_->drain_with(64, [this](plugins::Priority,
-                                          core::ByteSpan data) noexcept -> bool {
-            if (!ice_t_) return false;
-            // Same gate, one level down: a packet that was queued before
-            // the outage must not be pushed into a dead transport.
-            if (impl_->session_state.ice_send_blocked.load(
-                    std::memory_order_acquire)) return false;
-            plugins::BufferView bv{data.data(), data.size()};
-            ice_t_->send(bv, {});
-            return true;
-        });
-    }
+    // dispatches them in priority order.  Q5: when the transport is dead
+    // the drain is skipped entirely (the 24 h soak saw 26 627 refusals
+    // from draining into a dead transport), and the callback keeps its
+    // own guard for packets queued before the link died.
+    impl_->transport_manager.drain_scheduler(
+        impl_->session_state, ice_t_, scheduler_);
 
     // ---- Drive the audio receive pipeline (v1.2.0, audio pipeline WP-7) --
-    //
-    // The pipeline is clock-driven (spec A-1): the host's tick() is what
-    // makes it play out.  Ticking it here — on the engine thread, next to
-    // the other periodic work — is what makes the output cadence follow
-    // the media time rather than the packet arrival (spec A-3 / A-4).
+    // Clock-driven (spec A-1 / A-3 / A-4): the tick makes the output
+    // cadence follow the media time rather than the packet arrival.
     if (audio_receiver_) {
         audio_receiver_->tick(plugins::TimestampUs{
             static_cast<std::int64_t>(
@@ -518,32 +410,19 @@ int NimRTCEngine::tick() noexcept {
     }
 
     // ---- Drive the video-quality statistics (Phase 4.2 / D2) -------------
-    //
-    // The statistics sink needs a periodic tick for two reasons:
-    //
-    //   1. the bitrate window is swept and the EMA updated (a one-second
-    //      window, so the figure means "the last second");
-    //   2. the freeze detector notices that nothing has been rendered
-    //      for longer than the threshold — a freeze that never ends
-    //      (the peer stopped sending) is invisible without a tick,
-    //      because there is no *gap* between two rendered frames to
-    //      measure.
-    //
-    // The jitter-buffer drop attribution is polled here too: the
-    // receiver plugin exposes *cumulative* counters, so the engine
-    // compares two snapshots and feeds the difference in as
-    // `kJitterBufferTimeout` drops.
+    // The stats sink needs a periodic tick for the bitrate-window sweep
+    // (a one-second window) and the freeze detector (a freeze that never
+    // ends is invisible without a tick); the jitter-buffer drop
+    // attribution is polled here too — the receiver exposes cumulative
+    // counters, so the engine feeds the per-tick delta in.
     if (impl_->video_state.video_stats.active()) {
         const std::int64_t now_us = static_cast<std::int64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
                 core::SteadyClock::now().time_since_epoch()).count());
 
-        // ---- Jitter-buffer drop attribution ----------------------------
-        //
-        // `frames_incomplete` counts the frames that never assembled
-        // because their packets were lost (or arrived too late).  The
-        // difference between two snapshots is the number of drops since
-        // the last tick.
+        // `frames_incomplete` counts the frames that never assembled;
+        // the difference between two snapshots is the drops since the
+        // last tick.
         if (video_receiver_) {
             const std::uint64_t incomplete_now =
                 video_receiver_->stats().frames_incomplete;
@@ -564,70 +443,37 @@ int NimRTCEngine::tick() noexcept {
     }
 
     // Only drain DTLS outbound once ICE has selected a candidate pair;
-    // otherwise libjuice drops the UDP datagram ("Send while ICE is not
-    // connected") and the handshake never starts.
+    // otherwise libjuice drops the UDP datagram and the handshake never
+    // starts.
     // v1.1 Dtls2: poll ICE flap before draining so a NAT-rebinding
     // disconnected->connected (2nd) transition triggers rehandshake().
     poll_ice_flap_for_rehandshake();
-    // v1.4 N3: the engine-driven reconnection policy runs as an *independent*
-    // state machine on the same observation point — ICE down -> grace ->
-    // backoff -> automatic restart (ADR-031).  It deliberately does not
-    // touch the DTLS-rehandshake logic above.
+    // v1.4 N3 / D7: the reconnection policy and the call-state machine run
+    // as independent observers on the same point; D7 runs after N3 so the
+    // recovering gate sees the recovery machine's state on the same tick.
     poll_ice_recovery();
-    // v1.4 D7: the call-state machine reads the same observation point.
-    // It runs *after* `poll_ice_recovery()`, so the N3-recovering gate below
-    // sees the recovery machine's state on the same tick.
     poll_call_state();
     if (is_ice_connected()) {
         drain_dtls();
         maybe_send_sender_report();
-        // v1.1 Q3: put the pending video feedback (NACK / PLI) on the
-        // wire.  It is sent from here — not from the receiver callback —
-        // so the transport's send() is never re-entered from its recv().
+        // v1.1 Q3 / WP-8 / session plan X2-X5: the RTCP feedback (video
+        // NACK/PLI, receiver reports, XR, TMMBR/TMMBN) is sent from here
+        // — not from the receive path — so the transport's send() is
+        // never re-entered from its recv().  The TMMBN is immediate
+        // feedback (RFC 5104 §4.2.2.3), so it has no time gate.
         flush_video_feedback();
-        // v1.2.0 WP-8 (spec B-12): the RTCP receiver report for the
-        // inbound audio stream.  It goes out at least once per second
-        // while audio is inbound — the browser's `inbound-rtp` loss and
-        // jitter figures are derived from the reports it receives, so a
-        // stream that never reports shows no statistics at all.
         maybe_send_receiver_report();
-        // v1.2.0 (session plan X2 / X4 / X5): the RTCP XR report, the
-        // outbound TMMBR, and the TMMBN that answers an inbound TMMBR.
-        //
-        // The XR report and the TMMBR ride the receiver-report cadence
-        // (RFC 3611 §5.2, RFC 5104 §4.2.1.3).
-        //
-        // The TMMBN does *not*: RFC 5104 §4.2.2.3 says "The TMMBN
-        // acknowledgement SHOULD be sent as soon as allowed by the
-        // applied timing rules for the session.  Immediate or early
-        // feedback mode SHOULD be used for these messages."  So it is
-        // immediate feedback — `flush_tmmbn()` has no time gate and
-        // puts the acknowledgement on the wire on the very next tick.
-        //
-        // All three are sent from here — not from the receive path — so
-        // the transport's send() is never re-entered from its recv().
         maybe_send_extended_report();
         maybe_send_tmmbr();
         flush_tmmbn();
     }
 
     // ---- The remote-desktop control channel (plan G1 / G2 / G6) ---------
-    //
-    // The control path is flushed *outside* the ICE-connected gate: the
-    // G2 path (a separate control stack with its own ICE pair) has its
-    // own connectivity, and the G1 path's DTLS session may already be
-    // Connected while ICE has not yet reported it.
-    //
-    // The inbound messages are drained here too, so the host's callback
-    // runs on the engine's thread — never on the ARQ thread, and never
-    // under the channel lock.
-    //
-    // The G2 path's **receive** side needs a pump: the ARQ session
-    // queues the datagrams it accepted and fires the receive callback
-    // when that queue is drained.  Nothing else drains it (the ARQ
-    // session has no consumer thread of its own), so without this the
-    // control plane's inbound path never fires — the plane was
-    // structurally present and behaviourally dead.
+    // Flushed *outside* the ICE-connected gate (the G2 path has its own
+    // connectivity).  The inbound messages are drained here so the host's
+    // callback runs on the engine's thread — never on the ARQ thread, and
+    // never under the channel lock.  The G2 receive side needs this pump:
+    // nothing else drains the ARQ session's inbound queue.
     if (impl_->session.control_stack) {
         impl_->session.control_stack->pump_control();
     }

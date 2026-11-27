@@ -548,6 +548,80 @@ void TransportManager::compute_video_stream_shares(
 }
 
 // ---------------------------------------------------------------------------
+// tick() orchestration (moved from the `NimRTCEngine::tick()` body; behaviour
+// unchanged).  The three transport-plane steps used to be inlined in the
+// engine's main loop; the engine members they reach are passed in as
+// parameters by the tick() body (A4b2's "参数传入" pattern).
+// ---------------------------------------------------------------------------
+void TransportManager::push_bwe_estimate_to_scheduler(
+    std::unique_ptr<plugins::IBwe>& bwe,
+    std::unique_ptr<plugins::IScheduler>& scheduler,
+    detail::XrState& xr) noexcept {
+    if (!bwe || !scheduler) return;
+
+    // estimate() is cheap (reads an atomic snapshot in the AIMD impl) and
+    // tick() is on the engine thread, so no extra locks.  The push is
+    // skipped when target_bps == 0 so the scheduler keeps its previous
+    // budget rather than reading "0 = total sender pause" on a transient
+    // BWE startup glitch.
+    std::uint32_t target_bps = bwe->estimate().target_bitrate_bps;
+    const std::uint32_t peer_limit = xr.peer_tmmbr_limit_bps;
+    if (peer_limit > 0 && (target_bps == 0 || target_bps > peer_limit)) {
+        target_bps = peer_limit;
+    }
+    if (target_bps > 0) {
+        scheduler->on_bwe_update(target_bps);
+    }
+}
+
+void TransportManager::compute_video_stream_shares_from_bwe(
+    std::unique_ptr<plugins::IBwe>& bwe,
+    const EngineConfig& config,
+    std::unique_ptr<plugins::IVideoCodec>& video_codec,
+    detail::XrState& xr,
+    detail::VideoStreamSet& video_streams) noexcept {
+    if (!bwe) return;
+
+    // The peer's TMMBR limit wins over the estimate here (v1.2.0, session
+    // plan X5) — the tightest of the two is the budget the split sees.
+    std::uint32_t budget = bwe->estimate().target_bitrate_bps;
+    const std::uint32_t peer_limit = xr.peer_tmmbr_limit_bps;
+    if (peer_limit > 0 && (budget == 0 || budget > peer_limit)) {
+        budget = peer_limit;
+    }
+    if (budget > 0) {
+        compute_video_stream_shares(budget, config, video_codec, xr,
+                                    video_streams);
+    }
+}
+
+void TransportManager::drain_scheduler(
+    SessionState& state,
+    plugins::IICETransport* ice,
+    std::unique_ptr<plugins::IScheduler>& scheduler) noexcept {
+    if (!scheduler) return;
+    // Q5: when the transport is dead (ICE failed, or dropped after having
+    // been up), the packets in the scheduler cannot go anywhere — libjuice
+    // refuses every one of them.  Draining them anyway is what produced
+    // 26 627 refusals in the 24 h soak, so the drain is skipped entirely.
+    if (state.ice_send_blocked.load(std::memory_order_acquire)) return;
+
+    scheduler->drain_with(
+        64,
+        [&](plugins::Priority, core::ByteSpan data) noexcept -> bool {
+            if (!ice) return false;
+            // Same gate, one level down: a packet that was queued before
+            // the outage must not be pushed into a dead transport.
+            if (state.ice_send_blocked.load(std::memory_order_acquire)) {
+                return false;
+            }
+            plugins::BufferView bv{data.data(), data.size()};
+            ice->send(bv, {});
+            return true;
+        });
+}
+
+// ---------------------------------------------------------------------------
 // Transport strategy resolution — the Selector run (moved from
 // `engine_transport.cpp`; behaviour unchanged).
 // ---------------------------------------------------------------------------

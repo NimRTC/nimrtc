@@ -170,6 +170,31 @@ public:
         detail::XrState& xr,
         detail::VideoStreamSet& video_streams) noexcept;
 
+    // ---- tick() orchestration (v1-transport-manager-tick) ----------------
+    // The three transport-plane steps that used to be inlined in the
+    // `NimRTCEngine::tick()` body: the BWE→scheduler push, the
+    // per-stream split wrapper, and the scheduler drain.  The engine
+    // members they reach (`bwe_` / `scheduler_` / `impl_->xr` /
+    // `config_` / `video_codec_` / `impl_->video_state.video_streams` /
+    // `ice_t_`) are passed in as parameters by the tick() body (A4b2's
+    // "参数传入" pattern).  The `unique_ptr` slots are references so a
+    // mutation here would write back to the engine's copies; the tick()
+    // delegation is the *only* caller.
+    void push_bwe_estimate_to_scheduler(
+        std::unique_ptr<plugins::IBwe>& bwe,
+        std::unique_ptr<plugins::IScheduler>& scheduler,
+        detail::XrState& xr) noexcept;
+    void compute_video_stream_shares_from_bwe(
+        std::unique_ptr<plugins::IBwe>& bwe,
+        const EngineConfig& config,
+        std::unique_ptr<plugins::IVideoCodec>& video_codec,
+        detail::XrState& xr,
+        detail::VideoStreamSet& video_streams) noexcept;
+    void drain_scheduler(
+        SessionState& state,
+        plugins::IICETransport* ice,
+        std::unique_ptr<plugins::IScheduler>& scheduler) noexcept;
+
     // ---- transport strategy / session ----
     std::uint32_t init_transport_strategy(
         SessionState& state, const EngineConfig& config,

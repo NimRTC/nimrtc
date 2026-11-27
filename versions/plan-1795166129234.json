@@ -388,37 +388,65 @@
           "state": "draft"
         },
         {
-          "id": "v1-transport-manager-collaborator",
-          "module": "引擎 (engine)",
-          "title": "A4: TransportManager 协作类（ICE/DTLS/SRTP 编排收口）",
-          "writes": [
-            "src/engine/src/transport_manager.hpp",
-            "src/engine/src/transport_manager.cpp",
-            "src/engine/src/engine_transport.cpp",
-            "src/engine/src/engine_impl.hpp",
-            "src/engine/src/engine_session_state.hpp",
-            "src/engine/CMakeLists.txt",
-            "tools/check_engine_layering.py",
-            "tests/test_engine_transport_manager.cpp",
-            "tests/CMakeLists.txt",
-            "tests/acceptance/v1-transport-manager-collaborator/acceptance.test.cjs",
-            "CHANGELOG.md",
-            "specs/slices/v1-transport-manager-collaborator.md"
-          ],
-          "specPath": "specs/slices/v1-transport-manager-collaborator.md",
-          "state": "draft"
-        },
-        {
           "id": "v1-transport-manager-scaffold",
           "module": "未指定模块",
           "title": "v1-transport-manager-scaffold",
           "writes": [],
           "specPath": "specs/slices/v1-transport-manager-scaffold.md",
           "state": "draft"
+        },
+        {
+          "id": "v1-transport-manager-state",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-state",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-state.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-transport-manager-bwe",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-bwe",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-bwe.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-transport-manager-session",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-session",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-session.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-transport-manager-pacing",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-pacing",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-pacing.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-transport-manager-ice",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-ice",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-ice.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-transport-manager-tick",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-tick",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-tick.md",
+          "state": "draft"
         }
       ],
       "integrationTestDir": "tests/version/v5",
-      "status": "planned"
+      "status": "planned",
+      "baseCommit": "6b88cbb7"
     }
   ],
   "status": "confirmed",

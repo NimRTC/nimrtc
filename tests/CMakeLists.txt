@@ -1587,7 +1587,9 @@ target_include_directories(test_engine_transport_manager PRIVATE
     "${CMAKE_SOURCE_DIR}/src/modules/sdp/include"
     "${CMAKE_SOURCE_DIR}/src/modules/srtp/include"
     "${CMAKE_SOURCE_DIR}/src/modules/transport/include"
-    "${CMAKE_SOURCE_DIR}/src/modules/web_transport/include")
+    "${CMAKE_SOURCE_DIR}/src/modules/web_transport/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/video_sdp_attributes/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/video_stats/include")
 target_compile_definitions(test_engine_transport_manager PRIVATE
     NIMRTC_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 if(WIN32)

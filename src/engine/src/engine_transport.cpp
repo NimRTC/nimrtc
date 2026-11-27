@@ -643,80 +643,8 @@ int NimRTCEngine::tick() noexcept {
 // ---------------------------------------------------------------------------
 
 void NimRTCEngine::update_pacing_rates() noexcept {
-    if (!config_.media_pacing_enabled) return;
-    if (!scheduler_ || !bwe_) return;
-
-    // The session budget is the BWE estimate, clamped by the peer's
-    // TMMBR limit (v1.2.0, session plan X5) — the peer is the one who
-    // knows what it can receive, and the TMMBN we send is a promise
-    // that the limit is in force.
-    std::uint32_t estimate = bwe_->estimate().target_bitrate_bps;
-    const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
-    if (peer_limit > 0 && (estimate == 0 || estimate > peer_limit)) {
-        estimate = peer_limit;
-    }
-    if (estimate == 0) {
-        // No estimate yet — the estimator has not heard from the network.
-        // Reading that as "no bandwidth at all" would freeze the stream,
-        // so the pacer keeps the rates it has.
-        return;
-    }
-
-    // ---- The split ----------------------------------------------------
-    //
-    // The rule itself lives in `bandwidth_allocation.hpp` (v1.2.0, video
-    // plan F8) and is the very same rule the audio bitrate adaptation
-    // uses — one rule, not two.
-    //
-    // The split was already computed by `tick()` — in
-    // `compute_video_stream_shares()`, the one function that owns it.
-    // The pacer reads the result rather than recomputing it, so the
-    // class rates and the per-stream shares can never disagree.
-    const detail::BandwidthAllocation& alloc = impl_->feedback.pacing_allocation_;
-    if (alloc.targets.empty()) return;
-
-    // ---- The class rates ------------------------------------------------
-    //
-    // The audio class runs at the rate its encoder is really sending, or
-    // at its allocation if that is higher: the reserved floor is a
-    // *right*, not a cap.  Using the encoder's current rate (rather than
-    // the allocation) matters while the bitrate adaptation is still
-    // ramping down — pacing the audio below the rate its encoder is
-    // still producing would add latency to the call for no gain.
-    std::uint32_t audio_rate = alloc.targets[0];
-    if (audio_bitrate_current_bps_ > 0 &&
-        static_cast<std::uint32_t>(audio_bitrate_current_bps_) > audio_rate) {
-        audio_rate = static_cast<std::uint32_t>(audio_bitrate_current_bps_);
-    }
-
-    // ...but never above the peer's TMMBR limit.  The encoder may still
-    // be ramping down towards the limit (the adaptation step is
-    // rate-limited), and the pacer must not let the *old* rate through
-    // in the meantime: the TMMBN is a promise that the limit is in
-    // force, and the pacer is the last thing between the encoder and the
-    // wire.  The tighter of the two wins (v1.2.0, session plan X5).
-    if (peer_limit > 0 && audio_rate > peer_limit) {
-        audio_rate = peer_limit;
-    }
-
-    // The video class runs at the sum of the streams' shares of what the
-    // audio left, capped by what the encoders produce.  The class rate
-    // is the *sum* because the scheduler paces the whole video class as
-    // one queue; the per-stream share is what the individual stream's
-    // rate controller (plan D) and the per-stream statistics (H4) use.
-    std::uint32_t video_rate = 0;
-    for (std::size_t i = 1; i < alloc.targets.size(); ++i) {
-        video_rate += alloc.targets[i];
-    }
-    const std::uint32_t video_ceiling_total = impl_->feedback.video_ceiling_total_bps;
-    if (video_ceiling_total > 0 && video_rate > video_ceiling_total) {
-        video_rate = video_ceiling_total;
-    }
-
-    // The scheduler ignores an unchanged rate, so pushing the same
-    // numbers every tick costs a comparison, not a reconfiguration.
-    scheduler_->set_pacing_rate(plugins::PacedClass::kAudio, audio_rate);
-    scheduler_->set_pacing_rate(plugins::PacedClass::kVideo, video_rate);
+    impl_->transport_manager.update_pacing_rates(
+        config_, scheduler_, bwe_, audio_bitrate_current_bps_, impl_->xr);
 }
 
 // ---------------------------------------------------------------------------
@@ -807,157 +735,15 @@ void NimRTCEngine::update_pacing_rates() noexcept {
 // share an encoder, so they do not share a rate either.
 
 void NimRTCEngine::feed_video_measured_bitrate() noexcept {
-    auto& vstate = impl_->video_state;
-
-    // The default stream's controller is the engine's own member; the
-    // extra streams each have their own.
-    const bool have_default = (video_bitrate_controller_ != nullptr);
-    const bool have_extra = !vstate.video_streams.streams.empty();
-    if (!have_default && !have_extra) return;
-
-    const std::int64_t now_us = static_cast<std::int64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            core::SteadyClock::now().time_since_epoch()).count());
-
-    // ---- The default stream ----------------------------------------------
-    //
-    // `video_bytes_sent` counts the bytes the engine put on the wire
-    // (post-SRTP, so it is what the peer actually receives).
-    if (have_default) {
-        std::uint32_t measured_bps = 0;
-        if (vstate.video_rate_window.observe(vstate.video_bytes_sent, now_us,
-                                             measured_bps)) {
-            video_bitrate_controller_->on_measured_bitrate(measured_bps);
-        }
-    }
-
-    // ---- The extra streams ------------------------------------------------
-    //
-    // Each extra stream keeps its own counter (`VideoStream::bytes_sent`)
-    // and its own window, and is handed its own rate.
-    for (auto& stream : vstate.video_streams.streams) {
-        if (!stream->controller) continue;
-        std::uint32_t measured_bps = 0;
-        if (stream->rate_window.observe(stream->bytes_sent, now_us,
-                                        measured_bps)) {
-            stream->controller->on_measured_bitrate(measured_bps);
-        }
-    }
+    impl_->transport_manager.feed_video_measured_bitrate(
+        video_bitrate_controller_, impl_->video_state);
 }
 
 
 void NimRTCEngine::compute_video_stream_shares(
     std::uint32_t estimate) noexcept {
-    detail::BandwidthAllocation& alloc = impl_->feedback.pacing_allocation_;
-    alloc.targets.clear();
-    if (estimate == 0) return;
-
-    // ---- The demands ---------------------------------------------------
-    //
-    // The audio is the *reserved* stream (it takes its share first and
-    // keeps a hard floor); the video is the *elastic* one (it shares
-    // what the audio left).  The split rule itself lives in
-    // `bandwidth_allocation.hpp` (v1.2.0, video plan F8) and is the very
-    // same rule the audio bitrate adaptation uses — one rule, not two.
-    std::vector<detail::BandwidthDemand>& demands = impl_->feedback.pacing_demands_;
-    demands.clear();
-
-    const int audio_ceiling = resolve_audio_bitrate_ceiling();
-    int audio_floor = config_.audio_min_bitrate_bps > 0
-                          ? config_.audio_min_bitrate_bps
-                          : 1000;
-    // The peer's TMMBR limit wins over the local floor here too — the
-    // same "peer-wins" rule the audio encoder adaptation uses (OD-E
-    // decision 3).  Without it the reserved demand would claim more
-    // than the (peer-limited) estimate, the session would report a
-    // deficit, and the elastic video stream would be starved by a
-    // promise the engine is about to break anyway.
-    int audio_cap = audio_ceiling;
-    const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
-    if (peer_limit > 0) {
-        if (audio_floor > static_cast<int>(peer_limit)) {
-            audio_floor = static_cast<int>(peer_limit);
-        }
-        if (audio_cap <= 0 || audio_cap > static_cast<int>(peer_limit)) {
-            audio_cap = static_cast<int>(peer_limit);
-        }
-    }
-    demands.push_back(detail::reserved_audio_demand(
-        config_.audio_bwe_share,
-        static_cast<std::uint32_t>(audio_floor),
-        static_cast<std::uint32_t>(audio_cap > 0 ? audio_cap : 0)));
-
-    // The video's ceiling is what its encoder is configured to produce:
-    // the video may not be paced faster than it encodes, and a video
-    // that cannot use its whole share does not hold it hostage.
-    //
-    // Remote-desktop plan H1: there is now **one demand per active
-    // video stream** — the default stream plus every extra one.  The
-    // rule (`allocate_bandwidth`) was already designed for that (it
-    // takes a demand *list* and returns a parallel target list), so the
-    // multi-stream case needs no new arithmetic: the elastic pool is
-    // split between the streams by their weights, and each stream's
-    // share is written back to its own state (`VideoStream::share_bps`)
-    // so the per-stream statistics (H4) and the per-stream rate
-    // controller (plan D) see the same number the pacer uses.
-    const std::size_t video_demands = 1u + impl_->video_state.video_streams.streams.size();
-    demands.reserve(1u + video_demands);
-
-    std::uint32_t video_ceiling_total = 0;
-    {
-        std::uint32_t default_ceiling = 0;
-        if (video_codec_) default_ceiling = video_codec_->config().bitrate_bps;
-
-        detail::BandwidthDemand video_demand;
-        video_demand.reserved   = false;
-        video_demand.weight      = impl_->video_state.video_streams.default_weight;
-        video_demand.ceiling_bps = default_ceiling;
-        demands.push_back(video_demand);
-        video_ceiling_total += default_ceiling;
-
-        for (const auto& stream : impl_->video_state.video_streams.streams) {
-            detail::BandwidthDemand d;
-            d.reserved   = false;
-            d.weight      = stream->weight;
-            d.ceiling_bps = stream->codec ? stream->codec->config().bitrate_bps : 0u;
-            demands.push_back(d);
-            video_ceiling_total += d.ceiling_bps;
-        }
-    }
-
-    // The total ceiling, for the pacer's class rate.
-    impl_->feedback.video_ceiling_total_bps = video_ceiling_total;
-
-    alloc = detail::allocate_bandwidth(estimate, demands);
-    if (alloc.targets.size() != demands.size()) {
-        alloc.targets.clear();
-        return;
-    }
-
-    // ---- The write-back -------------------------------------------------
-    //
-    // Each stream keeps the share the rule gave it, so the number the
-    // pacer uses and the number the stream's own controller sees are the
-    // same one.  The default stream's share lives in the set (its plugin
-    // instances are the engine's own members).
-    {
-        const auto& streams = impl_->video_state.video_streams;
-        for (std::size_t i = 0; i < streams.streams.size(); ++i) {
-            const std::size_t idx = 2 + i;
-            if (idx < alloc.targets.size()) {
-                streams.streams[i]->share_bps = alloc.targets[idx];
-            } else {
-                // No target for this stream (the demand list and the
-                // stream list disagree): the share is *unknown*, not
-                // zero — the controller falls back to the raw estimate.
-                streams.streams[i]->share_bps = 0;
-            }
-        }
-        if (alloc.targets.size() > 1) {
-            impl_->video_state.video_streams.default_share_bps =
-                alloc.targets[1];
-        }
-    }
+    impl_->transport_manager.compute_video_stream_shares(
+        estimate, config_, video_codec_, impl_->xr, impl_->video_state);
 }
 
 

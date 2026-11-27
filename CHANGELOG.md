@@ -163,6 +163,14 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **新增 `detail::TransportManager` 协作类骨架（v1-transport-manager-scaffold，A4a）。**
+  声明 `src/engine/src/transport_manager.{hpp,cpp}`：header 只暴露 ICE / DTLS / SRTP
+  编排的方法签名，**不含任何具体后端类型**（不点名 `ice::IceTransport` /
+  `DtlsSessionWolfSSL` / libsrtp 类型）、不 include 只读 `engine_impl.hpp`、
+  不命名 `NimRTCEngine::Impl`，跨协作类状态以 `detail::SessionState&` 参数传入；
+  `.cpp` 是每个方法的空实现，保证 engine target 仍可编译。**不搬任何传输逻辑**——
+  传输编排的搬移见 `v1-transport-manager-wireup`（A4b，本片的依赖方）。
+
 - **RTCP 行为收进 `RtcpProcessor` 协作类，行为不变（v1-rtcp-processor-collaborator）。**
   `engine_media.cpp` 不再既管音视频又管 RTCP：接收端序列 / jitter 记账
   （RFC 3550 A.1）、接收报告（§6.4.2）、入站解复用、XR / TMMBR 编码

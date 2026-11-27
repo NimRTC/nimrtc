@@ -207,4 +207,18 @@ private:
 
 ## 实施发现
 
-（实施结束时填写）
+- **方法签名与草案一致，零差异。** `transport_manager.hpp` 按 §设计 的草案原样落地：
+  12 个公开方法、`struct Impl` + `std::unique_ptr<Impl> impl_` 的 pimpl 形态、
+  只 include `engine_session_state.hpp` 拿 `detail::SessionState` 类型。A4b 可照此签名搬实现。
+- **空实现用无名参数规避 MSVC C4100。** `transport_manager.cpp` 里带 `SessionState&`
+  的方法定义写作 `SessionState& /*state*/`——engine target 走 `nimrtc_apply_options`
+  （非 LENIENT），MSVC `/W4 /WX` 会把未引用形参报成错误。无参方法为空体。
+- **单测的 include 面比既有 engine 内部测试宽。** 测试 TU include `transport_manager.hpp`
+  → `engine_session_state.hpp`，后者带 `<nimrtc/dtls/dtls_session_iface.hpp>` /
+  `<nimrtc/sdp/session_description.hpp>` / `<nimrtc/web_transport/web_transport_session_iface.hpp>`
+  三个公共 seam，所以 `tests/CMakeLists.txt` 的注册块额外加了 `modules/dtls/include`、
+  `modules/sdp/include`、`modules/web_transport/include`（`test_engine_ice_recovery` 等
+  只测单头，不需要这三条）。链接面仍是 `nimrtc::engine` + `nimrtc::core` +
+  `nimrtc::plugins` + GTest——测试不引用注册表，无需 `nimrtc::datachannel`。
+- **acceptance 文件在本 tree 原本不存在**（写集里列的是新增路径），按
+  `v1-rtcp-processor-collaborator` 的样式从零写成，14 条验收标准逐条落断言。

@@ -577,6 +577,13 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Verified on the runner's own workspace: all fourteen vendored trees
   come up at the recorded commit.
 
+- **`CryptoSuite` 增加 `Sm4Gcm` 枚举值（v1-gm-srtp-suite；国密 SRTP 后端见后续切片）。**
+  `nimrtc::srtp::CryptoSuite` 在末尾追加 `Sm4Gcm`（底层值 4），已有四个 AES
+  套件的名字、顺序与底层值不变（RELEASING.md §1.1：加枚举值是 MINOR 增量）。
+  本片只落套件标识，不实现任何 SM4-GCM 加密 / 解密行为——后端由
+  `v1-gm-srtp-backend`（A6）承接，引擎 profile 配置面由
+  `v1-gm-srtp-profile`（A8）承接。
+
 ## [1.3.1] - 2026-11-24
 
 ### Status: Stable

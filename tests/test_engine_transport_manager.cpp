@@ -31,6 +31,9 @@
 #include <utility>
 #include <vector>
 
+#include <cstring>
+#include <string_view>
+
 #include <gtest/gtest.h>
 
 #include "transport_manager.hpp"
@@ -39,6 +42,7 @@
 #include <nimrtc/core/registry.hpp>
 #include <nimrtc/dtls/dtls_session_iface.hpp>
 #include <nimrtc/srtp/srtp.hpp>
+#include <nimrtc/srtp/srtp_plugin.hpp>
 
 namespace nimrtc::engine::detail {
 namespace {
@@ -639,6 +643,156 @@ public:
     int set_bwe_calls = 0;
     int set_scheduler_calls = 0;
 };
+
+/** Scriptable ICE transport: a test drives `state()` directly and the fake
+ *  records `restart()` calls (the N3 reconnection seam) and answers
+ *  `remote_addr()` with a text-encoded "host:port" (the DTLS peer-address
+ *  derivation in `on_transport_recv`).  Everything else is inert. */
+class ScriptedIce final : public plugins::IICETransport {
+public:
+    plugins::IceState state_val = plugins::IceState::Disconnected;
+    plugins::Status send_status = plugins::kOk;
+    std::string remote_host_port = "1.2.3.4:5678";
+    int restart_calls = 0;
+    int send_calls = 0;
+
+    static plugins::Addr make_addr(std::string_view host_port) {
+        plugins::Addr a;
+        a.len = static_cast<std::uint32_t>(host_port.size());
+        std::memcpy(a.data, host_port.data(), host_port.size());
+        return a;
+    }
+
+    const char* name() const noexcept override { return "scripted_ice"; }
+    plugins::Status open() noexcept override { return plugins::kOk; }
+    void close() noexcept override {}
+
+    // ITransport
+    void set_callbacks(plugins::RecvCallback, plugins::ErrorCallback) noexcept override {}
+    plugins::Status send(plugins::BufferView, plugins::Addr = {}) noexcept override {
+        ++send_calls;
+        return send_status;
+    }
+    int recv() noexcept override { return 0; }
+    plugins::Addr local_addr() const noexcept override { return {}; }
+    plugins::Addr remote_addr() const noexcept override {
+        return make_addr(remote_host_port);
+    }
+
+    // IICETransport
+    plugins::IceState state() const noexcept override { return state_val; }
+    std::string local_ufrag() const noexcept override { return {}; }
+    std::string local_password() const noexcept override { return {}; }
+    bool wait_for_gathering(int) noexcept override { return true; }
+    std::vector<std::string> gathered_local_candidates() const noexcept override { return {}; }
+    plugins::Status set_remote_description(std::string_view) noexcept override { return plugins::kOk; }
+    plugins::Status add_remote_candidate(std::string_view) noexcept override { return plugins::kOk; }
+    void set_bind_address(std::string_view) noexcept override {}
+    void set_stun_server(std::string_view, std::uint16_t) noexcept override {}
+    void set_local_port_range(std::uint16_t, std::uint16_t) noexcept override {}
+    void add_turn_server(std::string_view, std::uint16_t, std::string_view,
+                         std::string_view) noexcept override {}
+    void set_bwe(plugins::IBwe*) noexcept override {}
+    void set_scheduler(plugins::IScheduler*) noexcept override {}
+
+    // ---- N3 reconnection seam (the member under test) ---------------------
+    plugins::Status restart() noexcept override {
+        ++restart_calls;
+        return plugins::kOk;
+    }
+};
+
+/** Scriptable DTLS session: lets a test drive `state()`, record the
+ *  rehandshake / feed_inbound seams `poll_ice_flap_for_rehandshake()` and
+ *  `on_transport_recv()` drive, and feed `drain_dtls()` with outbound
+ *  records / app data. */
+class FakeDtlsSession final : public nimrtc::dtls::IDtlsSession {
+public:
+    nimrtc::dtls::DtlsState state_val = nimrtc::dtls::DtlsState::Connected;
+    std::optional<nimrtc::dtls::SrtpKeyingMaterial> keying_material;
+    std::vector<nimrtc::dtls::DtlsRecord> outbound;
+    std::vector<std::vector<std::uint8_t>> app_data;
+    int rehandshake_calls = 0;
+    int feed_inbound_calls = 0;
+    int tick_calls = 0;
+
+    // ---- The seam surface ------------------------------------------------
+    void set_role(nimrtc::dtls::Role) noexcept override {}
+    void set_peer_fingerprint(std::span<const std::uint8_t>) noexcept override {}
+    void start() noexcept override {}
+    void pump() noexcept override {}
+    void on_handshake_complete(OnCompleteCb) noexcept override {}
+    plugins::Status export_srtp_key_material(std::span<std::uint8_t, 60>) noexcept override {
+        return plugins::kErrNotReady;
+    }
+
+    // ---- The legacy engine-facing surface --------------------------------
+    nimrtc::core::Result<void> open() noexcept override {
+        return nimrtc::core::Result<void>::make_ok();
+    }
+    void set_role(nimrtc::dtls::DtlsRole) noexcept override {}
+    void set_peer_fingerprint(std::string, std::vector<std::uint8_t>) noexcept override {}
+    std::size_t feed_inbound(std::span<const std::uint8_t> bytes,
+                             const nimrtc::dtls::DtlsAddr&) noexcept override {
+        ++feed_inbound_calls;
+        return bytes.size();
+    }
+    std::vector<nimrtc::dtls::DtlsRecord> take_outbound() noexcept override {
+        return outbound;
+    }
+    void tick() noexcept override { ++tick_calls; }
+    nimrtc::dtls::DtlsState state() const noexcept override { return state_val; }
+    bool is_connected() const noexcept override {
+        return state_val == nimrtc::dtls::DtlsState::Connected;
+    }
+    const nimrtc::dtls::Fingerprint& local_fingerprint() const noexcept override {
+        return fingerprint_;
+    }
+    std::optional<nimrtc::dtls::SrtpKeyingMaterial>
+    srtp_keying_material() const noexcept override {
+        return keying_material;
+    }
+
+    // ---- The v1.1 / v0.14 additive seams the moved bodies drive ----------
+    plugins::Status rehandshake() noexcept override {
+        ++rehandshake_calls;
+        return plugins::kOk;
+    }
+    std::vector<std::vector<std::uint8_t>> take_app_data() noexcept override {
+        return app_data;
+    }
+
+private:
+    nimrtc::dtls::Fingerprint fingerprint_{"sha-256", {}, {}, ""};
+};
+
+/** A minimal valid RTP header (version 2, no extension / CSRC) so the
+ *  receive-side parser accepts the packet. */
+std::vector<std::uint8_t> make_rtp_packet(std::uint8_t payload_type = 96) {
+    return {0x80, payload_type, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+            0x11, 0x22, 0x33, 0x44};
+}
+
+/** A minimal RTCP packet (version 2, payload type 200 = sender report,
+ *  which the RFC 3550 §6.1 demux recognises in 192..223). */
+std::vector<std::uint8_t> make_rtcp_packet() {
+    return {0x80, 200, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44};
+}
+
+/** Fill a DTLS-SRTP keying material with non-zero client / server halves
+ *  (RFC 5764 §4.2 layout), so a real SrtpContext accepts it. */
+nimrtc::dtls::SrtpKeyingMaterial make_keying_material() {
+    nimrtc::dtls::SrtpKeyingMaterial km;
+    for (std::size_t i = 0; i < km.client_master_key.size(); ++i) {
+        km.client_master_key[i] = static_cast<std::uint8_t>(i + 1);
+        km.server_master_key[i] = static_cast<std::uint8_t>(i + 0x40);
+    }
+    for (std::size_t i = 0; i < km.client_master_salt.size(); ++i) {
+        km.client_master_salt[i] = static_cast<std::uint8_t>(i + 0x80);
+        km.server_master_salt[i] = static_cast<std::uint8_t>(i + 0xC0);
+    }
+    return km;
+}
 
 /** Register the recording fakes once (static factories live for the whole
  *  process, so the registry never holds a dangling pointer).  The ids are
@@ -1411,6 +1565,810 @@ TEST(TransportManagerPacing, ComputeVideoStreamSharesZeroEstimateClearsTargets) 
     // not touched — the controller falls back to the raw estimate.
     EXPECT_TRUE(transport.feedback_state().pacing_allocation_.targets.empty());
     EXPECT_EQ(video_streams.default_share_bps, 12345u);
+}
+
+// ---------------------------------------------------------------------------
+// v1-transport-manager-ice (A4b5): the 16 moved methods' behaviour.
+//
+// The bodies moved here verbatim from `engine_transport.cpp` (spec §一: the
+// 判定逻辑 sinks into TransportManager, the host-facing report points stay
+// engine-side).  The tests drive the TransportManager seam directly with
+// scriptable ICE / DTLS fakes and assert the moved behaviour — the latch,
+// the machine feeding, the demux, the null-safety — without touching the
+// engine.
+// ---------------------------------------------------------------------------
+
+/** Shared fixture: a TransportManager with scriptable ICE / DTLS fakes
+ *  injected.  The transport holds references into the members, so the
+ *  harness outlives the transport. */
+struct IceHarness {
+    std::shared_ptr<FakeDtlsSession> dtls = std::make_shared<FakeDtlsSession>();
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls_w = dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport{dtls_w, srtp, session, security, feedback};
+};
+
+TEST(TransportManagerIce, UpdateIceSendGateIgnoresPreConnectionOutages) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+
+    // Never connected: Disconnected is the normal startup phase, not an
+    // outage — the gate stays closed and says nothing.
+    ice.state_val = plugins::IceState::Disconnected;
+    h.transport.update_ice_send_gate(state, &ice);
+    EXPECT_FALSE(state.ice_ever_connected.load());
+    EXPECT_FALSE(state.ice_send_blocked.load());
+    EXPECT_EQ(state.ice_send_blocked_events.load(), 0u);
+}
+
+TEST(TransportManagerIce, UpdateIceSendGateLatchesOncePerOutageAndResumesOnRecovery) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+
+    ice.state_val = plugins::IceState::Connected;
+    h.transport.update_ice_send_gate(state, &ice);
+    EXPECT_TRUE(state.ice_ever_connected.load());
+    EXPECT_FALSE(state.ice_send_blocked.load());
+
+    // Outage #1: the block latches and is reported once.
+    ice.state_val = plugins::IceState::Disconnected;
+    h.transport.update_ice_send_gate(state, &ice);
+    EXPECT_TRUE(state.ice_send_blocked.load());
+    EXPECT_EQ(state.ice_send_blocked_events.load(), 1u);
+    h.transport.update_ice_send_gate(state, &ice);
+    EXPECT_EQ(state.ice_send_blocked_events.load(), 1u);
+
+    // Recovery clears the latch, so outage #2 is reported again.
+    ice.state_val = plugins::IceState::Completed;
+    h.transport.update_ice_send_gate(state, &ice);
+    EXPECT_FALSE(state.ice_send_blocked.load());
+    ice.state_val = plugins::IceState::Failed;
+    h.transport.update_ice_send_gate(state, &ice);
+    EXPECT_TRUE(state.ice_send_blocked.load());
+    EXPECT_EQ(state.ice_send_blocked_events.load(), 2u);
+}
+
+TEST(TransportManagerIce, PollIceFlapArmsAndTriggersRehandshakeOnSecondReconnect) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    h.security.srtp_installed = true;
+
+    // disconnected -> connected: the first up only records ice_connected_once.
+    ice.state_val = plugins::IceState::Connected;
+    h.transport.poll_ice_flap_for_rehandshake(state, &ice);
+    EXPECT_TRUE(state.ice_connected_once);
+    EXPECT_FALSE(state.ice_rehandshake_armed);
+    EXPECT_EQ(h.dtls->rehandshake_calls, 0);
+
+    // connected -> disconnected: arms the rehandshake.
+    ice.state_val = plugins::IceState::Disconnected;
+    h.transport.poll_ice_flap_for_rehandshake(state, &ice);
+    EXPECT_TRUE(state.ice_rehandshake_armed);
+
+    // disconnected -> connected again: fires the rehandshake and clears the
+    // SRTP-installed flag (the new handshake produces fresh keys).
+    ice.state_val = plugins::IceState::Connected;
+    h.transport.poll_ice_flap_for_rehandshake(state, &ice);
+    EXPECT_EQ(h.dtls->rehandshake_calls, 1);
+    EXPECT_FALSE(state.ice_rehandshake_armed);
+    EXPECT_FALSE(h.security.srtp_installed);
+}
+
+TEST(TransportManagerIce, PollIceFlapSkipsRehandshakeWithoutConnectedDtls) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    state.ice_connected_once = true;
+
+    // Bring the flap detector to "connected" first so the down→up edge is a
+    // transition (its observation register starts at Disconnected).
+    ice.state_val = plugins::IceState::Connected;
+    h.transport.poll_ice_flap_for_rehandshake(state, &ice);
+    EXPECT_FALSE(state.ice_rehandshake_armed);
+
+    // DTLS not Connected: the armed flap is consumed but no rehandshake runs.
+    h.dtls->state_val = nimrtc::dtls::DtlsState::HelloSent;
+    ice.state_val = plugins::IceState::Disconnected;
+    h.transport.poll_ice_flap_for_rehandshake(state, &ice);
+    ASSERT_TRUE(state.ice_rehandshake_armed);
+    ice.state_val = plugins::IceState::Connected;
+    h.transport.poll_ice_flap_for_rehandshake(state, &ice);
+    EXPECT_EQ(h.dtls->rehandshake_calls, 0);
+    EXPECT_FALSE(state.ice_rehandshake_armed);
+
+    // Expired DTLS weak_ptr (engine closed): same skip, no crash.
+    h.dtls_w.reset();
+    ice.state_val = plugins::IceState::Disconnected;
+    h.transport.poll_ice_flap_for_rehandshake(state, &ice);
+    ASSERT_TRUE(state.ice_rehandshake_armed);
+    ice.state_val = plugins::IceState::Connected;
+    h.transport.poll_ice_flap_for_rehandshake(state, &ice);
+    EXPECT_EQ(h.dtls->rehandshake_calls, 0);
+    EXPECT_FALSE(state.ice_rehandshake_armed);
+}
+
+TEST(TransportManagerIce, PollIceRecoveryOffPolicyDoesNothing) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    state.ice_recovery_policy = IceRecoveryPolicy::kOff;
+    state.ice_connected_once = true;
+
+    ice.state_val = plugins::IceState::Failed;
+    h.transport.poll_ice_recovery(
+        state, &ice, [] { return std::optional<IceCandidatePairInfo>{}; },
+        [](std::string_view, std::string_view) {}, [] {},
+        [](std::string_view, bool, std::string_view) {},
+        [](NimRTCEngine::CallStateReport) {});
+
+    EXPECT_EQ(ice.restart_calls, 0);
+    EXPECT_EQ(state.ice_recovery.state(), IceRecovery::State::kIdle);
+}
+
+TEST(TransportManagerIce, PollIceRecoveryFeedsMachineOnTransitions) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    state.ice_connected_once = true;
+
+    auto poll = [&] {
+        h.transport.poll_ice_recovery(
+            state, &ice, [] { return std::optional<IceCandidatePairInfo>{}; },
+            [](std::string_view, std::string_view) {}, [] {},
+            [](std::string_view, bool, std::string_view) {},
+            [](NimRTCEngine::CallStateReport) {});
+    };
+
+    // Same state as the machine's register: no feed.
+    ice.state_val = plugins::IceState::Disconnected;
+    poll();
+    EXPECT_EQ(state.ice_recovery.state(), IceRecovery::State::kIdle);
+
+    // Up: note_up (no-op from idle).
+    ice.state_val = plugins::IceState::Connected;
+    poll();
+    EXPECT_EQ(state.ice_recovery.state(), IceRecovery::State::kIdle);
+
+    // Down after connected-once: Disconnected enters the grace window.
+    ice.state_val = plugins::IceState::Disconnected;
+    poll();
+    EXPECT_EQ(state.ice_recovery.state(), IceRecovery::State::kGrace);
+
+    // Explicit failure skips grace and backs off directly.
+    ice.state_val = plugins::IceState::Failed;
+    poll();
+    EXPECT_EQ(state.ice_recovery.state(), IceRecovery::State::kBackoff);
+
+    // Up again: back to idle (the executed restart keeps its budget slot).
+    ice.state_val = plugins::IceState::Connected;
+    poll();
+    EXPECT_EQ(state.ice_recovery.state(), IceRecovery::State::kIdle);
+    EXPECT_EQ(ice.restart_calls, 0);  // the 1 s backoff never lapsed
+}
+
+TEST(TransportManagerIce, PollIceRecoveryIgnoresNullIce) {
+    IceHarness h;
+    SessionState state;
+    state.ice_recovery_policy = IceRecoveryPolicy::kAuto;
+
+    h.transport.poll_ice_recovery(
+        state, nullptr, [] { return std::optional<IceCandidatePairInfo>{}; },
+        [](std::string_view, std::string_view) {}, [] {},
+        [](std::string_view, bool, std::string_view) {},
+        [](NimRTCEngine::CallStateReport) {});
+
+    EXPECT_EQ(state.ice_recovery.state(), IceRecovery::State::kIdle);
+}
+
+TEST(TransportManagerIce, ExecuteIceRecoveryRestartRestartsIceAndFiresReports) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    int report_calls = 0;
+    int terminal_calls = 0;
+    int refresh_calls = 0;
+    int call_state_calls = 0;
+    const std::int64_t now_us = 123456789;
+
+    h.transport.execute_ice_recovery_restart(
+        state, &ice, now_us,
+        [] { return std::optional<IceCandidatePairInfo>{}; },
+        [&](std::string_view, std::string_view) { ++terminal_calls; },
+        [&] { ++refresh_calls; },
+        [&](std::string_view, bool terminal, std::string_view) {
+            ++report_calls;
+            EXPECT_FALSE(terminal);
+        },
+        [&](NimRTCEngine::CallStateReport report) {
+            ++call_state_calls;
+            EXPECT_EQ(report.state, NimRTCEngine::CallState::kReconnecting);
+        });
+
+    EXPECT_EQ(ice.restart_calls, 1);
+    EXPECT_EQ(refresh_calls, 1);       // N7: the provider is re-consulted
+    EXPECT_EQ(report_calls, 1);
+    EXPECT_EQ(terminal_calls, 0);
+    EXPECT_EQ(call_state_calls, 1);    // D7: the call entered reconnecting
+    EXPECT_EQ(state.ice_recovery.restarts_used(now_us), 1u);
+    EXPECT_EQ(state.ice_recovery.remaining_budget(now_us), 4u);
+}
+
+TEST(TransportManagerIce, ExecuteIceRecoveryRestartReportsTerminalWhenBudgetSpent) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    bool terminal_reported = false;
+    std::string terminal_reason;
+    int report_calls = 0;
+    const std::int64_t now_us = 123456789;
+
+    auto execute = [&] {
+        h.transport.execute_ice_recovery_restart(
+            state, &ice, now_us,
+            [] { return std::optional<IceCandidatePairInfo>{}; },
+            [&](std::string_view, std::string_view reason) {
+                terminal_reported = true;
+                terminal_reason = std::string(reason);
+            },
+            [] {},
+            [&](std::string_view, bool, std::string_view) { ++report_calls; },
+            [](NimRTCEngine::CallStateReport) {});
+    };
+
+    for (int i = 0; i < 5; ++i) execute();
+    EXPECT_EQ(ice.restart_calls, 5);
+    EXPECT_EQ(report_calls, 5);
+    EXPECT_FALSE(terminal_reported);
+
+    // The sixth attempt hits the sliding budget: terminal, no restart.
+    execute();
+    EXPECT_TRUE(terminal_reported);
+    EXPECT_EQ(terminal_reason, "budget-exhausted");
+    EXPECT_EQ(ice.restart_calls, 5);
+    EXPECT_TRUE(state.ice_recovery.terminal());
+    EXPECT_EQ(state.ice_recovery.remaining_budget(now_us), 0u);
+}
+
+TEST(TransportManagerIce, IceRecoveryActiveTracksGraceAndBackoff) {
+    IceHarness h;
+    SessionState state;
+    EXPECT_FALSE(h.transport.ice_recovery_active(state));
+
+    const std::int64_t now_us = 1000;
+    state.ice_recovery.note_disconnected(now_us);
+    EXPECT_TRUE(h.transport.ice_recovery_active(state));  // grace
+
+    state.ice_recovery.note_grace_expired(now_us + 5'000'000);
+    EXPECT_TRUE(h.transport.ice_recovery_active(state));  // backoff
+
+    state.ice_recovery.note_up(now_us + 5'000'001);
+    EXPECT_FALSE(h.transport.ice_recovery_active(state));
+}
+
+TEST(TransportManagerIce, PollCallStateIgnoresNullIce) {
+    IceHarness h;
+    SessionState state;
+    int calls = 0;
+
+    h.transport.poll_call_state(state, nullptr, [] { return std::string{}; },
+                                [&](NimRTCEngine::CallStateReport) { ++calls; });
+
+    EXPECT_EQ(calls, 0);
+}
+
+TEST(TransportManagerIce, PollCallStateFirstObservationReportsConnecting) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    int calls = 0;
+    NimRTCEngine::CallStateReport last;
+
+    ice.state_val = plugins::IceState::Connected;
+    h.transport.poll_call_state(
+        state, &ice, [] { return std::string{}; },
+        [&](NimRTCEngine::CallStateReport report) {
+            ++calls;
+            last = report;
+        });
+
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(last.state, NimRTCEngine::CallState::kConnecting);
+}
+
+TEST(TransportManagerIce, PollCallStateReportsConnectedThenFailedOnce) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::vector<NimRTCEngine::CallStateReport> reports;
+
+    auto fire = [&](NimRTCEngine::CallStateReport report) {
+        reports.push_back(report);
+    };
+    auto poll = [&] {
+        h.transport.poll_call_state(state, &ice,
+                                    [] { return std::string{"checks-failed"}; },
+                                    fire);
+    };
+
+    ice.state_val = plugins::IceState::Connected;
+    poll();
+    ice.state_val = plugins::IceState::Connected;
+    poll();
+    ice.state_val = plugins::IceState::Failed;
+    poll();
+    ice.state_val = plugins::IceState::Failed;  // kFailed is absorbing
+    poll();
+
+    ASSERT_EQ(reports.size(), 3u);
+    EXPECT_EQ(reports[0].state, NimRTCEngine::CallState::kConnecting);
+    EXPECT_EQ(reports[1].state, NimRTCEngine::CallState::kConnected);
+    EXPECT_EQ(reports[2].state, NimRTCEngine::CallState::kFailed);
+    EXPECT_EQ(reports[2].failure, NimRTCEngine::CallFailure::kIceFailed);
+    EXPECT_EQ(reports[2].failure_reason, "checks-failed");
+}
+
+TEST(TransportManagerIce, PollCallStateAbsorbsIceDownDuringRecovery) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::vector<NimRTCEngine::CallStateReport> reports;
+
+    auto fire = [&](NimRTCEngine::CallStateReport report) {
+        reports.push_back(report);
+    };
+    auto poll = [&] {
+        h.transport.poll_call_state(state, &ice, [] { return std::string{}; },
+                                    fire);
+    };
+
+    // Build the machine to kConnected (two observations).
+    ice.state_val = plugins::IceState::Connected;
+    poll();
+    poll();
+    ASSERT_EQ(reports.size(), 2u);
+    EXPECT_EQ(reports[1].state, NimRTCEngine::CallState::kConnected);
+
+    // The N3 machine is mid-recovery (grace): the ICE-down observation is
+    // absorbed into the ongoing reconnecting episode — no kConnecting echo.
+    const std::int64_t now_us = 1000;
+    state.ice_recovery.note_disconnected(now_us);
+    ASSERT_TRUE(h.transport.ice_recovery_active(state));
+    ice.state_val = plugins::IceState::Disconnected;
+    poll();
+    EXPECT_EQ(reports.size(), 2u);
+}
+
+TEST(TransportManagerIce, BuildIceRecoveryReportFillsFieldsAndPathContext) {
+    IceHarness h;
+    SessionState state;
+
+    IceCandidatePairInfo before;
+    before.local.address = "192.168.1.5";
+    before.local.port = 5000;
+    before.remote.address = "203.0.113.9";
+    before.remote.port = 9000;
+    state.path_change.note_before(before);
+
+    IceCandidatePairInfo after = before;
+    after.remote.port = 9001;
+
+    NimRTCEngine::IceRecoveryReport report;
+    h.transport.build_ice_recovery_report(
+        state, "local-address-changed", false, "", report,
+        [&] { return std::optional<IceCandidatePairInfo>{after}; });
+
+    EXPECT_EQ(report.reason, "local-address-changed");
+    EXPECT_EQ(report.restart_count, 0u);
+    EXPECT_EQ(report.remaining_budget, 5u);
+    EXPECT_FALSE(report.terminal);
+    ASSERT_TRUE(report.old_pair.has_value());
+    EXPECT_EQ(report.old_pair->remote.port, 9000);
+    ASSERT_TRUE(report.new_pair.has_value());
+    EXPECT_EQ(report.new_pair->remote.port, 9001);
+    EXPECT_EQ(state.last_path_change_reason, "local-address-changed");
+    EXPECT_TRUE(state.last_path_change_new_pair.has_value());
+}
+
+TEST(TransportManagerIce, BuildIceRecoveryReportRefinesReasonToRelayFallback) {
+    IceHarness h;
+    SessionState state;
+
+    IceCandidatePairInfo before;
+    before.remote.type = "host";
+    before.remote.address = "203.0.113.9";
+    state.path_change.note_before(before);
+
+    IceCandidatePairInfo after = before;
+    after.remote.type = "relay";  // the relay bit flipped
+
+    NimRTCEngine::IceRecoveryReport report;
+    h.transport.build_ice_recovery_report(
+        state, "ice-failed", false, "", report,
+        [&] { return std::optional<IceCandidatePairInfo>{after}; });
+
+    EXPECT_EQ(report.reason, "relay-fallback");
+}
+
+TEST(TransportManagerIce, BeginTerminalEpisodeFiresOncePerEpisode) {
+    IceHarness h;
+    SessionState state;
+
+    EXPECT_TRUE(h.transport.begin_terminal_episode(state, "budget-exhausted"));
+    EXPECT_TRUE(state.ice_recovery_terminal_reported);
+    EXPECT_FALSE(h.transport.begin_terminal_episode(state, "budget-exhausted"));
+}
+
+TEST(TransportManagerIce, TryFailCallStateFailsOnceThenAbsorbs) {
+    IceHarness h;
+    SessionState state;
+    NimRTCEngine::CallStateReport report;
+
+    EXPECT_TRUE(h.transport.try_fail_call_state(
+        state, NimRTCEngine::CallFailure::kDtlsFailed, "dtls-handshake-failed",
+        report));
+    EXPECT_EQ(report.state, NimRTCEngine::CallState::kFailed);
+    EXPECT_EQ(report.failure, NimRTCEngine::CallFailure::kDtlsFailed);
+    EXPECT_EQ(report.failure_reason, "dtls-handshake-failed");
+
+    // kFailed is absorbing: a repeat failure reports nothing.
+    report = NimRTCEngine::CallStateReport{};
+    EXPECT_FALSE(h.transport.try_fail_call_state(
+        state, NimRTCEngine::CallFailure::kMediaFailed, "codec-error", report));
+    EXPECT_EQ(report.failure, NimRTCEngine::CallFailure::kNone);
+}
+
+TEST(TransportManagerIce, AttachCallStateContextCarriesN3AndN8Details) {
+    IceHarness h;
+    SessionState state;
+
+    IceCandidatePairInfo before;
+    before.remote.address = "203.0.113.9";
+    state.path_change.note_before(before);
+    state.last_path_change_reason = "local-address-changed";
+    state.last_path_change_new_pair = before;
+
+    NimRTCEngine::CallStateReport report;
+    h.transport.attach_call_state_context(state, report);
+
+    // Fresh N3 machine: nothing reconnecting, no budget spent.
+    EXPECT_EQ(report.restart_count, 0u);
+    EXPECT_EQ(report.remaining_budget, 5u);
+    EXPECT_FALSE(report.terminal);
+    // The N8 detail of the last path change rides along.
+    EXPECT_EQ(report.path_change_reason, "local-address-changed");
+    ASSERT_TRUE(report.old_pair.has_value());
+    EXPECT_EQ(report.old_pair->remote.address, "203.0.113.9");
+    ASSERT_TRUE(report.new_pair.has_value());
+}
+
+TEST(TransportManagerIce, OnTransportRecvDropsWhenClosed) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    const auto pkt = make_rtp_packet();
+    int rtcp_calls = 0, rtp_calls = 0, ctl_calls = 0;
+
+    h.transport.on_transport_recv(
+        state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
+        [] { return false; }, [] { return false; }, video_codec, false,
+        [&](plugins::BufferView) { ++rtcp_calls; },
+        [&](const rtp::PacketView&) { ++rtp_calls; },
+        [](NimRTCEngine::CallFailure, std::string_view) {},
+        [&](std::span<const std::uint8_t>) { ++ctl_calls; });
+
+    EXPECT_EQ(rtcp_calls, 0);
+    EXPECT_EQ(rtp_calls, 0);
+    EXPECT_EQ(ctl_calls, 0);
+}
+
+TEST(TransportManagerIce, OnTransportRecvDemuxesRtcpAndRtp) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    int rtcp_calls = 0, rtp_calls = 0;
+
+    auto recv = [&](const std::vector<std::uint8_t>& pkt) {
+        h.transport.on_transport_recv(
+            state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
+            [] { return true; }, [] { return true; }, video_codec, true,
+            [&](plugins::BufferView) { ++rtcp_calls; },
+            [&](const rtp::PacketView&) { ++rtp_calls; },
+            [](NimRTCEngine::CallFailure, std::string_view) {},
+            [](std::span<const std::uint8_t>) {});
+    };
+
+    recv(make_rtcp_packet());
+    EXPECT_EQ(rtcp_calls, 1);
+    EXPECT_EQ(rtp_calls, 0);
+
+    recv(make_rtp_packet());
+    EXPECT_EQ(rtcp_calls, 1);
+    EXPECT_EQ(rtp_calls, 1);
+}
+
+TEST(TransportManagerIce, OnTransportRecvDropsDtlsWhenSessionExpired) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    h.dtls_w.reset();  // engine closed — the weak_ptr is expired
+    const std::vector<std::uint8_t> pkt = {22, 1, 2, 3, 4, 5};
+    int rtp_calls = 0;
+
+    h.transport.on_transport_recv(
+        state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
+        [] { return true; }, [] { return true; }, video_codec, true,
+        [](plugins::BufferView) {},
+        [&](const rtp::PacketView&) { ++rtp_calls; },
+        [](NimRTCEngine::CallFailure, std::string_view) {},
+        [](std::span<const std::uint8_t>) {});
+
+    EXPECT_EQ(rtp_calls, 0);
+    EXPECT_EQ(h.dtls->feed_inbound_calls, 0);
+}
+
+TEST(TransportManagerIce, OnTransportRecvFeedsDtlsAndDrainsWhenConnected) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    const std::vector<std::uint8_t> pkt = {22, 1, 2, 3, 4, 5};
+    int ctl_calls = 0;
+
+    h.transport.on_transport_recv(
+        state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
+        [] { return true; }, [] { return true; }, video_codec, true,
+        [](plugins::BufferView) {},
+        [](const rtp::PacketView&) {},
+        [](NimRTCEngine::CallFailure, std::string_view) {},
+        [&](std::span<const std::uint8_t>) { ++ctl_calls; });
+
+    EXPECT_EQ(h.dtls->feed_inbound_calls, 1);
+    // drain_dtls ran (ICE connected): the retransmit pump was driven and the
+    // Connected transition was traced into the security state.
+    EXPECT_EQ(h.dtls->tick_calls, 1);
+    EXPECT_EQ(h.security.last_dtls_state, nimrtc::dtls::DtlsState::Connected);
+    // No SRTP context injected: the install path short-circuits.
+    EXPECT_FALSE(h.security.srtp_installed);
+    EXPECT_EQ(ctl_calls, 0);
+}
+
+TEST(TransportManagerIce, OnTransportRecvProcessesChangeCipherSpec) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    const std::vector<std::uint8_t> pkt = {20, 1, 2, 3};
+
+    h.transport.on_transport_recv(
+        state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
+        [] { return true; }, [] { return false; }, video_codec, true,
+        [](plugins::BufferView) {},
+        [](const rtp::PacketView&) {},
+        [](NimRTCEngine::CallFailure, std::string_view) {},
+        [](std::span<const std::uint8_t>) {});
+
+    EXPECT_EQ(h.dtls->feed_inbound_calls, 1);
+    // ICE not connected: the outbound pump stays gated.
+    EXPECT_EQ(h.dtls->tick_calls, 0);
+}
+
+TEST(TransportManagerIce, DispatchMediaInboundRoutesRtcpRtpAndIgnoresGarbage) {
+    IceHarness h;
+    int rtcp_calls = 0, rtp_calls = 0;
+
+    auto dispatch = [&](plugins::BufferView view) {
+        h.transport.dispatch_media_inbound(
+            view, false,
+            [&](plugins::BufferView) { ++rtcp_calls; },
+            [&](const rtp::PacketView&) { ++rtp_calls; });
+    };
+
+    dispatch(plugins::BufferView{});
+    const auto rtcp = make_rtcp_packet();
+    dispatch(plugins::BufferView(rtcp.data(), rtcp.size()));
+    const auto rtp = make_rtp_packet();
+    dispatch(plugins::BufferView(rtp.data(), rtp.size()));
+    const std::vector<std::uint8_t> garbage = {0x00};
+    dispatch(plugins::BufferView(garbage.data(), garbage.size()));
+
+    EXPECT_EQ(rtcp_calls, 1);
+    EXPECT_EQ(rtp_calls, 1);
+}
+
+TEST(TransportManagerIce, FeedMediaInboundRoutesAndGuards) {
+    IceHarness h;
+    int rtcp_calls = 0, rtp_calls = 0;
+
+    auto feed = [&](const std::uint8_t* pkt, std::size_t len, bool is_open) {
+        h.transport.feed_media_inbound(
+            pkt, len, [is_open] { return is_open; },
+            [&](plugins::BufferView) { ++rtcp_calls; },
+            [&](const rtp::PacketView&) { ++rtp_calls; });
+    };
+
+    // Null packet / zero length: no hooks.
+    feed(nullptr, 0, true);
+    EXPECT_EQ(rtcp_calls, 0);
+    EXPECT_EQ(rtp_calls, 0);
+
+    // Closed: no hooks.
+    const auto rtp = make_rtp_packet();
+    feed(rtp.data(), rtp.size(), false);
+    EXPECT_EQ(rtcp_calls, 0);
+    EXPECT_EQ(rtp_calls, 0);
+
+    // RTCP then RTP route to their handlers.
+    const auto rtcp_pkt = make_rtcp_packet();
+    feed(rtcp_pkt.data(), rtcp_pkt.size(), true);
+    feed(rtp.data(), rtp.size(), true);
+    EXPECT_EQ(rtcp_calls, 1);
+    EXPECT_EQ(rtp_calls, 1);
+}
+
+TEST(TransportManagerDtlsSrtp, DrainDtlsReturnsZeroWithoutSession) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    int fail_calls = 0;
+
+    h.dtls_w.reset();
+    const int sent = h.transport.drain_dtls(
+        state, &ice, video_codec, true,
+        [&](NimRTCEngine::CallFailure, std::string_view) { ++fail_calls; },
+        [](std::span<const std::uint8_t>) {});
+
+    EXPECT_EQ(sent, 0);
+    EXPECT_EQ(fail_calls, 0);
+    EXPECT_EQ(h.dtls->tick_calls, 0);
+}
+
+TEST(TransportManagerDtlsSrtp, DrainDtlsSendsOutboundRecordsAndAppData) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    nimrtc::dtls::DtlsRecord rec1;
+    rec1.bytes = {1, 2, 3};
+    nimrtc::dtls::DtlsRecord rec2;
+    rec2.bytes = {4, 5};
+    h.dtls->outbound = {rec1, rec2};
+    h.dtls->app_data = {{9, 9, 9}};
+    int ctl_calls = 0;
+    std::span<const std::uint8_t> ctl_bytes;
+
+    const int sent = h.transport.drain_dtls(
+        state, &ice, video_codec, true,
+        [](NimRTCEngine::CallFailure, std::string_view) {},
+        [&](std::span<const std::uint8_t> bytes) {
+            ++ctl_calls;
+            ctl_bytes = bytes;
+        });
+
+    EXPECT_EQ(sent, 2);
+    EXPECT_EQ(ice.send_calls, 2);
+    EXPECT_EQ(ctl_calls, 1);
+    ASSERT_EQ(ctl_bytes.size(), 3u);
+    EXPECT_EQ(ctl_bytes[0], 9);
+    // The Connected transition is traced once; the SRTP install short-circuits
+    // with no context injected.
+    EXPECT_EQ(h.security.last_dtls_state, nimrtc::dtls::DtlsState::Connected);
+    EXPECT_FALSE(h.security.srtp_installed);
+}
+
+TEST(TransportManagerDtlsSrtp, DrainDtlsReportsFailureWhenDtlsFails) {
+    IceHarness h;
+    ScriptedIce ice;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    h.dtls->state_val = nimrtc::dtls::DtlsState::Failed;
+    NimRTCEngine::CallFailure last_failure = NimRTCEngine::CallFailure::kNone;
+    std::string last_reason;
+
+    const int sent = h.transport.drain_dtls(
+        state, &ice, video_codec, true,
+        [&](NimRTCEngine::CallFailure failure, std::string_view reason) {
+            last_failure = failure;
+            last_reason = std::string(reason);
+        },
+        [](std::span<const std::uint8_t>) {});
+
+    EXPECT_EQ(sent, 0);
+    EXPECT_EQ(last_failure, NimRTCEngine::CallFailure::kDtlsFailed);
+    EXPECT_EQ(last_reason, "dtls-handshake-failed");
+}
+
+TEST(TransportManagerDtlsSrtp, MaybeInstallSrtpKeysSkipsWithoutSessionOrKeys) {
+    IceHarness h;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    // No DTLS session at all.
+    h.dtls_w.reset();
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    EXPECT_FALSE(h.security.srtp_installed);
+
+    // DTLS present but not Connected.
+    h.dtls_w = h.dtls;
+    h.dtls->state_val = nimrtc::dtls::DtlsState::HelloSent;
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    EXPECT_FALSE(h.security.srtp_installed);
+
+    // Connected but no SRTP context injected.
+    h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
+    h.dtls->keying_material = make_keying_material();
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    EXPECT_FALSE(h.security.srtp_installed);
+}
+
+TEST(TransportManagerDtlsSrtp, MaybeInstallSrtpKeysInstallsKeysWhenConnected) {
+    nimrtc::srtp::register_default_plugins();
+    IceHarness h;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
+    h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
+    h.dtls->keying_material = make_keying_material();
+    state.dtls_is_client = true;
+
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+
+    EXPECT_TRUE(h.security.srtp_installed);
+    // The RFC 5764 halves: the peer's keys make the inbound session, our own
+    // the outbound one.
+    EXPECT_NE(h.srtp->get_session(0, /*outgoing=*/false), nullptr);
+    EXPECT_NE(h.srtp->get_session(0, /*outgoing=*/true), nullptr);
+}
+
+TEST(TransportManagerDtlsSrtp, FeedSrtpInboundRejectsInvalidArgs) {
+    IceHarness h;
+    const std::uint8_t byte = 0x80;
+
+    EXPECT_EQ(h.transport.feed_srtp_inbound(nullptr, 0),
+              core::kEngineInvalidParam);
+    EXPECT_EQ(h.transport.feed_srtp_inbound(&byte, 0),
+              core::kEngineInvalidParam);
+    // No SRTP context injected.
+    EXPECT_EQ(h.transport.feed_srtp_inbound(&byte, 1),
+              core::kEngineInvalidParam);
+}
+
+TEST(TransportManagerDtlsSrtp, FeedSrtpInboundReturnsZeroWithoutInboundSession) {
+    nimrtc::srtp::register_default_plugins();
+    IceHarness h;
+    h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
+    const auto pkt = make_rtp_packet();
+
+    // No remote keys derived yet: get_session(0, inbound) has nothing to
+    // create — the method reports "no session" as 0.
+    EXPECT_EQ(h.transport.feed_srtp_inbound(pkt.data(), pkt.size()), 0u);
+}
+
+TEST(TransportManagerDtlsSrtp, FeedSrtpInboundReportsDecryptionFailure) {
+    nimrtc::srtp::register_default_plugins();
+    IceHarness h;
+    h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
+    const std::uint8_t key[16] = {1,  2,  3,  4,  5,  6,  7,  8,
+                                  9,  10, 11, 12, 13, 14, 15, 16};
+    const std::uint8_t salt[14] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+    h.srtp->derive_keys_for_remote(key, salt,
+                                   nimrtc::srtp::CryptoSuite::Aes128CmSha1_80);
+    ASSERT_NE(h.srtp->get_session(0, /*outgoing=*/false), nullptr);
+
+    // A plain RTP packet carries no SRTP auth tag: unprotect fails and the
+    // moved method reports the 0xDEAD decryption sentinel.
+    const auto pkt = make_rtp_packet();
+    EXPECT_EQ(h.transport.feed_srtp_inbound(pkt.data(), pkt.size()), 0xDEADu);
 }
 
 }  // namespace

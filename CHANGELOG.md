@@ -72,6 +72,28 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `NIMRTC_HAS_VIDEO_STATS=1` 由 `PRIVATE` 改 `PUBLIC`（布局一致传染给
   所有消费者）。
 
+- **ICE 恢复 / 通话状态 / ICE 发送闸 / 入站 demux / SRTP 搬进
+  `detail::TransportManager`（v1-transport-manager-ice，A4b5）。**
+  只搬家，**行为不变**：`poll_ice_flap_for_rehandshake`（NAT-rebinding 的
+  DTLS rehandshake 触发）、`poll_ice_recovery` / `execute_ice_recovery_restart`
+  （ADR-031 引擎驱动重连机 + budget 记账）、`ice_recovery_active`、
+  `poll_call_state`（ADR-035 D7 通话状态机）、`update_ice_send_gate`（Q5
+  传输断开停发闸）、`on_transport_recv` / `dispatch_media_inbound` /
+  `feed_media_inbound`（入站 demux：DTLS / CCS / SRTP(SRTCP) / RTP-RTCP）、
+  `drain_dtls`、`maybe_install_srtp_keys`（RFC 5764 密钥安装）与
+  `feed_srtp_inbound` 从 `engine_transport.cpp` 整段搬入
+  `transport_manager.cpp` 的真实实现；`engine_transport.cpp` 里这 12 个成员
+  缩减为**纯转发桩**（单条转发语句，无逻辑）。4 个对外发报告的成员
+  （`fire_ice_recovery_report` / `report_ice_recovery_terminal` /
+  `fail_call_state` / `fire_call_state`）按 A3 戒律留在 `engine_transport.cpp`
+  作为**引擎侧回调入口**，只把判定逻辑下沉到 4 个新 helper
+  （`build_ice_recovery_report` / `begin_terminal_episode` /
+  `try_fail_call_state` / `attach_call_state_context`）。引擎成员（
+  `SessionState&`、`ice_t_` 句柄、`video_codec_`、`is_open()` /
+  `is_ice_connected()` / `handle_rtcp` / `handle_rtp` 等引擎方法）改由转发桩
+  以参数或 `std::function` 钩子传入（A4b2 的「参数传入」模式）。`engine_impl.hpp`
+  与公共头 `engine.hpp` 零改动。
+
 ### Fixed
 
 - **The build wrote its DTLS test certificate into a vendored submodule,

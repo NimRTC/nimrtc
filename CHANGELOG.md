@@ -19,6 +19,22 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > Shipping it as `1.3.2` would promise a compatibility the tree no
 > longer has.
 
+### Added
+
+- **传输策略 / 会话 / DTLS 握手搬进 `detail::TransportManager`
+  （v1-transport-manager-session，A4b2）。** 只搬家，**行为不变**：
+  `init_transport_strategy`（策略名 → `TransportRequirements` 的 Selector 运行）、
+  `init_transport_session`（TransportSession 接线 + ICE 预打开配置 +
+  peer-restart 转发）、`init_datachannel_registry`（DataChannel 后端分发与
+  工厂校验）与 `init_dtls_handshake`（SRTP 后端解析 + DTLS open + ICE
+  回调安装）从 `engine_transport.cpp` 整段搬入 `transport_manager.cpp` 的
+  真实实现；`engine_transport.cpp` 里对应成员缩减为**转发桩**（函数体
+  ≤ 3 行），成功 0 / 失败非 0 的返回码语义原样保留。引擎成员
+  （`EngineConfig`、错误 / ICE-restart / peer-restart 回调、`ice_t_` 句柄、
+  引擎方法钩子）改由转发桩以参数传入。`engine_impl.hpp` 与公共头
+  `engine.hpp` 零改动；后续 A4b3~A4b6 每片只需改 `engine_transport.cpp`
+  与 `transport_manager.cpp`。
+
 ### Fixed
 
 - **The build wrote its DTLS test certificate into a vendored submodule,

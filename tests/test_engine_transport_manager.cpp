@@ -32,6 +32,8 @@
 
 #include "transport_manager.hpp"
 
+#include <nimrtc/core/engine_errors.hpp>
+#include <nimrtc/core/registry.hpp>
 #include <nimrtc/dtls/dtls_session_iface.hpp>
 #include <nimrtc/srtp/srtp.hpp>
 
@@ -210,6 +212,182 @@ TEST(TransportManagerFacade, HeaderNeverIncludesEngineImplNorNamesItsImpl) {
         << "transport_manager.hpp must not name NimRTCEngine::Impl";
     EXPECT_EQ(code.find("impl_->"), std::string::npos)
         << "transport_manager.hpp must not reach into impl_";
+}
+
+// ---------------------------------------------------------------------------
+// v1-transport-manager-session (A4b2): the four moved methods' behaviour.
+//
+// The return-code contract is preserved by the move, so these pin the
+// engine's `kEngine*` codes at the TransportManager seam.  Every failure
+// path below is reached before any plugin lookup; the success path uses
+// the "shell" strategy, whose stack factory (id="default") ships in
+// `nimrtc::transport` and is published by
+// `core::register_all_default_plugins()`.
+// ---------------------------------------------------------------------------
+
+TEST(TransportManagerSession, UnknownStrategyNameFailsWithInvalidParam) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    config.transport_strategy_name = "no-such-strategy";
+
+    const auto rc = transport.init_transport_strategy(state, config, on_error);
+
+    EXPECT_EQ(rc, core::kEngineInvalidParam);
+    EXPECT_EQ(state.last_open_rc, core::kEngineInvalidParam);
+}
+
+TEST(TransportManagerSession, NullMediaStackFailsWithInternal) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    plugins::IICETransport* ice = nullptr;
+
+    const auto rc = transport.init_transport_session(
+        state, config, on_error, ice, plugins::OnIceRestart{},
+        NimRTCEngine::EnginePeerRestartCallback{},
+        [] { return std::optional<IceCandidatePairInfo>{}; },
+        [](std::span<const std::uint8_t>) {});
+
+    EXPECT_EQ(rc, core::kEngineInternal);
+    EXPECT_EQ(state.last_open_rc, core::kEngineInternal);
+    EXPECT_EQ(ice, nullptr);  // the handle must not be extracted on failure
+}
+
+TEST(TransportManagerSession, SctpDatachannelBackendIsRejected) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    std::string dc_factory_id;
+    config.datachannel_backend = "sctp";
+
+    const auto rc = transport.init_datachannel_registry(state, config, on_error, dc_factory_id);
+
+    EXPECT_EQ(rc, core::kEngineInternal);
+    EXPECT_EQ(state.last_open_rc, core::kEngineInternal);
+    EXPECT_TRUE(dc_factory_id.empty());
+}
+
+TEST(TransportManagerSession, UnknownDatachannelBackendFailsWithInternal) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    std::string dc_factory_id;
+    config.datachannel_backend = "bogus";
+
+    const auto rc = transport.init_datachannel_registry(state, config, on_error, dc_factory_id);
+
+    EXPECT_EQ(rc, core::kEngineInternal);
+    EXPECT_EQ(state.last_open_rc, core::kEngineInternal);
+    EXPECT_TRUE(dc_factory_id.empty());
+}
+
+TEST(TransportManagerSession, UnknownSrtpBackendFailsWithInvalidParam) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    config.srtp_backend_name = "no-such-crypto";
+
+    const auto rc = transport.init_dtls_handshake(state, config, on_error, nullptr,
+                                                  [](const plugins::BufferView&) {});
+
+    EXPECT_EQ(rc, core::kEngineInvalidParam);
+    EXPECT_EQ(state.last_open_rc, core::kEngineInvalidParam);
+}
+
+TEST(TransportManagerSession, DtlsRequiredButMissingFailsWithInternal) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    config.srtp_backend_name = "";   // skip the crypto-backend resolution
+    config.dtls_name = "wolfssl";    // only feeds the diagnostic message
+    state.resolved_media_factory_id = "webrtc-classic";  // DTLS is required
+
+    const auto rc = transport.init_dtls_handshake(state, config, on_error, nullptr,
+                                                  [](const plugins::BufferView&) {});
+
+    EXPECT_EQ(rc, core::kEngineInternal);
+    EXPECT_EQ(state.last_open_rc, core::kEngineInternal);
+}
+
+TEST(TransportManagerSession, ShellStrategyWiresTheWholeSessionWithDefaultPlugins) {
+    // Only the transport stack registrar is needed for the "shell" path:
+    // it publishes the shell stack factory (id="default").  The SRTP and
+    // DataChannel steps below are exercised with their plugin lookups
+    // skipped on purpose, so this test needs no other module on the link
+    // line.
+    nimrtc::transport::register_default_plugins();
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    config.transport_strategy_name = "shell";
+    config.srtp_backend_name = "";   // skip the crypto-backend resolution
+
+    const auto rc1 = transport.init_transport_strategy(state, config, on_error);
+    ASSERT_EQ(rc1, 0u);
+    EXPECT_EQ(state.resolved_strategy_name, "shell");
+    EXPECT_EQ(state.resolved_media_factory_id, "default");
+
+    plugins::IICETransport* ice = nullptr;
+    const auto rc2 = transport.init_transport_session(
+        state, config, on_error, ice, plugins::OnIceRestart{},
+        NimRTCEngine::EnginePeerRestartCallback{},
+        [] { return std::optional<IceCandidatePairInfo>{}; },
+        [](std::span<const std::uint8_t>) {});
+    ASSERT_EQ(rc2, 0u);
+    EXPECT_NE(ice, nullptr);
+    EXPECT_EQ(state.ice_recovery_policy, detail::IceRecoveryPolicy::kAuto);
+
+    std::string dc_factory_id;
+    const auto rc3 = transport.init_datachannel_registry(state, config, on_error, dc_factory_id);
+    ASSERT_EQ(rc3, 0u);
+    EXPECT_EQ(dc_factory_id, "web_transport");
+
+    const auto rc4 = transport.init_dtls_handshake(state, config, on_error, ice,
+                                                   [](const plugins::BufferView&) {});
+    ASSERT_EQ(rc4, 0u);
 }
 
 }  // namespace

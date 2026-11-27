@@ -306,11 +306,9 @@ uint32_t NimRTCEngine::init_transport_strategy() noexcept {
 //   null-encoder; ICE/connectivity work via raw-UDP ARQ.
 // ---------------------------------------------------------------------------
 uint32_t NimRTCEngine::init_transport_session() noexcept {
-    return impl_->transport_manager.init_transport_session(
-        impl_->session_state, config_, on_error_, ice_t_,
-        on_ice_restart_, on_peer_restart_,
-        [this] { return current_pair(); },
-        [this](std::span<const std::uint8_t> b) { on_control_bytes(b); });
+    return impl_->transport_manager.init_transport_session(impl_->session_state, config_,
+        on_error_, ice_t_, on_ice_restart_, on_peer_restart_,
+        [this] { return current_pair(); }, [this](auto b) { on_control_bytes(b); });
 }
 
 

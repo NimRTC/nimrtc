@@ -81,6 +81,14 @@ add_library(nimrtc_engine STATIC
     # concrete `rtp::` type for *outbound* packets, so the engine's
     # exemption from Layout Invariant 4 has a visible boundary.
     src/rtp_packetizer.cpp
+    # v1-rtcp-processor-collaborator (architecture remediation plan §4.3
+    # / D1 + ADR-025 Decision 4): the RTCP behaviour collaborator.  This
+    # TU is the ONE place the engine names the concrete `rtp::` RTCP
+    # types — the receiver report, the XR blocks and the TMMBR / TMMBN
+    # plane — the sibling of rtp_packetizer.cpp for the receive / report
+    # side.  `tools/check_engine_layering.py` enforces the concentration
+    # (the scratch buffer in engine_scratch.hpp is the one exemption).
+    src/rtcp_processor.cpp
     # v1.2.0 (plan Track S / S5): the transport-plane statistics
     # projection -- the ICE agent's state and nominated candidate pair,
     # the DTLS session's state and role, the SRTP counters and the
@@ -130,6 +138,15 @@ add_library(nimrtc_engine STATIC
     # the call-state confluence point has ONE visible owner and the enum /
     # string mapping cannot drift (spec §风险).
     src/engine_call_state.cpp
+    # v1-transport-manager-scaffold (A4a): the ICE / DTLS / SRTP
+    # orchestration collaborator skeleton.  A4a ships the empty shell;
+    # A4b (v1-transport-manager-wireup) moves the behaviour out of
+    # engine_transport.cpp into these methods.
+    src/transport_manager.cpp
+    # v1-transport-manager-pacing (A4b4): the audio bitrate ceiling rule —
+    # a free function shared by the engine's audio adaptation and the
+    # TransportManager pacing split, so the two cannot drift.
+    src/engine_audio_bitrate_ceiling.cpp
 
     # Remote-desktop plan A10: the capture -> engine pump.  The engine
     # pops the capture device's bounded queue on its tick thread and
@@ -405,7 +422,13 @@ if(NIMRTC_MODULE_VIDEO_STATS)
     target_link_libraries(nimrtc_engine PRIVATE nimrtc::video_stats)
     # The bridge (`src/engine/src/video_stats_bridge.hpp`) compiles the real
     # sink when this is defined, and compiles to no-ops when it is not.
-    target_compile_definitions(nimrtc_engine PRIVATE NIMRTC_HAS_VIDEO_STATS=1)
+    #
+    # ADR-080 (v1-transport-manager-pacing): PUBLIC, not PRIVATE.  The macro
+    # resizes `detail::VideoState` (`VideoStatsBridge`), and every TU that
+    # includes the engine headers — engine, tests, consumers — must see the
+    # same layout or the object is an ODR violation.  PRIVATE made the layout
+    # differ between the engine TU and the test TU.
+    target_compile_definitions(nimrtc_engine PUBLIC NIMRTC_HAS_VIDEO_STATS=1)
 endif()
 if(NIMRTC_MODULE_H264)
     target_link_libraries(nimrtc_engine PRIVATE nimrtc::h264)

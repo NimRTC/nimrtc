@@ -111,6 +111,8 @@
 #include "engine_timeline_state.hpp"
 #include "engine_video_state.hpp"
 #include "engine_xr_state.hpp"
+#include "rtcp_processor.hpp"   // RTCP behaviour collaborator (v1-rtcp-processor-collaborator)
+#include "transport_manager.hpp"   // transport collaboration facade (v1-transport-manager-facade)
 #include "video_codec_config.hpp"
 #include "video_negotiation.hpp"
 #include "video_stats_bridge.hpp"
@@ -169,7 +171,6 @@
 // any of these; consumers only need the plugin interfaces.
 #include <nimrtc/sdp/session_description.hpp>
 #include <nimrtc/rtp/packet.hpp>
-#include <nimrtc/rtp/rtcp.hpp>          // RTCP demux (v1.2.0 M1, F1)
 #include <nimrtc/rtp/timeline.hpp>     // ADR-017 cross-end timeline seam
 #include <nimrtc/audio3a/audio3a.hpp>
 // The video-quality statistics bridge (Phase 4.2 / D2).  The bridge makes
@@ -310,17 +311,14 @@ struct NimRTCEngine::Impl {
     detail::FeedbackState feedback;
 
     // ---- The negotiated RTCP XR / TMMBR state --------------------------
-    //
-    // The RFC 3611 extended-report state and the RFC 5104 TMMBR / TMMBN
-    // state, grouped into one collaborator: the negotiated flags are the
-    // *authority* on what may be sent (RFC 3611 §5.1, RFC 5104 §7.2),
-    // and they only make sense together with the state they gate.
+    // RFC 3611 extended reports + RFC 5104 TMMBR/TMMBN in one collaborator:
+    // the negotiated flags are the authority on what may be sent
+    // (RFC 3611 §5.1, RFC 5104 §7.2).
     detail::XrState xr;
+    detail::RtcpProcessor rtcp_processor;   // RTCP behaviour (v1-rtcp-processor-collaborator)
 
     // ---- The feature-scoped state --------------------------------------
-    //
-    // Every member that belongs to exactly one feature lives in the
-    // matching collaborator; see the table in the file header.
+    // One member per feature; see the table in the file header.
     detail::AudioState   audio_state;
     detail::VideoState   video_state;
     detail::InboundState inbound_state;
@@ -388,12 +386,13 @@ struct NimRTCEngine::Impl {
     detail::TimelineState timeline;
 
     // ---- Outbound Sender Report state ----------------------------------
-    // `sr_last_sent` carries the values an SR body reports for the audio
-    // stream (RFC 3550 §6.4.1 sender info).  Video is folded into the
-    // same SR via report blocks only when a video sender is active; the
-    // audio stream is the SR's own media source because it is always the
-    // first one out.  The timestamp itself lives in `TimelineState`,
-    // next to the rest of the ADR-017 timeline.
+    // The SR body reports the audio stream's sender info (RFC 3550
+    // §6.4.1); video joins via report blocks only while a video sender
+    // is active.  The SR timestamp itself lives in `TimelineState`.
+
+    // ---- Transport collaboration (A4b1) --------------------------------
+    // Facade over the transport members above: references, no ownership.
+    detail::TransportManager transport_manager{dtls, srtp, session, security, feedback};
 };
 
 }  // namespace nimrtc::engine

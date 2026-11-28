@@ -1557,6 +1557,55 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # ----------------------------------------------------------------------------
+# v1-transport-manager-scaffold (A4a) — the detail::TransportManager skeleton.
+#
+# The class is an engine-private collaborator (like rtcp_processor / the
+# feedback guard): its header lives in `src/engine/src` and its empty
+# implementation ships inside `nimrtc_engine`, so the test includes the
+# engine's private header directory directly and links the engine for the
+# symbols `transport_manager.cpp` defines.  A4a verifies only the surface —
+# construct + call every method (the empty bodies must not crash) and the
+# header discipline (spec acceptance §一) — there is no behaviour to pin.
+# ----------------------------------------------------------------------------
+add_executable(test_engine_transport_manager
+    test_engine_transport_manager.cpp
+    )
+if(WIN32)
+    target_link_libraries(test_engine_transport_manager PRIVATE ws2_32)
+endif()
+target_link_libraries(test_engine_transport_manager PRIVATE
+    nimrtc::engine
+    nimrtc::core
+    nimrtc::plugins
+    GTest::gtest_main)
+target_include_directories(test_engine_transport_manager PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src"
+    "${CMAKE_SOURCE_DIR}/src/modules/dtls/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/sdp/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/srtp/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/transport/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/web_transport/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/video_sdp_attributes/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/video_stats/include")
+target_compile_definitions(test_engine_transport_manager PRIVATE
+    NIMRTC_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+if(WIN32)
+    target_compile_definitions(test_engine_transport_manager PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_engine_transport_manager LENIENT)
+add_test(NAME test_engine_transport_manager
+    COMMAND $<TARGET_FILE:test_engine_transport_manager>)
+set_tests_properties(test_engine_transport_manager PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_transport_manager
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 60)
+endif()
+
+# ----------------------------------------------------------------------------
 # Remote-desktop plan D5 — the per-stream bandwidth shares.
 #
 # The *rule* (how a session estimate is divided between the reserved audio
@@ -3924,5 +3973,44 @@ if(NIMRTC_BUILD_TESTS)
             "checker (tools/check_v14_plan_status.py).  CI runs it as a "
             "dedicated step.")
     endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# v1-rtcp-processor-collaborator — the engine's RTCP behaviour
+# collaborator.
+#
+# The test compiles the engine's *private* header directory into its
+# include path, exactly as `test_rtp_packetizer` does.  That directory
+# is not installed and is not on the public surface (constraint L4).
+# ---------------------------------------------------------------------------
+add_executable(test_engine_rtcp_processor
+    test_engine_rtcp_processor.cpp
+    # The TUs under test, compiled straight into the test.  The
+    # collaborator is engine-private and the test is its unit test, so
+    # pulling the objects in directly is both simpler and more precise
+    # than linking the whole engine library (which would drag in the
+    # transport stack, the DTLS backend and the default-registrar
+    # table, none of which the test touches).  The feedback guard is
+    # compiled too: the processor composes it.
+    "${CMAKE_SOURCE_DIR}/src/engine/src/rtcp_processor.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_feedback_guard.cpp")
+target_link_libraries(test_engine_rtcp_processor PRIVATE
+    nimrtc::core
+    nimrtc::rtp
+    GTest::gtest_main)
+target_include_directories(test_engine_rtcp_processor PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_engine_rtcp_processor PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_engine_rtcp_processor LENIENT)
+add_test(NAME test_engine_rtcp_processor
+    COMMAND $<TARGET_FILE:test_engine_rtcp_processor>)
+set_tests_properties(test_engine_rtcp_processor PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_rtcp_processor
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
 endif()
 

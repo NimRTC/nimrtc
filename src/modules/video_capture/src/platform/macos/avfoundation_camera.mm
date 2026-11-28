@@ -50,6 +50,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -60,6 +61,12 @@
 // not have to name any C++ type in its interface.
 using NimAvfSampleDeliverer = void (*)(void* ctx, CMSampleBufferRef sample);
 
+// The C callback the delegate uses to report a device disconnection
+// (`AVCaptureDeviceWasDisconnectedNotification`).  Same idea: the
+// Objective-C object forwards into the C++ source through a plain
+// function pointer.
+using NimAvfDisconnectNotifier = void (*)(void* ctx);
+
 /**
  * @brief The Objective-C half of the AVFoundation delegate.
  *
@@ -69,16 +76,25 @@ using NimAvfSampleDeliverer = void (*)(void* ctx, CMSampleBufferRef sample);
 @interface NimAVFCameraDelegate
     : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
 - (void)setDeliverer:(NimAvfSampleDeliverer)deliverer context:(void*)context;
+- (void)setDisconnectNotifier:(NimAvfDisconnectNotifier)notifier context:(void*)context;
+- (void)deviceWasDisconnected:(NSNotification*)note;
 @end
 
 @implementation NimAVFCameraDelegate {
     NimAvfSampleDeliverer deliverer_;
     void* context_;
+    NimAvfDisconnectNotifier disconnect_notifier_;
+    void* disconnect_context_;
 }
 
 - (void)setDeliverer:(NimAvfSampleDeliverer)deliverer context:(void*)context {
     deliverer_ = deliverer;
     context_ = context;
+}
+
+- (void)setDisconnectNotifier:(NimAvfDisconnectNotifier)notifier context:(void*)context {
+    disconnect_notifier_ = notifier;
+    disconnect_context_ = context;
 }
 
 - (void)captureOutput:(AVCaptureOutput*)output
@@ -88,6 +104,12 @@ using NimAvfSampleDeliverer = void (*)(void* ctx, CMSampleBufferRef sample);
     (void)connection;
     if (deliverer_ == nullptr) return;
     deliverer_(context_, sample);
+}
+
+- (void)deviceWasDisconnected:(NSNotification*)note {
+    (void)note;
+    if (disconnect_notifier_ == nullptr) return;
+    disconnect_notifier_(disconnect_context_);
 }
 
 @end
@@ -238,6 +260,26 @@ class AvfoundationCameraSource final : public ICameraFrameSource {
 
         [session startRunning];
 
+        // ---- The device-removed path (v4-d4-camera-hotplug) --------------
+        //
+        // The delegate observes the device's physical disconnection
+        // notification: when the camera is unplugged mid-session it
+        // latches `device_removed_`, and every later `next_frame()` fails
+        // fast with a hardware error instead of parking in the frame
+        // slot.  The observer is the delegate object itself (already
+        // owned by this source), so its lifetime is the same as the
+        // source's — `close()` removes the observer before the session is
+        // torn down.
+        device_id_ = device_id;
+        device_removed_.store(false);
+        [delegate setDisconnectNotifier:&AvfoundationCameraSource::note_device_removed
+                                context:this];
+        [[NSNotificationCenter defaultCenter]
+            addObserver:delegate
+               selector:@selector(deviceWasDisconnected:)
+                   name:AVCaptureDeviceWasDisconnectedNotification
+                 object:device];
+
         session_ = session;
         output_ = output;
         delegate_ = delegate;
@@ -248,7 +290,13 @@ class AvfoundationCameraSource final : public ICameraFrameSource {
     void close() noexcept override {
         // The delegate is detached *first*: after this call AVFoundation
         // makes no further callbacks, so the C++ object can be torn
-        // down safely.
+        // down safely.  The disconnection observer is removed in the same
+        // step — after `removeObserver:` the delegate never receives a
+        // `deviceWasDisconnected:` and the C++ source it points back to
+        // stays valid.
+        if (delegate_ != nil) {
+            [[NSNotificationCenter defaultCenter] removeObserver:delegate_];
+        }
         if (output_ != nil) {
             [output_ setSampleBufferDelegate:nil queue:NULL];
             output_ = nil;
@@ -261,6 +309,12 @@ class AvfoundationCameraSource final : public ICameraFrameSource {
             session_ = nil;
         }
 
+        // A fresh open() is the recovery path after a removal: the id and
+        // the latch are cleared so the reopen re-enumerates and the
+        // notifier fires again if the new device is unplugged.
+        device_id_.clear();
+        device_removed_.store(false);
+
         std::lock_guard<std::mutex> lock(mutex_);
         pending_.clear();
         has_pending_ = false;
@@ -271,6 +325,20 @@ class AvfoundationCameraSource final : public ICameraFrameSource {
     plugins::Status next_frame(std::vector<std::uint8_t>& pixels, std::size_t& size,
                                std::int32_t& stride, std::uint32_t& width,
                                std::uint32_t& height, std::int64_t& ts) noexcept override {
+        // ---- The device-removed path (v4-d4-camera-hotplug) --------------
+        //
+        // Once the disconnection notification has latched `device_removed_`
+        // — or the id has vanished from the live registry, which closes
+        // the race between `open()`'s enumeration and the observer being
+        // registered — every call reports the hardware error.  The next
+        // `open()` re-enumerates and re-activates the camera, which is
+        // the recovery path.
+        if (!device_id_.empty() &&
+            (device_removed_.load() || !device_still_present())) {
+            device_removed_.store(true);
+            return plugins::kErrHardwareError;
+        }
+
         std::vector<std::uint8_t> frame;
         std::uint32_t frame_width = 0;
         std::uint32_t frame_height = 0;
@@ -296,13 +364,34 @@ class AvfoundationCameraSource final : public ICameraFrameSource {
     }
 
   private:
-    // ---- The delegate callback -------------------------------------------
+    // ---- The delegate callbacks ------------------------------------------
     //
     // AVFoundation hands the frame over on its own queue, and the
-    // camera's thread picks it up from the slot.
+    // camera's thread picks it up from the slot.  The disconnection
+    // notification is delivered on the posting thread; it only touches
+    // the atomic latch, so it is safe from any thread.
     static void deliver_sample(void* ctx, CMSampleBufferRef sample) {
         if (ctx == nullptr) return;
         static_cast<AvfoundationCameraSource*>(ctx)->handle_sample(sample);
+    }
+
+    static void note_device_removed(void* ctx) {
+        if (ctx == nullptr) return;
+        static_cast<AvfoundationCameraSource*>(ctx)->device_removed_.store(true);
+    }
+
+    /**
+     * @brief Whether the stored device id is still in the live registry.
+     *
+     * `AVCaptureDevice deviceWithUniqueID:` is a lookup in the shared
+     * device registry; it is cheap enough to run on the camera thread's
+     * frame path.
+     */
+    bool device_still_present() const noexcept {
+        if (device_id_.empty()) return false;
+        NSString* uid = [NSString stringWithUTF8String:device_id_.c_str()];
+        if (uid == nil) return false;
+        return [AVCaptureDevice deviceWithUniqueID:uid] != nil;
     }
 
     void handle_sample(CMSampleBufferRef sample) {
@@ -368,6 +457,14 @@ class AvfoundationCameraSource final : public ICameraFrameSource {
     std::uint32_t height_ = 0;
     std::int64_t timestamp_ = 0;
     bool has_pending_ = false;
+    // The device id this session is bound to, and whether a physical
+    // removal has been observed.  `device_removed_` is latched by the
+    // disconnection notification (or the registry lookup above); every
+    // later `next_frame()` then fails fast.  `open()` clears both
+    // (recovery).  The latch is atomic because the notification may be
+    // delivered on a different thread than the camera thread.
+    std::string device_id_;
+    std::atomic<bool> device_removed_{false};
 };
 
 } // anonymous namespace

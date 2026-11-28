@@ -269,6 +269,13 @@ std::size_t Encoder::encode(const float* pcm,
     }
     impl_->stats.frames_encoded++;
     impl_->stats.bytes_encoded += static_cast<std::uint64_t>(n);
+    // A 1-byte packet is the TOC-only DTX silence frame (RFC 6716 §3.4):
+    // libopus emits it when the input fell below the DTX threshold.  It is
+    // one encoded slot, so it is counted in `frames_encoded` like any other
+    // frame, and *additionally* in `dtx_frames` — the reconciliation a host
+    // needs to tell silence from real audio: `frames_encoded - dtx_frames`
+    // is the count of non-silence frames (D5).
+    if (n == 1) impl_->stats.dtx_frames++;
     return static_cast<std::size_t>(n);
 }
 
@@ -309,6 +316,11 @@ std::size_t Encoder::encode_int16(const std::int16_t* pcm,
     }
     impl_->stats.frames_encoded++;
     impl_->stats.bytes_encoded += static_cast<std::uint64_t>(n);
+    // See `encode()`: a 1-byte packet is the TOC-only DTX silence frame
+    // (RFC 6716 §3.4); it is counted in `frames_encoded` and additionally
+    // in `dtx_frames`, so `frames_encoded - dtx_frames` is the number of
+    // non-silence frames (D5).
+    if (n == 1) impl_->stats.dtx_frames++;
     return static_cast<std::size_t>(n);
 }
 

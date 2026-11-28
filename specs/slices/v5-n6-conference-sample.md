@@ -60,41 +60,22 @@
    验收测试解析它。
 
 ## 验收标准
-> **两段式（照 `v1-sdk-sample` 的口径）**：静态腿是 agent 必须跑绿的；执行腿依赖
-> TURN 中继 / 安装树 / 多进程这些本机不一定具备的环境，用 `{ skip: blockedReason() }`
-> 条件跳过并点名缺什么 —— **永不静默 PASS**。
-
-**静态腿（agent 在本次运行内必须产出并跑绿）**
-1. 样例形状：`examples/conference/` 含样例源码、`CMakeLists.txt`、`README.md`、信令胶水；
-   验证方式：静态断言这四个文件存在，且 `CMakeLists.txt` 用
-   `find_package(NimRTC REQUIRED CONFIG)` + `target_link_libraries(conference PRIVATE nimrtc::engine)`、
-   MSVC 钉住 `/utf-8` 与 `MultiThreadedDLL`（与 `sdk-sample` 一致）。
-2. mesh 结构：每对端各持一个引擎实例、每对之间一条会话；验证方式：静态断言样例源码里
-   **对每个 peer 各自**创建 `NimRTCEngine` / 调用 `create_offer`（或应答）与 `process_remote_sdp`
-   —— 断言存在「按 peer 循环」的结构，而不是单对端硬编码。
-3. 三路媒体 + 控制：验证方式：静态断言样例用到 `send_audio` / `send_video` /
-   `set_on_control_message` 与 `set_on_video_frame` / 音频收到钩子；控制消息可**寻址**到指定对端。
-4. 渲染走接缝：验证方式：静态断言 `cfg.video_sink_name == "auto"`、`cfg.audio_sink_name == "auto"`，
-   且样例**不自带**渲染/播放循环（不得出现 `D3D11` / `VideoRenderer` / `CreateWindow` 等，
-   渲染与播放只经由引擎 tick 触发）。
-5. 信令复用：验证方式：静态断言房间 / 成员 / offer-answer 扇出逻辑在
-   `examples/conference/` 的胶水层实现，**不改** `examples/remote-desktop/signalling*.py`。
-6. 自起线程纪律：验证方式：静态断言样例自身不为单个对端另起线程 / 另写渲染循环。
-7. 样例能在安装树上编译通过（**若安装树可用**）；验证方式：验收测试按 `sdk-sample` 的方式
-   `cmake -S examples/conference -B ... -DCMAKE_PREFIX_PATH=<install>` + build，断言退出码 0；
-   安装树不存在时本腿计入执行腿的 `blockedReason()`（见下）。
-
-**执行腿（端到端，条件跳过）**
-8. N=3 的 mesh 里每一方都收到另外**两方**的音频 + 视频帧；验证方式：起 1 个 TLS-only TURN
-   中继 + 1 个信令桥 + 3 个 `conference` 进程，解析三方 summary，断言 `peers==3` 且每对端
-   `au_rx > 0` / `v_rx > 0`。
-9. 渲染路径被选中：验证方式：断言 `Stats::video_sink_backend` 非空、`video_sink_frames_rendered`
-   随运行递增；无显示器时断言 `video_sink_backend == "headless"` 且 `video_sink_backend_reason` 非空。
-10. 控制消息寻址：让 0 号对端向 2 号对端发消息，断言只有 2 号的 `c_rx` 增加。
-11. mesh 局部失效：终止 2 号进程后，0 号与 1 号仍互相收发。
-> 执行腿（8–11）用 `{ skip: blockedReason() }` 条件跳过；`blockedReason()` 必须点名缺什么
-> （TURN 中继接入参数 `NIMRTC_TURN_URI=turns:...?transport=tcp`、或暂存安装树 `build/_install`）。
-> 阻塞时永远 SKIPPED、绝不 PASS —— 诚实规则。
+1. 样例能在安装树上编译通过；验证方式：验收测试按 `sdk-sample` 的方式 `cmake --install` +
+   `cmake -S examples/conference -B ... -DCMAKE_PREFIX_PATH=...` + build，断言退出码 0。
+2. N=3 的 mesh 里每一方都收到另外**两方**的音频帧，且计数各自 > 0；
+   验证方式：起 1 个 TLS-only TURN 中继 + 1 个信令桥 + 3 个 `conference` 进程，
+   解析三方 summary，断言 `peers==3` 且每方的每对端音频接收计数 > 0。
+3. 同一 mesh 里每一方都收到另外两方的**视频帧**，渲染路径被选中；
+   验证方式：断言每对端 `v_rx > 0`，且 `Stats::video_sink_backend` 非空、
+   `Stats::video_sink_frames_rendered` 随运行递增；无显示器时断言 `video_sink_backend == "headless"`
+   且 `video_sink_backend_reason` 非空 —— 真实渲染与降级两种都算通过。
+4. 控制消息可发往**指定**对端并被其收到；验证方式：让 0 号对端向 2 号对端发一条消息，
+   断言只有 2 号的 `c_rx` 增加、其它方不变。
+5. 一条对端断开不影响其余对端继续通信（mesh 局部失效）；
+   验证方式：终止 2 号进程，断言 0 号与 1 号仍互相收发、summary 里 `rc` 只反映存活对端。
+6. 样例自身不额外起引擎工作线程（多路对端的消息泵都在同一条 tick 循环里驱动）；
+   验证方式：静态断言样例源码里没有为单个对端另起线程 / 另写渲染循环 —— 渲染与播放
+   只经由引擎 tick 触发（引擎契约，D2/D1：`video_sink_name` / `audio_sink_name`）。
 
 ## 风险
 1. 多方 mesh 的 offer/answer 扇出容易出现 glare（双方同时 offer）；

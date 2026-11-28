@@ -409,7 +409,7 @@
           "title": "v1-transport-manager-session",
           "writes": [],
           "specPath": "specs/slices/v1-transport-manager-session.md",
-          "state": "draft"
+          "state": "completed"
         },
         {
           "id": "v1-transport-manager-pacing",
@@ -417,7 +417,7 @@
           "title": "v1-transport-manager-pacing",
           "writes": [],
           "specPath": "specs/slices/v1-transport-manager-pacing.md",
-          "state": "draft"
+          "state": "completed"
         },
         {
           "id": "v1-transport-manager-ice",
@@ -425,7 +425,7 @@
           "title": "v1-transport-manager-ice",
           "writes": [],
           "specPath": "specs/slices/v1-transport-manager-ice.md",
-          "state": "draft"
+          "state": "completed"
         },
         {
           "id": "v1-transport-manager-tick",
@@ -433,7 +433,7 @@
           "title": "v1-transport-manager-tick",
           "writes": [],
           "specPath": "specs/slices/v1-transport-manager-tick.md",
-          "state": "draft"
+          "state": "completed"
         },
         {
           "id": "v1-transport-manager-facade",

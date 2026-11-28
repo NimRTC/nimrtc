@@ -107,6 +107,58 @@ parse_uint32(std::string_view s) noexcept {
 }
 
 // -----------------------------------------------------------------------
+// Candidate-line helper (RFC 8445 §5.1, RFC 6544 §4.1 / §4.5)
+// -----------------------------------------------------------------------
+
+/** The transport and optional tcptype of a candidate line body, read far
+ *  enough for the RFC 6544 consistency checks below.
+ *
+ *  The candidate-attribute grammar (RFC 8445 §5.1) is
+ *
+ *      candidate-attribute = "candidate" ":" foundation SP component-id SP
+ *                            transport SP priority SP connection-address SP
+ *                            port SP "typ" SP cand-type
+ *                            [SP cand-related-address]
+ *                            *(SP extension-attribute)
+ *
+ *  RFC 6544 §4.1 adds the tcptype extension attribute — "tcptype" SP
+ *  ("active" / "passive" / "so") — which MUST be present on every TCP
+ *  candidate (§4.5).  The parser needs only the transport and the optional
+ *  tcptype token; every other field is opaque and preserved verbatim in
+ *  the stored candidate body. */
+struct ParsedCandidateBody {
+    std::string_view transport;  // "udp" / "tcp" (case preserved)
+    std::string_view tcptype;    // "active" / "passive" / "so"; empty if absent
+    bool has_tcptype = false;
+};
+
+/** Parse a candidate body ("foundation 1 udp <pri> <addr> <port> typ ...").
+ *  Returns nullopt for a body that is too short to be a candidate line —
+ *  such bodies are stored verbatim, matching the parser's lenient stance on
+ *  degenerate attribute lines ("a=candidate:" with no value). */
+[[nodiscard]] std::optional<ParsedCandidateBody>
+parse_candidate_body(std::string_view body) noexcept {
+    auto sv = trim(body);
+    (void)next_token(sv);  // foundation
+    (void)next_token(sv);  // component-id
+    const auto transport = next_token(sv);
+    if (transport.empty()) return std::nullopt;
+    (void)next_token(sv);  // priority
+    (void)next_token(sv);  // connection-address
+    (void)next_token(sv);  // port
+    if (next_token(sv) != "typ") return std::nullopt;
+    (void)next_token(sv);  // cand-type ("host" / "srflx" / "prflx" / "relay")
+
+    ParsedCandidateBody out;
+    out.transport = transport;
+    if (auto tok = next_token(sv); tok == "tcptype") {
+        out.tcptype = next_token(sv);
+        out.has_tcptype = true;
+    }
+    return out;
+}
+
+// -----------------------------------------------------------------------
 // Per-line parsers (each returns void on success, error string on failure)
 // -----------------------------------------------------------------------
 
@@ -506,7 +558,50 @@ core::Result<SessionDescription> Parser::parse(std::string_view sdp_text) const 
                 }
             } else if (av.starts_with("candidate:")) {
                 if (cur_media) {
-                    cur_media->candidates.push_back(std::string(drop_prefix(av, 10)));
+                    const auto body = drop_prefix(av, 10);
+                    // RFC 6544 §4.5: a TCP candidate MUST carry a tcptype,
+                    // whose value is one of active / passive / so (§4.1), and
+                    // the tcptype extension never applies to a non-TCP
+                    // candidate.  Enforce both so a TCP candidate read back
+                    // from the wire carries its tcptype into the media
+                    // description — the transport ("tcp") and the tcptype
+                    // survive as one stored line, and the munger re-emits
+                    // them together.
+                    if (const auto parsed = parse_candidate_body(body)) {
+                        const bool is_tcp = parsed->transport == "tcp" ||
+                                            parsed->transport == "TCP";
+                        if (parsed->has_tcptype) {
+                            if (!is_tcp) {
+                                impl.error_msg =
+                                    "tcptype on a non-TCP candidate: " +
+                                    std::string(body);
+                                return core::Result<SessionDescription>::fail(
+                                    core::ErrorCode::ProtocolError,
+                                    impl.error_msg);
+                            }
+                            if (parsed->tcptype != "active" &&
+                                parsed->tcptype != "passive" &&
+                                parsed->tcptype != "so") {
+                                impl.error_msg =
+                                    "invalid tcptype value: " +
+                                    std::string(body);
+                                return core::Result<SessionDescription>::fail(
+                                    core::ErrorCode::ProtocolError,
+                                    impl.error_msg);
+                            }
+                        } else if (is_tcp) {
+                            // RFC 6544 §4.5 — a TCP candidate without a
+                            // tcptype is malformed: the peer cannot know
+                            // whether to listen or to connect.
+                            impl.error_msg =
+                                "TCP candidate missing tcptype: " +
+                                std::string(body);
+                            return core::Result<SessionDescription>::fail(
+                                core::ErrorCode::ProtocolError,
+                                impl.error_msg);
+                        }
+                    }
+                    cur_media->candidates.push_back(std::string(body));
                 }
             } else if (av.starts_with("group:")) {
                 // a=group:BUNDLE <mid1> <mid2> ...

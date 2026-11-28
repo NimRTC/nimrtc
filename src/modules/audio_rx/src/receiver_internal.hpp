@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include <nimrtc/audio_rx/audio_rx.hpp>
 #include <nimrtc/plugins/audio_decoder.hpp>
 #include <nimrtc/plugins/audio_receiver.hpp>
 #include <nimrtc/plugins/jb.hpp>
@@ -82,6 +83,20 @@ struct StreamState {
     std::uint64_t frames_fec_recovered = 0;
     std::uint64_t packets_lost = 0;
     std::uint64_t decode_errors = 0;
+
+    /** Whether DTX is in effect for this stream (D5 R3).
+     *
+     *  The host-level override (`Pipeline::dtx_override_`) wins over the
+     *  negotiated `cfg_.peer_dtx_enabled`; it is set when the stream is
+     *  created and re-pushed by `set_stream_dtx()` when the toggle differs. */
+    bool use_dtx = false;
+    /** Sender-side DTX silence frames received while `use_dtx` is on.
+     *
+     *  The silence frames themselves never conceal (D5 R1); this counter is
+     *  the "silence, not loss" half of the R2 distinction — the loss half
+     *  stays `frames_concealed`.  Unconfigured streams do not count it
+     *  (D5 R3 / acceptance criterion 3). */
+    std::uint64_t dtx_silence_frames = 0;
 };
 
 /**
@@ -122,6 +137,16 @@ public:
     /** Drop the state of one stream. */
     void reset_stream(std::uint32_t ssrc) noexcept;
 
+    /** Toggle DTX for one stream (D5 R3).  The override is remembered
+     *  even when the stream does not exist yet and applied when the
+     *  stream is created; an existing stream's decoder is re-formatted
+     *  when the toggle differs. */
+    void set_stream_dtx(std::uint32_t ssrc, bool enabled) noexcept;
+
+    /** Snapshot of one stream's DTX bookkeeping. */
+    bool stream_dtx_stats(std::uint32_t ssrc,
+                          nimrtc::audio_rx::DtxStats& out) const noexcept;
+
     /** Snapshot of the receive-pipeline statistics. */
     plugins::IAudioReceiver::Stats stats() const noexcept;
 
@@ -149,6 +174,13 @@ private:
     const plugins::IAudioDecoderFactory* decoder_factory_ = nullptr;
 
     std::map<std::uint32_t, StreamState> streams_;
+
+    /** Per-stream DTX overrides (D5 R3).
+     *
+     *  The host-level switch; a stream with no entry falls back to the
+     *  negotiated `cfg_.peer_dtx_enabled`.  Entries are never removed on
+     *  stream reset or close — the host's intent survives a renegotiation. */
+    std::map<std::uint32_t, bool> dtx_override_;
 
     bool opened_ = false;
     bool reported_missing_jb_ = false;

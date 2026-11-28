@@ -57,6 +57,11 @@ srtp_profile_t to_lib_profile(CryptoSuite suite) noexcept {
         case CryptoSuite::Aes128CmSha1_32: return srtp_profile_aes128_cm_sha1_32;
         case CryptoSuite::Aes128Gcm_128:   return srtp_profile_aead_aes_128_gcm;
         case CryptoSuite::Aes256CmSha1_80: return srtp_profile_aes256_cm_sha1_80;
+        // SM4-GCM has no libsrtp profile yet: the national-crypto backend
+        // lands in v1-gm-srtp-backend (A6).  The case exists so the switch
+        // stays exhaustive under -Wswitch (which is fatal here) — it does
+        // NOT implement SM4-GCM; the AES-128-CM profile is the fallback.
+        case CryptoSuite::Sm4Gcm:        return srtp_profile_aes128_cm_sha1_80;
     }
     return srtp_profile_aes128_cm_sha1_80;
 }

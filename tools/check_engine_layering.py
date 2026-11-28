@@ -24,12 +24,16 @@ classifies it:
   * Anything else — a violation.
 
 A second rule runs on top of the first.  ADR-025 Decision 4 says the
-RTP *packet building* is concentrated in one file (`rtp_packetizer.cpp`),
-so that the engine's exemption has a visible boundary.  The module-level
-rule cannot enforce that on its own -- `nimrtc/rtp/packet.hpp` is
-allowed *everywhere* as far as the exemption list is concerned -- so the
-guard checks the concentration separately, at the symbol level:
-`rtp::PacketBuilder` may be named in exactly one engine file.
+engine's concrete `rtp::` *wire use* is concentrated in one of two
+files -- the RTP packet building in `rtp_packetizer.cpp`, and (since
+the v1-rtcp-processor-collaborator slice) the RTCP wire handling in
+`rtcp_processor.cpp` -- so that the engine's exemption has a visible
+boundary.  The module-level rule cannot enforce that on its own --
+`nimrtc/rtp/packet.hpp` is allowed *everywhere* as far as the exemption
+list is concerned -- so the guard checks the concentration separately,
+at the symbol level: `rtp::PacketBuilder` may be named in exactly one
+engine file, and each concrete RTCP type may be named in exactly one
+engine file too (with the one scratch exemption recorded below).
 
 A third rule guards the *size* of the engine's internal state header.
 The remediation plan §4.3 (D1) split `engine_impl.hpp` from 1076 lines
@@ -38,6 +42,16 @@ twice by unrelated features -- the remote-desktop multi-stream work
 took it to 423, the QoE collector to 391.  A budget that lives only in
 a prose document is a budget that evaporates the next time a feature
 lands; this rule makes the line count a *checkable* property.
+
+A fourth rule (v1-transport-manager-tick) guards the *concentration* of
+the concrete transport backends.  The A4 slices moved the engine's
+transport plane into the private `detail::TransportManager` collaborator,
+so `engine_transport.cpp` is left with forwarding stubs and the concrete
+ICE / DTLS / SRTP type names have exactly one legitimate home:
+`transport_manager.cpp`.  Like the Decision 4 rule this is a symbol-level
+scan, and it reads `.cpp` files only (spec §二) -- so the `.hpp` forward
+declarations in `transport_manager.hpp` and the engine-impl's
+`unique_ptr<SrtpContext>` member are out of its reach.
 
 Two things make the guard worth having rather than merely nice:
 
@@ -140,8 +154,8 @@ EXEMPT_MODULES = frozenset({
 })
 
 # ---------------------------------------------------------------------------
-# The ADR-025 Decision 4 rule: the *packet building* half of the engine's
-# `rtp::` usage is concentrated in one file.
+# The ADR-025 Decision 4 rule: the concrete `rtp::` wire use is
+# concentrated in one of two files.
 # ---------------------------------------------------------------------------
 #
 # ADR-025 Decision 1 exempts the `rtp` module from Layout Invariant 4,
@@ -153,27 +167,31 @@ EXEMPT_MODULES = frozenset({
 #
 #   * `rtp::PacketBuilder` -- the outbound RTP packet constructor --
 #     may be *named* in exactly one engine file: `rtp_packetizer.cpp`.
+#   * the RTCP wire handling -- the report / XR / TMMBR types below --
+#     may be *named* in exactly one engine file: `rtcp_processor.cpp`
+#     (the v1-rtcp-processor-collaborator slice), apart from the one
+#     scratch exemption recorded with the map.
 #
 # Why the symbol and not the header: the engine legitimately uses the
 # RTP module for two different concerns, and the plan gives each of
 # them its own collaborator (§4.3):
 #
-#   * **building** outbound packets -- `RtpPacketizer`, which is what
-#     this rule is about.  The engine must not hand-assemble an RTP
-#     header anywhere else: a fix to the header format has to land in
-#     one place, or the audio path and the video path drift apart.
-#   * **parsing** inbound packets and RTCP -- `rtcp::demux_rtcp()`,
-#     `rtp::Parser`, the XR blocks.  Those live in their own module
-#     surfaces (`nimrtc/rtp/rtcp*.hpp`) and are the *receive* side;
-#     concentrating them is the `rtcp_processor` collaborator's job,
-#     which the plan names as separate work.
+#   * **building** outbound packets -- `RtpPacketizer`.  The engine
+#     must not hand-assemble an RTP header anywhere else: a fix to the
+#     header format has to land in one place, or the audio path and
+#     the video path drift apart.
+#   * **parsing** inbound packets and RTCP -- `RtcpProcessor`, which
+#     owns the demux, the receiver report, the XR blocks and the
+#     TMMBR / TMMBN plane, so a fix to the RTCP wire format lands in
+#     one place too.
 #
 # An include-level rule ("only `rtp_packetizer.cpp` may include
 # `nimrtc/rtp/packet.hpp`") would forbid the receive side too, which is
 # not what the ADR asks for -- and it would force the receive-side
 # parser to be reached through a header that names it anyway.  The
 # symbol-level rule checks the thing the ADR actually cares about:
-# that the engine *builds* RTP packets in one place.
+# that the engine touches the wire format in the two places the plan
+# names.
 #
 # This is the failure mode the guard exists to catch.  The module-level
 # rule answers "is this module allowed?"; this one answers "is this
@@ -183,7 +201,86 @@ EXEMPT_MODULES = frozenset({
 # file, and the file that owns them.
 CONCENTRATED_SYMBOLS = {
     "rtp::PacketBuilder": "rtp_packetizer.cpp",
+    # The RTCP wire handling (v1-rtcp-processor-collaborator): the
+    # sibling of the packet-builder rule, for the receive / report
+    # side.  Each type is one the ADR-025 exemption permits, and each
+    # is *named* only in `rtcp_processor.cpp` (plus the scratch
+    # exemption below).
+    "rtp::RrBuilder": "rtcp_processor.cpp",
+    "rtp::demux_rtcp": "rtcp_processor.cpp",
+    "rtp::RtcpBlock": "rtcp_processor.cpp",
+    "rtp::RtcpBlockKind": "rtcp_processor.cpp",
+    "rtp::ReportBlock": "rtcp_processor.cpp",
+    "rtp::build_xr": "rtcp_processor.cpp",
+    "rtp::XrBlock": "rtcp_processor.cpp",
+    "rtp::XrBlockType": "rtcp_processor.cpp",
+    "rtp::XrDlrrSubReport": "rtcp_processor.cpp",
+    "rtp::XrStatisticsSummary": "rtcp_processor.cpp",
+    "rtp::XrPacket": "rtcp_processor.cpp",
+    "rtp::TmmbrEntry": "rtcp_processor.cpp",
+    "rtp::build_tmmbr": "rtcp_processor.cpp",
+    "rtp::build_tmmbn": "rtcp_processor.cpp",
+    "rtp::parse_tmmbr_message": "rtcp_processor.cpp",
+    "rtp::parse_xr_packet": "rtcp_processor.cpp",
+    "rtp::ntp64_from_system_clock": "rtcp_processor.cpp",
 }
+
+# One narrow exemption.  `engine_scratch.hpp` carries the receive path's
+# reusable demultiplex buffer, which must be a concrete `rtp::RtcpBlock`
+# vector (the zero-allocation hot path -- the block type is what
+# `rtp::demux_rtcp` fills).  That one member declaration may name the
+# type; every other RTCP symbol stays concentrated in `rtcp_processor.cpp`.
+CONCENTRATION_EXEMPTIONS = frozenset({
+    ("engine_scratch.hpp", "rtp::RtcpBlock"),
+})
+
+# ---------------------------------------------------------------------------
+# The v1-transport-manager-tick rule: the concrete transport backend types
+# are concentrated in TransportManager.
+# ---------------------------------------------------------------------------
+#
+# The A4 slices (A4b1-A4b6) moved the engine's transport plane into the
+# private `detail::TransportManager` collaborator, so the concrete ICE /
+# DTLS / SRTP backends have exactly one legitimate window onto the engine:
+# `transport_manager.cpp`.  `engine_transport.cpp` is left with forwarding
+# stubs, and every other engine file must reach the backends through the
+# `plugins::I*` seams or through `TransportManager`.
+#
+# Like the Decision 4 rule this is **symbol-level**, not include-level:
+# the concrete backend *type names* below may be named in exactly one
+# engine `.cpp` file -- `transport_manager.cpp` -- apart from the one
+# scratch exemption recorded with the map.  (An include-level rule would
+# be wrong twice: `engine_impl.hpp` legitimately holds a
+# `unique_ptr<SrtpContext>` member, and the `.hpp` forward declarations
+# in `transport_manager.hpp` are declarations, not uses.)
+#
+# The scan reads **`.cpp` files only** (spec §二): naming the type in a
+# `.hpp` is exempt.  This is what keeps both the forward declarations in
+# `transport_manager.hpp` (`class SrtpContext;`) and the engine-impl
+# member `unique_ptr<srtp::SrtpContext> srtp;` out of the rule's reach --
+# the former is a pure declaration shape the spec allows, and the latter
+# is the engine's own held state (A4b1: "the engine still owns the five
+# transport members; the manager holds references").  Comments and string
+# literals are stripped first, so a doc-comment mention is not a use.
+
+# The concrete transport backend types that may be named in exactly one
+# engine `.cpp` file, and the file that owns them.
+TRANSPORT_CONCENTRATED_SYMBOLS = {
+    "ice::IceTransport": "transport_manager.cpp",
+    "DtlsSessionWolfSSL": "transport_manager.cpp",
+    "DtlsSession": "transport_manager.cpp",
+    "SrtpContext": "transport_manager.cpp",
+}
+
+# One narrow exemption.  `engine_transport_stats.cpp` reaches the concrete
+# DTLS type for the single state-name map
+# (`nimrtc::dtls::DtlsSession::state_name(...)`, the one code-level use
+# that survived the move); that one file may name `DtlsSession`, and
+# nothing else.  Every other transport backend type stays concentrated in
+# `transport_manager.cpp`.
+TRANSPORT_CONCENTRATION_EXEMPTIONS = frozenset({
+    ("engine_transport_stats.cpp", "DtlsSession"),
+})
 
 # ---------------------------------------------------------------------------
 # The remediation plan §4.3 (D1) rule: the engine's internal state header
@@ -291,10 +388,12 @@ def check(root: Path) -> list[tuple[Path, int, str, str]]:
 def check_concentration(root: Path) -> list[tuple[Path, int, str, str]]:
     """Return every *misplaced* concentrated symbol.
 
-    ADR-025 Decision 4 concentrates the RTP packet building in
-    `rtp_packetizer.cpp`.  A concentrated symbol named anywhere else is
-    a violation of that decision -- and the module-level exemption
-    would not catch it, because the module itself is allowed.
+    ADR-025 Decision 4 concentrates the engine's concrete `rtp::` wire
+    use: the RTP packet building in `rtp_packetizer.cpp`, and the RTCP
+    wire handling in `rtcp_processor.cpp`.  A concentrated symbol named
+    anywhere else is a violation of that decision -- and the
+    module-level exemption would not catch it, because the module itself
+    is allowed.
 
     The scan strips comments and string literals first, so a symbol
     mentioned in a doc comment ("the old code used `rtp::PacketBuilder`
@@ -309,6 +408,41 @@ def check_concentration(root: Path) -> list[tuple[Path, int, str, str]]:
         for lineno, line in enumerate(_strip_comments_and_strings(text), 1):
             for symbol, allowed in CONCENTRATED_SYMBOLS.items():
                 if name == allowed:
+                    continue
+                if (name, symbol) in CONCENTRATION_EXEMPTIONS:
+                    continue
+                if re.search(r"\b" + re.escape(symbol) + r"\b", line):
+                    violations.append((path, lineno, symbol, allowed))
+    return violations
+
+
+def check_transport_concentration(root: Path) -> list[tuple[Path, int, str, str]]:
+    """Return every *misplaced* concrete transport backend type name.
+
+    The v1-transport-manager-tick rule concentrates the concrete transport
+    backend types in `transport_manager.cpp`: `ice::IceTransport`,
+    `DtlsSessionWolfSSL`, `DtlsSession` and `SrtpContext` may be named in
+    exactly one engine `.cpp` file.  A concrete backend named anywhere
+    else is a violation -- the engine must reach the backends through the
+    `plugins::I*` seams or the `TransportManager` collaborator.
+
+    The scan reads `.cpp` files only and strips comments and string
+    literals first (spec §二), so a `.hpp` forward declaration or a
+    doc-comment mention is not a use.
+
+    Returns (path, line, symbol, allowed_file) tuples.
+    """
+    violations: list[tuple[Path, int, str, str]] = []
+    for path in _iter_engine_sources(root):
+        if path.suffix != ".cpp":
+            continue
+        text = _read_text(path)
+        name = path.name
+        for lineno, line in enumerate(_strip_comments_and_strings(text), 1):
+            for symbol, allowed in TRANSPORT_CONCENTRATED_SYMBOLS.items():
+                if name == allowed:
+                    continue
+                if (name, symbol) in TRANSPORT_CONCENTRATION_EXEMPTIONS:
                     continue
                 if re.search(r"\b" + re.escape(symbol) + r"\b", line):
                     violations.append((path, lineno, symbol, allowed))
@@ -442,8 +576,8 @@ def report(root: Path, violations, verbose: bool) -> int:
 def report_concentration(root: Path, violations, verbose: bool) -> int:
     """Report the ADR-025 Decision 4 concentration violations."""
     if violations:
-        print("ADR-025 Decision 4 violated: the RTP packet building is not "
-              "concentrated.\n",
+        print("ADR-025 Decision 4 violated: the engine's concrete `rtp::` "
+              "wire use is not concentrated.\n",
               file=sys.stderr)
         for path, lineno, symbol, allowed in violations:
             print(f"  {_rel(path, root)}:{lineno}: "
@@ -451,19 +585,47 @@ def report_concentration(root: Path, violations, verbose: bool) -> int:
                   file=sys.stderr)
         print(
             "\nThe outbound RTP packet building is concentrated in "
-            "src/engine/src/rtp_packetizer.cpp so that the engine's\n"
-            "exemption from Layout Invariant 4 has a visible boundary, and so "
-            "that a fix\nto the RTP header lands in one place.  Route the packet "
-            "through the\n`detail::RtpPacketizer` collaborator instead of naming "
-            "the concrete builder\nhere.  See docs/adr/ADR-025-sdp-rtp-not-pluggable.md\n"
-            "(Decision 4).",
+            "src/engine/src/rtp_packetizer.cpp and the RTCP wire handling\n"
+            "in src/engine/src/rtcp_processor.cpp, so that the engine's "
+            "exemption from\nLayout Invariant 4 has a visible boundary, and so "
+            "that a fix to the wire format\nlands in one place.  Route the "
+            "packet through the `detail::RtpPacketizer` /\n`detail::RtcpProcessor` "
+            "collaborators instead of naming the concrete type\nhere.  See "
+            "docs/adr/ADR-025-sdp-rtp-not-pluggable.md (Decision 4).",
             file=sys.stderr,
         )
         return 1
 
     if verbose:
         print("ADR-025 Decision 4 (rtp:: concentration): OK "
-              "(the RTP packet builder is named in rtp_packetizer.cpp only)")
+              "(the concrete wire types are named in the two collaborators only)")
+    return 0
+
+
+def report_transport_concentration(root: Path, violations, verbose: bool) -> int:
+    """Report the v1-transport-manager-tick transport concentration violations."""
+    if violations:
+        print("TransportManager concentration violated: the concrete transport "
+              "backend types are named outside src/engine/src/transport_manager.cpp.\n",
+              file=sys.stderr)
+        for path, lineno, symbol, allowed in violations:
+            print(f"  {_rel(path, root)}:{lineno}: "
+                  f"{symbol}  -- only {allowed} may name it",
+                  file=sys.stderr)
+        print(
+            "\nThe ICE / DTLS / SRTP orchestration is concentrated in the private\n"
+            "detail::TransportManager collaborator, so the engine reaches the\n"
+            "concrete backends in exactly one place.  Route the step through the\n"
+            "plugins::I* seam or a TransportManager method instead of naming the\n"
+            "concrete type here.  See docs/adr/ADR-025-sdp-rtp-not-pluggable.md.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if verbose:
+        print("TransportManager concentration: OK "
+              "(the concrete transport backends are named in "
+              "transport_manager.cpp only)")
     return 0
 
 
@@ -604,15 +766,155 @@ def self_test(root: Path) -> int:
         "engine_media.cpp",
         'const char* s = "rtp::PacketBuilder";\n', False)
 
-    # The *receive* side is a different concern and is not covered.
+    # The receive-side *parser* is a different concern and is not
+    # concentrated; the RTCP demux now is (v1-rtcp-processor-collaborator).
     check_concentration_case(
         "the receive-side parser is not concentrated",
         "engine_media.cpp",
         "rtp::Parser rp;\n", False)
     check_concentration_case(
-        "the RTCP demux is not concentrated",
-        "engine_media.cpp",
+        "the processor owns the RTCP demux",
+        "rtcp_processor.cpp",
         "rtp::demux_rtcp(compound, out);\n", False)
+    check_concentration_case(
+        "another engine file naming the RTCP demux",
+        "engine_media.cpp",
+        "rtp::demux_rtcp(compound, out);\n", True)
+
+    # The RTCP concentration rule is the same "one file" boundary as the
+    # packet builder, applied to the wire handling.
+    check_concentration_case(
+        "the processor owns the RR builder",
+        "rtcp_processor.cpp",
+        "rtp::RrBuilder rr;\n", False)
+    check_concentration_case(
+        "another engine file naming the RR builder",
+        "engine_media.cpp",
+        "rtp::RrBuilder rr;\n", True)
+    check_concentration_case(
+        "another engine file naming an XR type",
+        "engine_rtcp_xr.cpp",
+        "rtp::XrStatisticsSummary summary;\n", True)
+    check_concentration_case(
+        "the processor owns the TMMBR entry",
+        "rtcp_processor.cpp",
+        "rtp::TmmbrEntry entry;\n", False)
+    check_concentration_case(
+        "another engine file naming the XR builder",
+        "engine_rtcp_xr.cpp",
+        "rtp::build_xr(ssrc, blocks);\n", True)
+
+    # The one scratch exemption: engine_scratch.hpp may name
+    # `rtp::RtcpBlock` for its reusable demux buffer, and nothing else.
+    check_concentration_case(
+        "the scratch buffer names the demux block type",
+        "engine_scratch.hpp",
+        "std::vector<rtp::RtcpBlock> rtcp_blocks_scratch;\n", False)
+    check_concentration_case(
+        "the scratch exemption does not cover other RTCP types",
+        "engine_scratch.hpp",
+        "rtp::RrBuilder rb;\n", True)
+
+    # A mention in a *comment* is not a use, even for the new symbols.
+    check_concentration_case(
+        "a comment naming an RTCP symbol",
+        "engine_media.cpp",
+        "// the old code used rtp::demux_rtcp directly\n", False)
+    check_concentration_case(
+        "a comment naming the XR builder",
+        "engine_rtcp_xr.cpp",
+        "/* rtp::build_xr was here once */\n", False)
+
+    # ---- The TransportManager concentration rule -------------------------
+    def check_transport_case(name: str, filename: str, body: str,
+                             expect_violation: bool) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            _write(tmp_root / ENGINE_DIR / "src" / filename, body)
+            violations = check_transport_concentration(tmp_root)
+            got = bool(violations)
+            if got != expect_violation:
+                failures.append(
+                    f"{name}: {filename} -> "
+                    f"{'violation' if got else 'allowed'}, "
+                    f"expected {'violation' if expect_violation else 'allowed'}")
+
+    # The one file that may name the concrete backends.
+    check_transport_case(
+        "the manager owns the ICE transport type",
+        "transport_manager.cpp",
+        "ice::IceTransport* ice;\n", False)
+    check_transport_case(
+        "the manager owns the DTLS session type",
+        "transport_manager.cpp",
+        "DtlsSessionWolfSSL dtls;\n", False)
+    check_transport_case(
+        "the manager owns the SRTP context type",
+        "transport_manager.cpp",
+        "std::make_unique<srtp::SrtpContext>(backend);\n", False)
+
+    # Everywhere else it is a violation, even though the *module* is
+    # exempt -- the same shape as the Decision 4 rule.
+    check_transport_case(
+        "another engine file naming the ICE transport",
+        "engine_transport.cpp",
+        "ice::IceTransport* ice;\n", True)
+    check_transport_case(
+        "another engine file naming the DTLS session",
+        "engine_media.cpp",
+        "DtlsSessionWolfSSL dtls;\n", True)
+    check_transport_case(
+        "another engine file naming the SRTP context",
+        "engine_media.cpp",
+        "srtp::SrtpContext ctx;\n", True)
+
+    # The scan is .cpp-only: a .hpp naming the type (a member or a
+    # forward declaration) is not a violation (spec §二).
+    check_transport_case(
+        "an engine header member naming the SRTP context is exempt",
+        "engine_impl.hpp",
+        "std::unique_ptr<srtp::SrtpContext> srtp;\n", False)
+    check_transport_case(
+        "an engine header forward declaration is exempt",
+        "transport_manager.hpp",
+        "namespace nimrtc::srtp { class SrtpContext; }\n", False)
+
+    # A mention in a *comment* or a string is not a use.
+    check_transport_case(
+        "a comment naming the SRTP context",
+        "engine_media.cpp",
+        "// the old code used srtp::SrtpContext directly\n", False)
+    check_transport_case(
+        "a string literal naming the DTLS session",
+        "engine_media.cpp",
+        'const char* s = "DtlsSessionWolfSSL";\n', False)
+
+    # An interface that merely *contains* the word is not the concrete
+    # type -- the word-boundary match excludes IDtlsSession and the test
+    # fakes that derive from it.
+    check_transport_case(
+        "the IDtlsSession interface is not the concrete type",
+        "engine_media.cpp",
+        "std::shared_ptr<dtls::IDtlsSession> d;\n", False)
+    check_transport_case(
+        "a test fake is not the concrete type",
+        "engine_media.cpp",
+        "class FakeDtlsSession final : public IDtlsSession { };\n", False)
+
+    # The one scratch exemption: engine_transport_stats.cpp may name
+    # DtlsSession for the state-name map, and nothing else.
+    check_transport_case(
+        "the stats file names DtlsSession::state_name",
+        "engine_transport_stats.cpp",
+        "nimrtc::dtls::DtlsSession::state_name(state);\n", False)
+    check_transport_case(
+        "the stats exemption does not cover the SRTP context",
+        "engine_transport_stats.cpp",
+        "srtp::SrtpContext ctx;\n", True)
+    check_transport_case(
+        "the stats exemption does not cover the WolfSSL session",
+        "engine_transport_stats.cpp",
+        "DtlsSessionWolfSSL dtls;\n", True)
 
     # ---- The §4.3 state-header line budget -----------------------------
     def check_budget_case(name: str, body: str, expect_violation: bool,
@@ -687,13 +989,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return self_test(root)
 
-    # Three rules, all reported: the module-level exemption list, the
-    # Decision 4 concentration, and the §4.3 state-header line budget.
-    # A failure in any of them is a failure.
+    # Four rules, all reported: the module-level exemption list, the
+    # Decision 4 concentration, the §4.3 state-header line budget, and the
+    # TransportManager transport concentration.  A failure in any of them
+    # is a failure.
     rc = report(root, check(root), args.verbose)
     rc |= report_concentration(root, check_concentration(root), args.verbose)
     lines, budget = check_state_header(root)
     rc |= report_state_header(root, lines, budget, args.verbose)
+    rc |= report_transport_concentration(
+        root, check_transport_concentration(root), args.verbose)
     return rc
 
 

@@ -284,8 +284,23 @@ class FakeDecoderFactory : public nimrtc::plugins::IAudioDecoderFactory {
 public:
     std::string_view id() const noexcept override { return "test_fake_decoder"; }
     std::string_view display_name() const noexcept override { return "test fake decoder"; }
-    nimrtc::plugins::IAudioDecoder* create() const override { return new FakeDecoder(); }
+    nimrtc::plugins::IAudioDecoder* create() const override {
+        auto* dec = new FakeDecoder();
+        s_last = dec;
+        return dec;
+    }
+
+    /** The decoder the pipeline created last (nullptr before the first
+     *  receiver opens a stream).
+     *
+     *  The pipeline owns the decoder, so the tests reach it through this
+     *  file-local record — it is how the DTX toggle's effect on the
+     *  decoder's `format().use_dtx` is verified.  The tests are
+     *  single-threaded. */
+    static FakeDecoder* s_last;
 };
+
+FakeDecoder* FakeDecoderFactory::s_last = nullptr;
 
 // ---------------------------------------------------------------------------
 // The fixture
@@ -311,9 +326,10 @@ protected:
         reg.register_jb(s_jb_factory.id(), &s_jb_factory);
         reg.register_audio_decoder(s_decoder_factory.id(), &s_decoder_factory);
 
-        // The buffer of the previous test is gone (the pipeline deleted
-        // it), so the recorded pointer must not survive it.
+        // The buffers/decoders of the previous test are gone (the pipeline
+        // deleted them), so the recorded pointers must not survive it.
         FakeJitterBufferFactory::s_last = nullptr;
+        FakeDecoderFactory::s_last = nullptr;
 
         // The module under test registers itself.
         nimrtc::audio_rx::register_default_plugins();
@@ -375,8 +391,14 @@ protected:
     /** Feed one payload of @p len bytes at @p ts into the receiver. */
     void push(nimrtc::plugins::IAudioReceiver& r, std::uint32_t ts,
               std::uint16_t seq, std::size_t len = 4) {
+        push_to(r, 0x11223344u, ts, seq, len);
+    }
+
+    /** Feed one payload of @p len bytes at @p ts into the @p ssrc stream. */
+    void push_to(nimrtc::plugins::IAudioReceiver& r, std::uint32_t ssrc,
+                 std::uint32_t ts, std::uint16_t seq, std::size_t len = 4) {
         std::vector<std::uint8_t> payload(len, 0x42);
-        r.push(payload.data(), payload.size(), ts, seq, 0x11223344u, 0);
+        r.push(payload.data(), payload.size(), ts, seq, ssrc, 0);
     }
 
     std::vector<Emitted> frames_;
@@ -571,6 +593,175 @@ TEST_F(AudioRxTest, ARealLossStillConcealsEvenWhenDtxFramesArrive) {
     EXPECT_EQ(stats.frames_played_out, 4u);
     EXPECT_EQ(stats.frames_concealed, 1u);  // 0 -> 1: concealment still works
     EXPECT_EQ(stats.packets_lost, 1u);
+}
+
+// ---------------------------------------------------------------------------
+// D5: DTX is per-stream switchable (spec requirement 3)
+// ---------------------------------------------------------------------------
+
+TEST_F(AudioRxTest, DtxNegotiatedStreamCountsSilenceButNeverConcealsIt) {
+    // Acceptance criterion 1: a peer that negotiated DTX suppresses silent
+    // slots on the wire and sends a 1-byte TOC-only packet in their place.
+    // The receiver has to count those as sender-side silence — never as
+    // concealment.
+    auto cfg = make_config();
+    cfg.peer_dtx_enabled = true;   // the peer negotiated usedtx=1
+    auto rx = make_receiver(cfg);
+    ASSERT_TRUE(rx);
+
+    push(*rx, 0, 1);
+    push(*rx, 960, 2, 1);   // DTX silence at 960
+    push(*rx, 1920, 3, 1);  // DTX silence at 1920
+    rx->tick(3000);
+
+    ASSERT_EQ(frames_.size(), 3u);
+    EXPECT_FALSE(frames_[1].concealed);
+    EXPECT_FALSE(frames_[2].concealed);
+
+    // AC1: `frames_concealed` stays 0 no matter how many silence frames
+    // arrive.
+    const auto stats = rx->stats();
+    EXPECT_EQ(stats.frames_concealed, 0u);
+    EXPECT_EQ(stats.frames_played_out, 3u);
+
+    // The negotiated DTX is in effect: the silence frames are counted as
+    // such, so a host can tell "silence" from "loss" (requirement 2).
+    nimrtc::audio_rx::DtxStats dtx;
+    ASSERT_TRUE(nimrtc::audio_rx::stream_dtx_stats(*rx, 0x11223344u, dtx));
+    EXPECT_TRUE(dtx.use_dtx);
+    EXPECT_EQ(dtx.dtx_silence_frames, 2u);
+}
+
+TEST_F(AudioRxTest, DtxIsOffByDefaultSoUnconfiguredStreamsDoNotCountSilence) {
+    // Acceptance criterion 3 (default): with no configuration and no
+    // toggle, DTX is not in effect — silence frames still play as
+    // silence, but they are not counted as DTX silence.
+    auto rx = make_receiver(make_config());   // peer_dtx_enabled == false
+    ASSERT_TRUE(rx);
+
+    push(*rx, 0, 1);
+    push(*rx, 960, 2, 1);   // structurally a DTX frame (1-byte payload)
+    rx->tick(2000);
+
+    ASSERT_EQ(frames_.size(), 2u);
+    EXPECT_FALSE(frames_[1].concealed);
+    EXPECT_EQ(rx->stats().frames_concealed, 0u);
+
+    nimrtc::audio_rx::DtxStats dtx;
+    ASSERT_TRUE(nimrtc::audio_rx::stream_dtx_stats(*rx, 0x11223344u, dtx));
+    EXPECT_FALSE(dtx.use_dtx);
+    EXPECT_EQ(dtx.dtx_silence_frames, 0u);   // DTX not in effect → not counted
+}
+
+TEST_F(AudioRxTest, DtxCanBeToggledOnPerStreamAndTheDecoderIsTold) {
+    // Acceptance criterion 3 (toggle): the host can switch DTX on for one
+    // stream.  The decoder is re-formatted with `use_dtx`, and from then
+    // on the stream's silence frames are counted.
+    auto rx = make_receiver(make_config());
+    ASSERT_TRUE(rx);
+
+    // Toggle before the stream exists — the switch must be remembered and
+    // applied when the stream is created.
+    nimrtc::audio_rx::set_stream_dtx(*rx, 0x11223344u, true);
+
+    push(*rx, 0, 1);
+    push(*rx, 960, 2, 1);   // DTX silence at 960
+    rx->tick(2000);
+
+    // The decoder the pipeline created carries the toggle.
+    ASSERT_NE(FakeDecoderFactory::s_last, nullptr);
+    EXPECT_TRUE(FakeDecoderFactory::s_last->format().use_dtx);
+
+    nimrtc::audio_rx::DtxStats dtx;
+    ASSERT_TRUE(nimrtc::audio_rx::stream_dtx_stats(*rx, 0x11223344u, dtx));
+    EXPECT_TRUE(dtx.use_dtx);
+    EXPECT_EQ(dtx.dtx_silence_frames, 1u);
+    EXPECT_EQ(rx->stats().frames_concealed, 0u);
+}
+
+TEST_F(AudioRxTest, TogglingAnExistingStreamReformatsTheDecoderLive) {
+    // The toggle on an already-open stream re-formats the decoder in
+    // place — the pipeline must not require the stream to be recreated.
+    auto rx = make_receiver(make_config());
+    ASSERT_TRUE(rx);
+
+    push(*rx, 0, 1);
+    rx->tick(1000);
+    ASSERT_NE(FakeDecoderFactory::s_last, nullptr);
+    EXPECT_FALSE(FakeDecoderFactory::s_last->format().use_dtx);
+
+    // Turn the existing stream on, then off: the decoder follows live.
+    nimrtc::audio_rx::set_stream_dtx(*rx, 0x11223344u, true);
+    EXPECT_TRUE(FakeDecoderFactory::s_last->format().use_dtx);
+
+    nimrtc::audio_rx::set_stream_dtx(*rx, 0x11223344u, false);
+    EXPECT_FALSE(FakeDecoderFactory::s_last->format().use_dtx);
+}
+
+TEST_F(AudioRxTest, TwoStreamsDtxTogglesAreIndependent) {
+    // Acceptance criterion 3 (independence): one receiver, two streams,
+    // DTX on for one and off for the other — each stream's bookkeeping
+    // stays its own.
+    auto rx = make_receiver(make_config());
+    ASSERT_TRUE(rx);
+
+    constexpr std::uint32_t kStreamA = 0x11223344u;
+    constexpr std::uint32_t kStreamB = 0x55667788u;
+
+    nimrtc::audio_rx::set_stream_dtx(*rx, kStreamA, true);
+    // kStreamB stays on its negotiated default (off).
+
+    push_to(*rx, kStreamA, 0, 1);
+    push_to(*rx, kStreamA, 960, 2, 1);   // DTX silence
+    push_to(*rx, kStreamB, 0, 1);
+    push_to(*rx, kStreamB, 960, 2, 1);   // structurally DTX, but B is off
+    rx->tick(3000);
+
+    ASSERT_EQ(frames_.size(), 4u);
+
+    nimrtc::audio_rx::DtxStats a;
+    nimrtc::audio_rx::DtxStats b;
+    ASSERT_TRUE(nimrtc::audio_rx::stream_dtx_stats(*rx, kStreamA, a));
+    ASSERT_TRUE(nimrtc::audio_rx::stream_dtx_stats(*rx, kStreamB, b));
+
+    EXPECT_TRUE(a.use_dtx);
+    EXPECT_EQ(a.dtx_silence_frames, 1u);
+    EXPECT_FALSE(b.use_dtx);
+    EXPECT_EQ(b.dtx_silence_frames, 0u);
+
+    // Neither stream concealed anything — the DTX frames stayed silence.
+    EXPECT_EQ(rx->stats().frames_concealed, 0u);
+}
+
+TEST_F(AudioRxTest, ALostFrameOnADtxEnabledStreamStillConcealsAndIsDistinguishable) {
+    // Acceptance criterion 2: a real loss — a sequence gap with no frame
+    // to fill it — conceals exactly once per missing frame, even on a
+    // stream whose DTX is on.  The silence count and the concealment
+    // count together let a host tell "silence" from "loss" (requirement 2).
+    auto rx = make_receiver(make_config());
+    ASSERT_TRUE(rx);
+
+    nimrtc::audio_rx::set_stream_dtx(*rx, 0x11223344u, true);
+
+    push(*rx, 0, 1);
+    push(*rx, 960, 2, 1);   // DTX silence at 960
+    rx->tick(2000);
+    ASSERT_EQ(frames_.size(), 2u);
+    EXPECT_EQ(rx->stats().frames_concealed, 0u);
+
+    // The slot at 1920 never arrives: the next packet is at 2880 (a
+    // one-frame sequence gap).
+    push(*rx, 2880, 4);
+    rx->tick(3000);
+
+    ASSERT_EQ(frames_.size(), 4u);
+    EXPECT_TRUE(frames_[2].concealed);             // the lost frame is concealed
+    EXPECT_EQ(rx->stats().frames_concealed, 1u);   // exactly the gap
+
+    // Distinguishable: one silence frame counted, one loss concealed.
+    nimrtc::audio_rx::DtxStats dtx;
+    ASSERT_TRUE(nimrtc::audio_rx::stream_dtx_stats(*rx, 0x11223344u, dtx));
+    EXPECT_EQ(dtx.dtx_silence_frames, 1u);
 }
 
 // ---------------------------------------------------------------------------

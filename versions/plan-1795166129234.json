@@ -373,7 +373,7 @@
             "specs/slices/v1-rtcp-processor-collaborator.md"
           ],
           "specPath": "specs/slices/v1-rtcp-processor-collaborator.md",
-          "state": "draft"
+          "state": "completed"
         },
         {
           "id": "v1-gm-srtp-suite",
@@ -385,7 +385,7 @@
             "specs/slices/v1-gm-srtp-suite.md"
           ],
           "specPath": "specs/slices/v1-gm-srtp-suite.md",
-          "state": "draft"
+          "state": "completed"
         },
         {
           "id": "v1-transport-manager-scaffold",
@@ -393,7 +393,7 @@
           "title": "v1-transport-manager-scaffold",
           "writes": [],
           "specPath": "specs/slices/v1-transport-manager-scaffold.md",
-          "state": "draft"
+          "state": "completed"
         },
         {
           "id": "v1-transport-manager-bwe",
@@ -401,7 +401,7 @@
           "title": "v1-transport-manager-bwe",
           "writes": [],
           "specPath": "specs/slices/v1-transport-manager-bwe.md",
-          "state": "draft"
+          "state": "completed"
         },
         {
           "id": "v1-transport-manager-session",
@@ -441,7 +441,7 @@
           "title": "v1-transport-manager-facade",
           "writes": [],
           "specPath": "specs/slices/v1-transport-manager-facade.md",
-          "state": "draft"
+          "state": "completed"
         }
       ],
       "integrationTestDir": "tests/version/v5",

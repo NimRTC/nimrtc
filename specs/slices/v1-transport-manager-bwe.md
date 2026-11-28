@@ -6,16 +6,35 @@
 
 A4 拆分序列的第 3 片。A4a（骨架）→ A4b1（门面）→ A4b2（会话/DTLS）→ **本片** → A4b4（节奏码率）。
 
-**本片只搬 3 个函数**（`src/engine/src/engine_transport.cpp` 行 14–273，起点行号以本 tree 实测为准）：
+**本片只搬 3 个函数**（`src/engine/src/engine_transport.cpp`，行号以本 tree 实测为准）：
 
-| 行 | 成员 | 签名 |
+| 成员 | 签名 |
+|---|---|
+| `init_bwe_scheduler` | `void NimRTCEngine::init_bwe_scheduler() noexcept` |
+| `feed_bwe_from_net_feedback` | `void NimRTCEngine::feed_bwe_from_net_feedback() noexcept` |
+| `shutdown_bwe_scheduler` | `void NimRTCEngine::shutdown_bwe_scheduler() noexcept` |
+
+## 依赖事实（本片修正了初稿的一处错误）
+
+初稿称「这 3 个函数用到的 `impl_` 字段只有 `feedback`」——**实测不成立**。
+这三个函数用的是 `NimRTCEngine` 的**成员**（不在 `Impl` 里）：
+
+| 引擎成员 | 类型 | 用到它的函数 |
 |---|---|---|
-| 14 | `init_bwe_scheduler` | `void NimRTCEngine::init_bwe_scheduler() noexcept` |
-| 147 | `feed_bwe_from_net_feedback` | `void NimRTCEngine::feed_bwe_from_net_feedback() noexcept` |
-| 227 | `shutdown_bwe_scheduler` | `void NimRTCEngine::shutdown_bwe_scheduler() noexcept` |
+| `config_` | `EngineConfig` | `init_bwe_scheduler` |
+| `on_error_` | `EngineErrorCallback` | `init_bwe_scheduler` |
+| `ice_t_` | `plugins::IICETransport*` | `init_bwe_scheduler` / `shutdown_bwe_scheduler` |
+| `bwe_` | `std::unique_ptr<plugins::IBwe>` | 全部 3 个 |
+| `net_feedback_` | `std::unique_ptr<plugins::INetFeedback>` | `init_bwe_scheduler` / `feed_bwe_from_net_feedback` / `shutdown_bwe_scheduler` |
+| `xr_report_` | `std::unique_ptr<plugins::IXrReport>` | `init_bwe_scheduler` / `shutdown_bwe_scheduler` |
+| `scheduler_` | `std::unique_ptr<plugins::IScheduler>` | `init_bwe_scheduler` / `shutdown_bwe_scheduler` |
 
-这 3 个函数用到的 `impl_` 字段只有 **`feedback`**（`detail::FeedbackState`）——
-它在 A4b1 已搬进 `TransportManager` 的 pimpl。
+外加 `impl_->feedback`（`detail::FeedbackState`）—— 只有 `feed_bwe_from_net_feedback` 用它，
+A4b1 已提供窄访问器 `feedback_state()`。
+
+**结论**：这些是 `NimRTCEngine` 的成员，搬不进 `TransportManager` 的 pimpl。
+按 **A4b2 已验证的「参数传入」模式**处理 —— 引擎成员由转发桩按引用传入，
+`TransportManager` 不持有它们的所有权。
 
 ## 目标
 
@@ -25,7 +44,7 @@ A4 拆分序列的第 3 片。A4a（骨架）→ A4b1（门面）→ A4b2（会�
 
 ## 范围
 
-- `src/engine/src/transport_manager.hpp`（改：必要时微调 3 个方法签名）
+- `src/engine/src/transport_manager.hpp`（改：改这 3 个方法的签名 + 加插件接口 include）
 - `src/engine/src/transport_manager.cpp`（改：填这 3 个方法的实现）
 - `src/engine/src/engine_transport.cpp`（改：3 个成员改转发桩）
 - `tests/test_engine_transport_manager.cpp`（改：加断言）
@@ -36,17 +55,22 @@ A4 拆分序列的第 3 片。A4a（骨架）→ A4b1（门面）→ A4b2（会�
 显式**不写**：
 
 - 只读 `src/engine/src/engine_impl.hpp`（状态不搬家，本片不碰）
-- 只读 `src/engine/src/engine_session_state.hpp`
+- 只读 `src/engine/src/engine_feedback_state.hpp`
 - 只读 `src/engine/src/engine.cpp`
 - 只读 `tools/check_engine_layering.py`（守则归 A4b6）
 - 只读 `src/engine/include/nimrtc/engine/engine.hpp`（公共头）
 
 只读参考：
 
-- 只读 `src/engine/src/engine_transport.cpp` —— **搬移来源**（只看 14–273 行）
+- 只读 `src/engine/src/engine_transport.cpp` —— **搬移来源**（只看这 3 个函数体）
 - 只读 `src/engine/src/engine_feedback_state.hpp` —— `detail::FeedbackState` 的字段
-- 只读 `src/engine/src/transport_manager.hpp` —— A4a 契约面
+- 只读 `src/engine/src/transport_manager.hpp` —— A4a 契约面 + A4b2 的参数模式
 - 只读 `src/engine/src/rtcp_processor.hpp` —— 协作类范本
+- 只读 `src/plugins/include/nimrtc/plugins/bwe.hpp` —— `plugins::IBwe` 插件接口
+- 只读 `src/plugins/include/nimrtc/plugins/scheduler.hpp` —— `plugins::IScheduler` 插件接口
+- 只读 `src/plugins/include/nimrtc/plugins/net_feedback.hpp` —— `plugins::INetFeedback` 插件接口
+- 只读 `src/plugins/include/nimrtc/plugins/xr_report.hpp` —— `plugins::IXrReport` 插件接口
+- 只读 `src/plugins/include/nimrtc/plugins/transport.hpp` —— `plugins::IICETransport` 插件接口
 
 > 若实施中发现必须改公共头（详见 `src/engine/include/nimrtc/engine/engine.hpp`），**停下来**写 ADR。
 
@@ -57,31 +81,67 @@ A4 拆分序列的第 3 片。A4a（骨架）→ A4b1（门面）→ A4b2（会�
 ```cpp
 // src/engine/src/engine_transport.cpp（搬后）
 void NimRTCEngine::init_bwe_scheduler() noexcept {
-    impl_->transport_manager.init_bwe_scheduler();
+    impl_->transport_manager.init_bwe_scheduler(
+        config_, on_error_, ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
 }
 ```
 
-`TransportManager` 侧的实现需要 `impl_->feedback` 的访问器
-（A4b1 已提供 `feedback_state()`）。
+### 二、`TransportManager` 侧签名（A4b2 模式的延续）
 
-**签名注意**：A4a 起草的 `init_bwe_scheduler()` / `feed_bwe_from_net_feedback()` /
-`shutdown_bwe_scheduler()` **不带 `SessionState&` 参数**（因为这三个函数只碰 `feedback`）。
-若搬移后发现还需要别的 `Impl` 字段（`impl_->` 里除 `feedback` 外的引用），
-**在 §实施发现记录**，并按 A4b1 的「窄访问器」模式加访问器 ——
-**不得**为此把 `Impl&` 引进 `src/engine/src/transport_manager.hpp`。
+```cpp
+// src/engine/src/transport_manager.hpp
+// 需要 include 上面「只读参考」里列出的四个插件接口头
+// （bwe / scheduler / net_feedback / xr_report）与 transport 插件接口头
+// —— 它们是纯接口，不含具体后端类型。
 
-### 二、实施顺序（**强制**）
+void init_bwe_scheduler(
+    const EngineConfig& config,
+    const EngineErrorCallback& on_error,
+    plugins::IICETransport* ice,
+    std::unique_ptr<plugins::IBwe>& bwe,
+    std::unique_ptr<plugins::INetFeedback>& net_feedback,
+    std::unique_ptr<plugins::IXrReport>& xr_report,
+    std::unique_ptr<plugins::IScheduler>& scheduler) noexcept;
 
-1. **第一步（填实现）**：只读 `src/engine/src/engine_transport.cpp` 的 14–273 行 +
-   只读 `src/engine/src/engine_feedback_state.hpp` + 只读 `src/engine/src/transport_manager.hpp`。
-   把 3 个函数体搬进 `src/engine/src/transport_manager.cpp`，
-   `impl_->feedback` → `impl_->feedback_state()`（在 `TransportManager::Impl` 内部则是 `impl_->feedback`）。
+void feed_bwe_from_net_feedback(
+    std::unique_ptr<plugins::INetFeedback>& net_feedback,
+    std::unique_ptr<plugins::IBwe>& bwe) noexcept;
+
+void shutdown_bwe_scheduler(
+    plugins::IICETransport* ice,
+    std::unique_ptr<plugins::IBwe>& bwe,
+    std::unique_ptr<plugins::INetFeedback>& net_feedback,
+    std::unique_ptr<plugins::IXrReport>& xr_report,
+    std::unique_ptr<plugins::IScheduler>& scheduler) noexcept;
+```
+
+**要点**：
+
+- `unique_ptr` 一律按**引用**传入（`std::unique_ptr<plugins::IBwe>&`）——
+  插件的创建 / 关闭 / `reset` 都发生在被搬走的函数体里，必须能改写引擎的那份。
+- `ice` 按**指针值**传入（`plugins::IICETransport*`）：
+  `init_bwe_scheduler` 只读它（`set_bwe` / `set_scheduler`），
+  `shutdown_bwe_scheduler` 也只读它。引擎的 `ice_t_` 在本片不重新赋值。
+- `config` 按 `const EngineConfig&` 传入（A4b2 同款）。
+- `on_error` 按 `const EngineErrorCallback&` 传入（A4b2 同款）。
+- `feed_bwe_from_net_feedback` 只碰 `impl_->feedback`（走 `feedback_state()` 访问器）
+  与 `net_feedback_` / `bwe_` —— 它不需要 `config` / `on_error` / `ice`。
+- **插件接口头是允许的**：`plugins::IBwe` 等是纯接口，
+  不含具体后端类型，不违反 ADR-025「不含具体后端类型」。
+
+**不得**为此把 `Impl&` 或 `NimRTCEngine&` 引进 `src/engine/src/transport_manager.hpp`。
+
+### 三、实施顺序（**强制**）
+
+1. **第一步（填实现）**：只读上面列出的只读参考文件，把 3 个函数体搬进
+   `src/engine/src/transport_manager.cpp`，按上面的签名把引擎成员改成参数。
+   `impl_->feedback` → `feedback_state()`（在 `TransportManager::Impl` 内部则是 `impl_->feedback`）。
    **编译通过** → commit `refactor(engine): move BWE scheduler into TransportManager`。
-2. **第二步（转发桩）**：把 `src/engine/src/engine_transport.cpp` 的 3 个成员改成转发桩。
-   **编译通过** → commit `refactor(engine): route BWE scheduler through TransportManager`。
+2. **第二步（转发桩）**：把 `src/engine/src/engine_transport.cpp` 的 3 个成员改成转发桩，
+   按上面的参数顺序传。**编译通过** → commit `refactor(engine): route BWE scheduler through TransportManager`。
 3. **第三步（测试与收尾）**：补单测 + acceptance + `CHANGELOG.md` + §实施发现 → commit。
 
-**不许先通读引擎其它文件再动笔。** 本片只需要上面列出的三个只读文件。
+**不许先通读引擎其它文件再动笔。** 本片只需要上面列出的只读文件。
 
 ## 验收标准
 
@@ -90,7 +150,7 @@ void NimRTCEngine::init_bwe_scheduler() noexcept {
 1. `src/engine/src/transport_manager.cpp` 含这 3 个方法的**完整实现**（不再是空实现）。
 2. `src/engine/src/engine_transport.cpp` 的这 3 个成员**函数体 ≤ 3 行**（转发桩）。
 3. `src/engine/src/transport_manager.hpp` **不含** `impl_->`、`NimRTCEngine::Impl`、
-   `src/engine/src/engine_impl.hpp`，也不含新的具体后端类型。
+   `src/engine/src/engine_impl.hpp`，也不含新的具体后端类型（只允许插件接口与前置声明）。
 
 ### 二、行为不变
 
@@ -110,7 +170,8 @@ void NimRTCEngine::init_bwe_scheduler() noexcept {
 
 版本 `v5`。
 
-**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-facade`（A4b1）。
+**前置**：`v1-transport-manager-scaffold`（A4a）、`v1-transport-manager-facade`（A4b1）、
+`v1-transport-manager-session`（A4b2）。
 
 ## 实施发现
 

@@ -448,6 +448,85 @@
       "status": "delivered",
       "baseCommit": "6b88cbb7",
       "tag": "plan-1795166129234/v5"
+    },
+    {
+      "version": "v6",
+      "dependsOn": [
+        "v5"
+      ],
+      "description": "Gate A 收尾：v1.4.0 的 tag hold 需要 8 项补充工作（A1-A8）全部落地。A3/A4/A5 已随 v5 交付，本版本承载剩余 5 项。A1 VideoPipeline 协作类与 A2 AudioPipeline 协作类串行（都碰 engine_media.cpp）；A6+A7 SM4-GCM SRTP 后端与测试向量同批交付（按 ADR-081 的 profile 语义）；A8 引擎侧 srtp_profile 配置面碰 engine.hpp，单独评审。A6/A7 与 A8 同属国密组、A1/A2 同属引擎组，两组文件集不相交可并行。",
+      "slices": [
+        {
+          "id": "v1-gm-srtp-backend",
+          "module": "SRTP (modules/srtp)",
+          "title": "A6+A7: SM4-GCM SRTP 后端 + 测试向量/互通证明（ADR-081 profile）",
+          "writes": [
+            "src/modules/srtp/**",
+            "src/plugins/include/nimrtc/plugins/srtp_backend.hpp",
+            "tests/acceptance/v1-gm-srtp-backend/**",
+            "specs/slices/v1-gm-srtp-backend.md",
+            "docs/adr/ADR-081-sm4-gcm-srtp-profile.md",
+            "CHANGELOG.md"
+          ],
+          "specPath": "specs/slices/v1-gm-srtp-backend.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-gm-srtp-profile",
+          "module": "引擎 (engine)",
+          "title": "A8: 引擎侧 srtp_profile 配置面（公开面扩大，单独评审）",
+          "writes": [
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/src/transport_manager.cpp",
+            "src/modules/dtls/backends/gmssl/**",
+            "tests/acceptance/v1-gm-srtp-profile/**",
+            "specs/slices/v1-gm-srtp-profile.md",
+            "CHANGELOG.md"
+          ],
+          "specPath": "specs/slices/v1-gm-srtp-profile.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-video-pipeline-collaborator",
+          "module": "引擎 (engine)",
+          "title": "A1: VideoPipeline 协作类（video source/codec/sender/receiver/sink 编排收口）",
+          "writes": [
+            "src/engine/src/video_pipeline.hpp",
+            "src/engine/src/video_pipeline.cpp",
+            "src/engine/src/engine_media.cpp",
+            "src/engine/src/engine_impl.hpp",
+            "src/engine/CMakeLists.txt",
+            "tools/check_engine_layering.py",
+            "tests/acceptance/v1-video-pipeline-collaborator/**",
+            "specs/slices/v1-video-pipeline-collaborator.md",
+            "CHANGELOG.md"
+          ],
+          "specPath": "specs/slices/v1-video-pipeline-collaborator.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-audio-pipeline-collaborator",
+          "module": "引擎 (engine)",
+          "title": "A2: AudioPipeline 协作类（audio3a/codec/receiver/JB 编排收口）",
+          "writes": [
+            "src/engine/src/audio_pipeline.hpp",
+            "src/engine/src/audio_pipeline.cpp",
+            "src/engine/src/engine_media.cpp",
+            "src/engine/src/engine_audio_frames.cpp",
+            "src/engine/src/engine_impl.hpp",
+            "src/engine/CMakeLists.txt",
+            "tools/check_engine_layering.py",
+            "tests/acceptance/v1-audio-pipeline-collaborator/**",
+            "specs/slices/v1-audio-pipeline-collaborator.md",
+            "CHANGELOG.md"
+          ],
+          "specPath": "specs/slices/v1-audio-pipeline-collaborator.md",
+          "state": "draft"
+        }
+      ],
+      "integrationTestDir": "tests/acceptance/v6/",
+      "status": "planned"
     }
   ],
   "status": "confirmed",

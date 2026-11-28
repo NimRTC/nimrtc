@@ -93,6 +93,20 @@ static void ctr_incr(uint8_t a[16]) {
 这是一个很容易写错、且错了要等到第 65536 个包才暴露的错误，
 所以它必须写成测试向量（A7）而不是靠代码审查。
 
+> **修正记录（2026-11-28）**：本节的**结论方向对，理由错**。
+> 详见 §2 的修正记录与 §附录 A.4：
+> - RFC 3711 §4.1.1 的 AES-CM 计数器**本来就是 128 位递增**，
+>   「mod-2^16」约束的是**同一 IV 下最多 2^16 块**（密钥流复用防护），
+>   针对**加密**而非 **PRF**；
+> - PRF 只派生 1~2 个块，且 `key_derivation_rate = 0` 时**只派生一次**，
+>   计数器与包序号无关 —— **「第 65536 个包分道扬镳」不适用于 PRF**。
+>
+> **PRF 真正不能直接用 GmSSL CTR 的理由**是：
+> RFC 3711 §4.3.3 规定 PRF 的 **IV 固定为 `x * 2^16`**，
+> 而 `sm4_ctr_encrypt_blocks` 接受任意初始 ctr、不区分「固定 IV + 计数器」。
+> A7 规格里那个「计数器第 65535→65536 块回绕」的测试用例
+> **测不到它想测的东西**，需一并更正。
+
 ### 1.4 问题：GmSSL 的 DTLS 侧已经有一套「国密 SRTP 密钥导出」
 
 好消息是，密钥来源这一侧**不需要新设计**：
@@ -154,7 +168,7 @@ seam id 取 `kSm4Gcm = 4`。**
 | 加密算法 | SM4 | GM/T 0002 |
 | 加密模式 | GCM（AEAD） | `draft-pq-sectunnel-00` §7.2：SM4-GCM，128-bit key / 128-bit tag / 96-bit nonce |
 | 密钥长度 | 128 bit | SM4 的密钥长度即 128 bit |
-| master salt 长度 | 112 bit（14 字节） | RFC 5764 §4.2 的 60 字节布局，**不改** |
+| master salt 长度 | **96 bit（12 字节）** | RFC 7714 Table 2：AEAD_AES_128_GCM 的 `cipher_salt_length` 与 master salt 长度均为 96 bits；GCM 的 12 字节 nonce 直接由 12 字节 salt 异或得到 |
 | GCM 认证标签 | 128 bit | 与 RFC 7714 的 AES-128-GCM 一致 |
 | PRF | SM4-CTR PRF（RFC 3711 §4.3.3 结构，SM4 替换 AES） | RFC 8269 §3 的 ARIA-CTR PRF 模式 |
 | 密钥派生率 | 0（默认，不做周期性重派生） | RFC 3711 §4.3.1 默认 |
@@ -170,17 +184,35 @@ RFC 3711 那个 80 bit 标签是 **AES-CM + HMAC-SHA1** 的组合，
 和 GCM 不是一个东西。
 **改标签长度会让它不再是「SM4-GCM」。**
 
-**为什么 master salt 仍是 14 字节**：RFC 5764 §4.2 的 60 字节
-DTLS-SRTP 密钥导出布局是**格式固定的**，
-`EXTRACTOR-dtls_srtp` 标签产出的就是 60 字节。
-SM4 的 key/salt 结构与 AES-128 完全相同（16 / 14），
-所以 GmSSL 侧现有的 `derive_srtp_keys()` **不需要改动**。
-这一点是 A6 成本可控的关键。
+**为什么 master salt 是 12 字节（而不是 AES-CM 的 14 字节）**：
+GCM 的 nonce 是 96 bit（12 字节），按 RFC 7714 §8.1 它由
+**12 字节**的 encryption salt 逐字节异或得到，所以 salt 必须也是 12 字节
+（RFC 7714 Table 2：AEAD_AES_128_GCM 的 `cipher_salt_length` = 96 bits，
+master salt 长度同为 96 bits）。
+**salt 长度不是「格式固定」的**：RFC 5764 §4.2 的导出长度是
+`2 * (master_key_len + master_salt_len)`，**由所选 profile 的参数决定**。
+AES-CM 系的 14 字节 salt 与 GCM 系的 12 字节 salt 是**两套不同的参数**，
+不能互相套用。
+
+> **修正记录（2026-11-28）**：本节原先写「master salt 仍是 14 字节」，
+> 理由是「RFC 5764 §4.2 的 60 字节布局不改，
+> 所以 GmSSL 侧现有的 `derive_srtp_keys()` 不需要改动」。
+> **那条理由是错的** —— 60 字节是 **AES-CM profile** 的导出长度，
+> 不是协议常量。SM4-GCM 需要 `2 * (16 + 12) = 56` 字节，
+> **GmSSL 的 `derive_srtp_keys()` 必须改**（见 §1.4 与 §附录 A.5）。
+> 代价：DTLS 侧要多改一个后端文件，A6/A7 的写集要相应扩大。
 
 ### 2. 密钥派生：SM4-CTR PRF（自己实现计数器）
 
-A6 的 PRF **不得**直接调用 GmSSL 的 `sm4_ctr_encrypt_blocks`，
-理由见 §1.3：GmSSL 全 128 位递增，RFC 3711 要 mod 2^16。
+A6 的 PRF **不得**直接把 GmSSL 的 `sm4_ctr_encrypt_blocks` 当成 PRF 用。
+**理由不是「计数器宽度」**（见 §1.3 的修正记录），而是：
+RFC 3711 §4.3.3 规定 `PRF_n(k_master, x)` = AES-CM，
+**IV 固定为 `x * 2^16`**（即 IV 的低 16 位恒为 0），
+然后按 AES-CM 的语义连续取块。
+GmSSL 的 `sm4_ctr_encrypt_blocks` 接受**任意初始 ctr** 并从它开始连续加密，
+它不区分「固定 IV + 计数器」与「初始 ctr」。
+实现上必须**自己填 `x * 2^16` 作为初始 counter 并按 RFC 3711 的语义取块**，
+**不能**把 `x` 直接当 ctr 传进去。
 
 PRF 的结构完全照抄 RFC 3711 §4.3.3（AES-CM PRF），
 只把 AES 换成 SM4：
@@ -188,7 +220,7 @@ PRF 的结构完全照抄 RFC 3711 §4.3.3（AES-CM PRF），
 ```
 x = key_id XOR master_salt        # key_id = <label> || r
 PRF_n(k_master, x) =
-    SM4-CTR(k_master, IV=x, 计数器低 16 位递增) 的前 n 字节
+    SM4-CTR(k_master, IV=x*2^16) 的前 n 字节
 ```
 
 标签（`label`）沿用 RFC 3711 §4.3.3：
@@ -202,10 +234,29 @@ PRF_n(k_master, x) =
 **AEAD 套件下 `k_a` 不需要单独派生**（与 RFC 7714 一致），
 但 `k_s` 仍然需要——GCM 的 nonce 构造要用 salt。
 
-实现要求：**自己写 mod-2^16 计数器**，
-在 `key_id` 的低 16 位上递增，高 96 位固定为 IV。
-GmSSL 的 `sm4_ctr_encrypt_blocks` 只能作为「加密 16 字节块」的底层原语，
+实现要求：**用 GmSSL 的 `sm4_encrypt`（单块）做底层原语，
+自己填初始 counter `x * 2^16` 并按 RFC 3711 §4.3.3 的语义取块**。
+`sm4_ctr_encrypt_blocks` 只能作为「加密 16 字节块」的底层原语，
 不能作为「带 SRTP 计数器语义」的 PRF 调用。
+
+> **修正记录（2026-11-28）**：本段原先写
+> 「实现要求：**自己写 mod-2^16 计数器**，在 `key_id` 的低 16 位上递增，
+> 高 96 位固定为 IV」，理由是「GmSSL 全 128 位递增，与 RFC 3711 的 mod-2^16
+> 在第 65536 个包之后分道扬镳」。
+> **那条理由是错的**：
+> - RFC 3711 §4.1.1 的 AES-CM 规定 `E(k, IV) || E(k, IV+1 mod 2^128) || ...`，
+>   计数器**本来就是 128 位递增**；
+> - 「mod 2^16」约束的是**同一个 IV 下最多 2^16 块**（§4.1.1 的
+>   密钥流复用防护），针对的是**加密 RTP 负载**，
+>   **不是 PRF 的计数器语义**；
+> - SRTP PRF 派生密钥时只需要 1~2 个块（16 字节密钥 = 1 块，
+>   20 字节 auth key = 2 块），**永远接近不到 2^16**，
+>   所以「第 65536 个包分道扬镳」这个描述**不适用于 PRF**；
+> - PRF 的计数器与**包序号无关**：`r = index DIV key_derivation_rate`，
+>   `key_derivation_rate` 默认 0 → `r` 恒为 0 → **派生只做一次**。
+>
+> **结论方向不变**（不能直接把 GmSSL 的 CTR 当 PRF 用），
+> 但**理由要换成上面第 1 条**（IV 必须是 `x * 2^16`）。
 
 ### 3. 两套编号：seam id 与 wire profile id
 
@@ -242,20 +293,33 @@ libsrtp 后端只支持它真正支持的套件。
 
 ### 4. GCM nonce 构造
 
-GCM 的 nonce = salt XOR (packet index)，
-按 RFC 7714 §9.1：
+GCM 的 nonce = salt XOR (packet index)，按 **RFC 7714 §8.1**（SRTP）：
 
 ```
-nonce = (k_s * 2^16) XOR (SSRC * 2^64) XOR (packet_index * 2^16)
+nonce[12] = salt[12] XOR (0x0000 || SSRC[4] || ROC[4] || SEQ[2])
 ```
 
-其中 `packet_index` 是 48 位的 `ROC || SEQ`。
-本 profile 与 AES-128-GCM 一样使用 96-bit nonce
-（RFC 7714 的 AES-GCM SRTP 用 12 字节 nonce，其中 4 字节为 0）。
+即 12 字节 nonce 的构成是：2 字节 0、4 字节 SSRC、4 字节 ROC、2 字节 SEQ，
+再逐字节 XOR 到 **12 字节**的 encryption salt 上。
+本 profile 与 AES-128-GCM 一样使用 96-bit nonce、
+**12 字节 master salt**（见 §1 的「master salt 长度」条目）。
 
-AAD 是 RTP 头（含 CSRC 列表），与 RFC 7714 §9.1 一致。
-RTCP 侧用 SRTCP 的 `E || SRTCP index` 作为 nonce 输入
-（RFC 7714 §9.2）。
+> **修正记录（2026-11-28）**：本节原先写的是
+> `nonce = (k_s * 2^16) XOR (SSRC * 2^64) XOR (packet_index * 2^16)`，
+> 那是 **RFC 3711 §4.1.1 的 AES-CM IV 公式**，不是 GCM 的。
+> 用错公式会让 **SEQ 不参与 nonce**（低 16 位恒为 0），
+> 导致同一 ROC 下的 65536 个包只靠 32 bit 区分 nonce —— **GCM 的密钥流复用**。
+> 详见 §附录 A.6（那里用 RFC 7714 §16 的官方测试向量做了实算比对）。
+
+AAD 是 RTP 头（含 CSRC 列表），与 RFC 7714 §8.1 一致。
+SRTCP 侧是**另一个**形式（RFC 7714 §9.1）：
+
+```
+nonce[12] = salt[12] XOR (0x0000 || SSRC[4] || 0x0000 || E_bit || SRTCP_index[31])
+```
+
+其中 `E_bit` 是 SRTCP 的加密标志位，**位于第 9 字节的最高位**
+（不是「E || index」这样一个不指定宽度的拼接）。
 
 ### 5. 配置面（A8）与 DTLS 的 profile 协商
 
@@ -484,6 +548,277 @@ A8 的公开面变更单独走一次评审（ADR-078 §2.3 定的「单独评审
    若目标是与某个既有国密产品互通，本 ADR 的语义定义**可能需要按对方
    的实现调整**，那么 A7 的向量也要跟着变。
    **这个问题不解决，A6/A7 的产物没有落地价值。**
-2. GmSSL 3.x 能否自定义 `use_srtp` profile 名？
-   若不能，DTLS-SRTP 的协商与同意是否在 NimRTC 侧实现？
-   （§5 的注意框；A6/A8 规格编写时须先核实。）
+
+2. ~~GmSSL 3.x 能否自定义 `use_srtp` profile 名？~~
+   **已核实（2026-11-28，树状态 `feat/v14-turn-tls` @ `24607738`）：不能。**
+   结论与证据见 §附录 A.1。**这个问题的答案把 A8 的工作量改写了**，
+   A8 规格（`specs/slices/v1-gm-srtp-profile.md`）据此需要重写。
+3. **owner 必须确认（新增）**：A8 的「协商」要不要独立成片？
+   现状是 NimRTC 侧必须**自实现**一层握手之上的 SRTP profile 协商
+   （GmSSL 不发也不收 `use_srtp`；wolfSSL 只认 4 个硬编码的 IANA profile
+   名，且**按 16-bit 数字 id 匹配**，不接受私有名）。
+   这已经不是一个字段的形状问题，而是一层新协议代码。
+
+## 附录 A：核实记录（2026-11-28）
+
+以下结论都在 `feat/v14-turn-tls` @ `24607738` 的树上直接读源码得到，
+不是从文档或记忆推断的。
+
+### A.1 GmSSL 3.x 不支持 `use_srtp` 扩展（对 ADR-081 Open question 2）
+
+**结论：GmSSL 既不发 `use_srtp`，也不解析 `use_srtp` 的 profile 名，
+更没有任何「自定义 extension」的公开 API。**
+
+证据：
+
+| 事实 | 位置 |
+|---|---|
+| `use_srtp` 在 GmSSL 里只有 4 处出现，**全部是 trace 打印或 switch 的 no-op 分支** | `src/third_party/gmssl/src/src/tls13.c:2472, 2921, 5555, 7054` |
+| `tls13.c:5555` 的 `case TLS_extension_use_srtp:` 落在 `break;` 分支组里（与 heartbeat / max_fragment_length 并列），**不解析任何内容** | 同上 |
+| TLS 1.2 / TLCP 路径的 ClientHello 扩展**全部**由 `tls_ext_to_bytes` / `*_ext_to_bytes` 显式枚举，共 5 个：`server_name`、`trusted_ca_keys`、`renegotiation_info`、`ec_point_formats`、`supported_groups` / `signature_algorithms` | `src/third_party/gmssl/src/src/tls12.c:2381, 2389, 2399, 1005` + `tls12.c:2068-2111`（收侧 switch） |
+| **没有任何 `use_srtp` 的发射点**（`tls_ext_to_bytes(TLS_extension_use_srtp, ...)` 在 GmSSL 源码里零命中） | 全 `src/third_party/gmssl/src/src/` |
+| `TLS_CTX` 的扩展配置区只有 `trusted_ca_keys` / `status_request` / `supported_groups` / `signature_algorithms` / `alpn` / `signed_certificate_timestamp`，**没有 SRTP 相关字段** | `src/third_party/gmssl/src/include/gmssl/tls.h:888+` |
+| GmSSL 的 `tls_prf()` 是公开 API，可以自建 label/seed —— 所以**密钥导出侧不缺能力** | `src/third_party/gmssl/src/include/gmssl/tls.h` (`tls_prf`) |
+
+**这对 A8 的影响**：ADR-081 §5 与 A8 规格 §三 原本写的
+「在握手里发出 `SRTP_SM4_GCM`」在 GmSSL 后端上**没有落脚点**。
+master key/salt 的导出（`derive_srtp_keys()`，`dtls_gmssl_session.cpp:220`）
+是现成的、可复用的；**但「发什么 profile 名、收什么 profile 名、
+不同意就失败」这一层必须由 NimRTC 自己实现**，
+而 GmSSL 的公开 API 不提供「塞一个自定义 extension 进 ClientHello」的口子。
+
+### A.2 wolfSSL 侧的 `use_srtp` 也接不住私有 profile 名
+
+**结论：wolfSSL 支持 `use_srtp`，但它的 profile 集合是硬编码的 4 个 IANA profile，
+且扩展里传的是 16-bit 数字 id，不是名字。私有名传不进去。**
+
+证据：
+
+| 事实 | 位置 |
+|---|---|
+| `wolfSSL_CTX_set_tlsext_use_srtp(ctx, profile_str)` → `DtlsSrtpSelProfiles()`，它**按名字查表** | `src/third_party/wolfssl/src/src/ssl_api_dtls.c:533, 492` |
+| 名字表 `gSrtpProfiles[]` 硬编码 5 项，全是 IANA profile：`SRTP_AES128_CM_SHA1_80` / `_32` / `SRTP_NULL_SHA1_80` / `_32` / `SRTP_AEAD_AES_128_GCM` / `_256_GCM` | `src/third_party/wolfssl/src/src/ssl_api_dtls.c:430-451` |
+| 查表失败（名字不认识）→ **静默跳过**，不报错（`*id` 里那个位就没置上） | `ssl_api_dtls.c:518-521` |
+| 名字→数字 id 的转换是 `1 << profile->id`，**表外的名字无法进入位掩码** | `ssl_api_dtls.c:519` |
+| 扩展线上传的**只有 2-byte 数字 id**，没有名字字段 | `TLSX_UseSRTP_Write()`，`src/third_party/wolfssl/src/src/tls.c:6937-6956` |
+| 收侧校验 `profile_value < 16 && (dtlsSrtpProfiles & (1 << profile_value))` —— **只接受 id < 16** | `src/third_party/wolfssl/src/src/tls.c:6890, 6904` |
+
+**关键结论**：`use_srtp` 扩展在 RFC 5764 §4.1.2 的定义里就是
+`SRTPProtectionProfile[2]` —— **两字节的数字 id，不是名字**。
+wolfSSL 的 `set_tlsext_use_srtp()` 接受**名字**只是它的本地 API 便利，
+名字在本地被查成 id 后，扩展里放的仍然是 id。
+所以 A8 规格里「`use_srtp` 里传的是名字」这句话**是错的**，
+必须改成「`use_srtp` 里传的是 16-bit profile id」。
+这直接推翻了 A8 规格 §三.5 的前提（§设计 三.5 写的是
+「DTLS 侧的 `use_srtp` 扩展里传的是**名字**」）。
+
+**推论**：`0xFF01` 这个私有 id 在 wolfSSL 侧**根本不可能**被协商
+（收侧硬性要求 `profile_value < 16`），所以即便 NimRTC 自实现协商层，
+也**不可能**与一个用 wolfSSL 的对端协商出 SM4-GCM。
+这与 ADR-081「Negative / risks」第一条一致，但比那条更严重：
+**A8 的「对端不支持时握手失败」这一验收标准（§三.3 第 13 条）
+在当前依赖下无法被正向测试** —— 只能是「失败」，永远不可能「成功」。
+
+### A.3 NimRTC 的 SDP 层没有 `a=crypto` 属性
+
+`src/modules/sdp/` 的 munger 只发 `ice-ufrag` / `ice-pwd` / `fingerprint` /
+`setup` / `mid` / `msid` / `rtpmap` / `fmtp` / `rtcp-fb` / `extmap` /
+`candidate` / `group` / `ice-options` / `msid-semantic`，
+**不发 `a=crypto`**（`src/modules/sdp/src/munger.cpp:125-264, 352-407`）。
+`SessionDescription` / `MediaDescription` 里也没有 crypto 字段
+（`src/modules/sdp/include/nimrtc/sdp/session_description.hpp`），
+只有一个泛化的 `extra_attrs`（`:138, :203`）。
+
+这意味着 WebRTC 侧真正的 profile 协商机制（SDP 的 `a=crypto`，
+RFC 5764 §8）**在 NimRTC 里没有实现**。
+**A8 若走 SDP 路线，写集要扩到 `src/modules/sdp/**`** —— 那超出了 A8 现在的写集。
+
+### A.4 关于 ADR-081 §1.3 的计数器结论：结论正确，但理由要修正
+
+ADR-081 §1.3 说 GmSSL 的 `sm4_ctr_encrypt_blocks` 是「全 128 位递增」，
+与 RFC 3711 的 mod-2^16 递增分道扬镳。**实测代码确认了这一点**：
+
+```
+// src/third_party/gmssl/src/src/sm4.c:211
+static void ctr_incr(uint8_t a[16]) {
+	int i;
+	for (i = 15; i >= 0; i--) { a[i]++; if (a[i]) break; }
+}
+```
+
+**但这个差异对 SRTP PRF 其实不构成问题**，需要把理由改准确：
+
+RFC 3711 §4.3.3 说 `PRF_n(k_master, x)` = AES-CM，以 `IV = x * 2^16`。
+`x * 2^16` 意味着 **IV 的低 16 位恒为 0**，计数器从 0 开始，
+每次 keystream 块递增。SRTP PRF 派生密钥时只需要
+**很少几个块**（16 字节密钥 = 1 块，20 字节 auth key = 2 块），
+**永远不会接近 2^16**。
+RFC 3711 §4.1.1 的 mod-2^16 约束是针对 **AES-CM 加密 RTP 负载**的
+（`E(k, IV) || E(k, IV+1) || ...`，且明文最多 2^23 bit = 2^16 块），
+是「同一个 IV 下最多 2^16 块」的**密钥流复用**约束，
+**不是 PRF 的计数器语义**。
+
+也就是说：
+- **「PRF 必须自己实现 mod-2^16 计数器」这个要求是多余的**；
+- 真正必须自己实现的是「**不要把 GmSSL 的 CTR 直接当 PRF 用**」，
+  原因是 PRF 的 IV 是 `x * 2^16`（低 16 位为 0 的固定 IV），
+  而 GmSSL 的 `sm4_ctr_encrypt_blocks` 接受**任意初始 ctr** 并从它开始连续加密 ——
+  它不区分「固定 IV + 计数器」和「初始 ctr」。
+  实现上必须自己填 `x * 2^16` 作为初始 counter，
+  然后按 RFC 3711 的语义取块；
+- **A7 里那个「第 65535 → 65536 个包计数器回绕」的测试用例是错的** ——
+  PRF 的计数器跟包序号**无关**（`r = index DIV key_derivation_rate`，
+  `key_derivation_rate` 默认 0 → `r` 恒为 0 → 派生只做一次）。
+  「回绕」现象发生在**加密**侧的 AES-CM/SM4-CM keystream，不是 PRF。
+
+**结论**：ADR-081 §1.3 的**结论方向**（不能直接用 GmSSL 的 CTR 当 PRF）
+是对的，但**技术理由写错了**，而 A7 的验收标准 V3（计数器回绕用例）
+是**基于错误理由**设计的、且**测不到它想测的东西**。
+这一条要在 A7 实施前更正，否则会写出一个永远通过、
+但证明不了任何事的测试。
+
+### A.5 ADR-081 §1 的 master salt 长度决定有一个未解决的不一致
+
+ADR-081 §1 决定 master salt 仍是 **112 bit（14 字节）**，
+理由是「RFC 5764 §4.2 的 60 字节布局不改」。
+但**同一个 ADR 的 §4 又规定 GCM nonce 是 96 bit（12 字节）**，
+其构造为 `nonce = (k_s * 2^16) XOR (SSRC * 2^64) XOR (i * 2^16)`。
+
+对照 RFC 7714 §8.1 / §11（Table 2）：
+- AES-128-GCM 的 `cipher_salt_length` 是 **96 bits（12 字节）**，
+  master salt 长度也是 96 bits；
+- RFC 7714 §11 的 12-octet IV 是
+  `0x00000000 || SSRC || ROC || SEQ`（12 字节）**XOR** 12 字节 salt。
+  **salt 就是 12 字节**，IV 的构成与 AES-CM 的 `x*2^16` 形式不同。
+
+也就是说 **GCM 系的 SRTP profile 用的是 12 字节 master salt，不是 14 字节**。
+RFC 5764 §4.2 的导出长度是 `2 * (master_key_len + master_salt_len)`，
+**由所选 profile 的参数决定**，不是固定 60 字节。
+
+**这带来两个具体后果**：
+
+1. GmSSL 的 `derive_srtp_keys()` 现在固定导出 60 字节
+   （16+16+14+14，`dtls_gmssl_session.cpp:255-259`），
+   它**只能**服务 AES-CM 系 profile。**若要 SM4-GCM，导出长度必须变成
+   `2*(16+12) = 56` 字节** —— 这**要改 GmSSL DTLS 后端**，
+   而 ADR-081 §1.4 说「这条路径不需要改 DTLS 侧」。**那句话是错的。**
+2. wolfSSL 的 `wolfSSL_export_dtls_srtp_keying_material()` 的长度
+   也是**按 profile 表**算的（`profile->kdfBits`，
+   `ssl_api_dtls.c:620-647`）—— AES-GCM 那项是
+   `((128 + 96) * 2) / 8 = 56` 字节。**所以 wolfSSL 侧本来就有 56 字节这条路径。**
+   nimrtc 的 wolfSSL 后端若要支持 SM4-GCM，对应的 kdfBits 应是 `((128+96)*2)/8 = 56`。
+
+**这个不一致必须在实施前解决**，否则 A6 会在「salt 到底是 14 还是 12 字节」
+这个问题上写出一个与 ADR-081 §4 冲突的实现。
+
+### A.6 ADR-081 §4 与 A6/A7 规格 §四 的 nonce 公式是错的（**最严重的一条**）
+
+ADR-081 §4 与 `specs/slices/v1-gm-srtp-backend.md` §四 都写：
+
+```
+nonce = (k_s * 2^16) XOR (SSRC * 2^64) XOR (packet_index * 2^16)
+```
+
+**这个公式是 AES-CM 的 IV 公式（RFC 3711 §4.1.1），不是 GCM 的。**
+ADR-081 §4 与 A6/A7 规格都声称它「按 RFC 7714 §9.1」，
+但 RFC 7714 §8.1 的 GCM IV 形式完全不同：
+
+```
+RFC 7714 §8.1： 12-octet IV = (0x0000 || SSRC || ROC || SEQ)  XOR  salt
+                 ← 2 字节 pad、SSRC 在**第 3..6 字节**、ROC 第 7..10 字节、SEQ 最后 2 字节
+RFC 3711 §4.1.1（AES-CM）：IV = (k_s * 2^16) XOR (SSRC * 2^64) XOR (i * 2^16)
+                 ← SSRC 在**第 5..8 字节**，低 16 位留空给计数器
+```
+
+用 RFC 7714 §16 的官方测试向量实算即可看出差别
+（salt = `517569642070726f2071756f`，SSRC = `5501a0b2`，SEQ = `f17b`）：
+
+| 公式 | 得到的 IV | |
+|---|---|---|
+| RFC 7714 §8.1（正确） | `51 75 3c 65 80 c2 72 6f 20 71 84 14` | ✅ 与 RFC 7714 §16.1 印出的 IV 逐字节相同 |
+| ADR-081 §4 的公式 | `04 74 c9 d6 20 70 72 6f d1 0a 75 6f` | ❌ 完全不同 |
+
+**这个错误的后果不是「不互通」，而是「nonce 复用」。**
+按 ADR-081 的公式，SSRC 落在 IV 的第 5..8 字节，
+而 GCM 的 nonce 只有 12 字节 = 96 bit，其中 **`SSRC(32) || ROC(32) || SEQ(16)`
+正好占满 80 bit**。用错公式后：
+- SSRC 与 ROC/SEQ 的位域**互相错位**，
+- SSRC 实际只贡献了 IV 的中间 32 位，ROC 与 SEQ 会**溢出到 salt 区之外**，
+- 更严重的是：**32 bit 的 SSRC 只被用掉一部分**，
+  不同 SSRC 之间的 nonce 区分度被压缩，
+  且 `packet_index << 16` 让 48-bit 的 `ROC||SEQ` 只用了 IV 的 32..79 位，
+  **低 16 位恒为 0** —— 也就是 **SEQ 不参与 nonce**。
+
+**SEQ 不参与 nonce 意味着同一个 ROC 下的 65536 个包，nonce 只有 32 bit 的区分度**
+（且那 32 bit 还是 ROC 的低 32 位），而 GCM 在同一 key 下**绝不能复用 nonce**。
+这是**密钥流复用**，属于密码学上的灾难性缺陷，
+不是「互通失败」，是**静默地降低了保护强度**。
+
+> **注意 ADR-081 自己写对了、但规格写错了的那一半**：
+> ADR-081 §4 末尾写「与 RFC 7714 的 AES-128-GCM 一样使用 96-bit nonce
+> （RFC 7714 的 AES-GCM SRTP 用 12 字节 nonce，其中 4 字节为 0）」——
+> 这句**是对的**（12 字节 nonce 的前 2 字节是 pad 0，
+> 且 RFC 7714 的 salt 也是 12 字节，与 §A.5 的结论一致），
+> 但**紧挨着它的那个公式是 AES-CM 的**，两者自相矛盾。
+> A6/A7 规格只抄了公式、没抄那句限定，于是把错的部分固化了。
+
+**正确的 GCM nonce 公式**（RFC 7714 §8.1，SRTP）：
+
+```
+nonce[12] = salt[12] XOR (0x0000 || SSRC[4] || ROC[4] || SEQ[2])
+```
+
+SRTCP 侧（RFC 7714 §9.1）是**另一个**形式：
+
+```
+nonce[12] = salt[12] XOR (0x0000 || SSRC[4] || 0x0000 || E_bit || SRTCP_index[31])
+```
+
+ADR-081 §4 与 A6/A7 规格把 SRTCP 那条写成
+「`E || SRTCP index` 参与 nonce/AAD 构造」，方向对，
+但**没说清 E 位的宽度与它在 12 字节里的位置**（第 9 字节的最高位），
+实施时容易写错。
+
+**这一条必须在 A6 实施前更正规格**，否则会写出一个
+「SEQ 不进 nonce」的 GCM 实现 —— 它能通过所有往返测试
+（往返测试用同一个函数加密解密，自洽），
+**但保护强度已经被破坏了**，而且不会有任何测试报错。
+
+### A.7 其它已核实的细节
+
+| 事实 | 位置 |
+|---|---|
+| `to_libsrtp_profile(CryptoSuite::Sm4Gcm)` 今天返回 `srtp_profile_aes128_cm_sha1_80`（**fail-open**，ADR-081 §3 要消灭的就是它） | `src/modules/srtp/src/srtp.cpp:64` |
+| libsrtp 后端已经有「未知 suite id 拒绝而不是默认」的机制，A6 要沿用它而不是另起一套 | `src/modules/srtp/src/libsrtp_backend.cpp:63-91` |
+| GmSSL 有现成的 SM4-GCM API：`sm4_gcm_encrypt` / `sm4_gcm_decrypt`，**默认 IV 12 字节、默认 tag 16 字节** —— 与 ADR-081 的 96-bit nonce / 128-bit tag 一致 | `src/third_party/gmssl/src/include/gmssl/sm4.h:88-136` |
+| GmSSL 的 `sm4_gcm_encrypt` 的 IV 长度下限是 1、上限 64，默认 12 —— 96-bit nonce **可以直接喂** | 同上 |
+| `SrtpKeyingMaterial.profile` 字段**从来没被赋过值**（两个后端都没有）—— DTLS 侧与 SRTP 侧的 profile 从来没有真正「对齐」过 | `dtls_gmssl_session.cpp:874-893`、`dtls_wolfssl_session.cpp` |
+| `src/modules/dtls/include/nimrtc/dtls/dtls_types.hpp:101` 的 `SrtpProfile` 枚举值确实就是 IANA id | 同上 |
+
+### A.8 核实结论对 Gate A 排期的影响
+
+核实下来，A6/A7 本身的**实现成本没有变大**（GmSSL 的 SM4-GCM API 现成，
+nonce 是 12 字节、tag 是 16 字节，都与 ADR-081 的意图一致），
+但**规格里有三处必须先改**：
+
+| # | 位置 | 问题 | 修正 |
+|---|---|---|---|
+| 1 | A6/A7 规格 §四、ADR-081 §4 | GCM nonce 用了 AES-CM 的公式 → **SEQ 不进 nonce**（nonce 复用） | 改成 RFC 7714 §8.1 的 `0x0000\|\|SSRC\|\|ROC\|\|SEQ` |
+| 2 | A6/A7 规格 §三、ADR-081 §1.3 | 「PRF 必须自己实现 mod-2^16 计数器」的理由是错的；**V3 回绕用例测不到它想测的东西** | 理由改成「PRF 的 IV 是 `x * 2^16`，不是任意初始 ctr」；**V3 删掉或改成「PRF 输出与包序号无关」** |
+| 3 | ADR-081 §1、§1.4 | master salt 14 字节 vs GCM 的 12 字节；「DTLS 侧不用改」是错的 | master salt 改 12 字节；GmSSL 的 `derive_srtp_keys()` 要改（56 字节导出） |
+
+**A8 的问题最大**：它原本被设计成「加一个字段 + 让 DTLS 协商出同一个 profile」，
+但核实结果是 **GmSSL 完全不发 `use_srtp`、wolfSSL 只认 4 个硬编码 IANA profile、
+`use_srtp` 线上传的是数字 id 不是名字**。
+也就是说 A8 要交付的「协商」在当前依赖下**没有落脚点**：
+- 与 wolfSSL 对端 → **不可能**协商出 SM4-GCM（收侧硬性要求 id < 16）；
+- 与 GmSSL 对端 → GmSSL **根本不发** `use_srtp`，也**没有**自定义 extension 的 API。
+
+A8 要真正成立，得先回答「profile 走哪条路协商」：
+DTLS `use_srtp`（需 NimRTC 自己实现扩展收发，且要改 GmSSL）、
+还是 SDP `a=crypto`（需扩 `src/modules/sdp/**` 写集）、
+还是**不做协商**，让 SM4-GCM 只在「两侧都是 NimRTC 且配置一致」的部署里可用
+（此时 profile 对齐靠配置而非协议，**但这就必须有一个明确的
+「profile 不匹配 → 媒体流解不开」的可诊断失败路径**）。
+
+**这三条路的取舍是 owner 的决定，不是实现细节** —— 见 §Open questions 第 3 条。

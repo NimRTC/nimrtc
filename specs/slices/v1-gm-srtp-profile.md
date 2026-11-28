@@ -25,6 +25,11 @@ D6 已经把 `EngineConfig::connectivity_profile` 做成了**单字段、取枚�
 | wolfSSL 侧用 `use_srtp` 协商，profile 名来自 `srtp_profile_name(SrtpProfile)` | `dtls_wolfssl_session.cpp:283` |
 | **GmSSL 侧完全不协商 profile** | `dtls_gmssl_session.cpp`（`derive_srtp_keys()` 无协商逻辑） |
 | GmSSL 后端的 `srtp_profile` 配置被忽略 | 对照 `dtls_wolfssl_session.hpp:65` 的同类注释 |
+| **GmSSL 根本不发 `use_srtp`**，也没有自定义 extension 的 API | ADR-081 §附录 A.1 |
+| **`use_srtp` 线上传的是 16-bit 数字 id，不是名字** | ADR-081 §附录 A.2（RFC 5764 §4.1.2） |
+| **wolfSSL 收侧要求 `profile_value < 16`** → 私有 id `0xFF01` 协商不出来 | ADR-081 §附录 A.2（`wolfssl/src/src/tls.c:6890, 6904`） |
+| **NimRTC 的 SDP 层不发 `a=crypto`** | ADR-081 §附录 A.3（`sdp/src/munger.cpp`） |
+| `SrtpKeyingMaterial.profile` **从来没被赋过值** | ADR-081 §附录 A.7 |
 
 ### 关键风险（本片真正的难点不是加字段）
 
@@ -139,13 +144,25 @@ std::string srtp_profile = "SRTP_AES128_CM_SHA1_80";
 - 不用**后端 id**（`srtp_backend_name`）：后端 id 选的是**实现**，
   profile 选的是**协议**。两个 peer 可以用不同的库实现同一个 profile。
 - 不用**seam id**（`kAes128CmSha1_80`）：seam id 是进程内的数字，
-  不是协议上可协商的东西；而 DTLS 的 `use_srtp` 扩展里传的是**名字**。
+  不是协议上可协商的东西。
   引擎内部要用名字去查 seam id，两边正好对上。
 
 **为什么不加第二个字段**（「国密开关」）：
 ADR-081 §5 的 Alternatives E。`connectivity_profile`（D6）已经证明了
 单字段 + 枚举取值的做法更稳；两个旋钮必须保持一致而不一致时无诊断，
 是纯粹的负担。
+
+> **修正说明（2026-11-28）**：本节原先还写
+> 「而 DTLS 的 `use_srtp` 扩展里传的是**名字**」——
+> **那是错的**：`use_srtp` 扩展线上传的是 **16-bit 数字 profile id**
+> （RFC 5764 §4.1.2 的 `SRTPProtectionProfile[2]`）。
+> 名字只出现在 wolfSSL 的**本地** API
+> （`wolfSSL_CTX_set_tlsext_use_srtp(ctx, "名字:名字")`），
+> 那个 API 会把名字查成 id 再放进扩展。
+> **这不影响本字段用名字**——名字仍是**配置面**上最合适的形状
+> （可读、跨实现可比、与 RFC 5764 §8 的 SDP `a=crypto` 一致），
+> 只是「名字如何变成线上字节」的那一步不由本字段负责。
+> 详见 §三 的核实记录与 §三.6 的三条路线。
 
 **与 `srtp_backend_name` 的关系**：`srtp_backend_name` **已存在**
 （`engine.hpp:342`）且默认 `"libsrtp"`。本片**不改**那个字段的语义，
@@ -224,7 +241,34 @@ struct SrtpProfileBinding {
 
 这是本片的核心难点（§关键风险）。
 
-**现状**：SRTP profile 在 DTLS 握手里通过 RFC 5764 的 `use_srtp` 扩展协商。
+> **⚠️ 本节的前提已被核实推翻（2026-11-28）。**
+> §三 与 §三.5 原来写的是「SRTP profile 在 DTLS 握手里通过
+> RFC 5764 的 `use_srtp` 扩展协商」「`use_srtp` 扩展里传的是**名字**」，
+> 并假设 GmSSL 后端「可以发 `SRTP_SM4_GCM`」。
+> **核实结论（ADR-081 §附录 A.1 / A.2 / A.3）**：
+>
+> | 事实 | 证据 |
+> |---|---|
+> | **GmSSL 完全不发 `use_srtp`** —— `use_srtp` 在 GmSSL 里只有 4 处出现，**全是 trace 打印或 switch 的 no-op** | `tls13.c:2472, 2921, 5555, 7054`；`tls_ext_to_bytes(TLS_extension_use_srtp, ...)` 全源码零命中 |
+> | **GmSSL 没有「自定义 extension」的公开 API** —— `TLS_CTX` 的扩展配置区只有 `trusted_ca_keys` / `status_request` / `supported_groups` / `signature_algorithms` / `alpn` / SCT | `gmssl/tls.h:888+` |
+> | **`use_srtp` 扩展线上传的是 16-bit 数字 profile id，不是名字** —— RFC 5764 §4.1.2 定义的是 `SRTPProtectionProfile[2]` | RFC 5764 §4.1.1；wolfSSL 的 `TLSX_UseSRTP_Write()` 只写 2-byte id（`tls.c:6937-6956`） |
+> | **wolfSSL 的 `set_tlsext_use_srtp()` 接受名字只是本地 API 便利** —— 名字在本地被查成 id 后放进扩展；查表失败**静默跳过** | `ssl_api_dtls.c:492-521`（`DtlsSrtpSelProfiles` + `gSrtpProfiles[]`） |
+> | **wolfSSL 收侧硬性要求 `profile_value < 16`** —— 私有的 `0xFF01` **不可能**被协商 | `tls.c:6890, 6904` |
+> | **NimRTC 的 SDP 层不发 `a=crypto`** —— munger 只发 ice/fingerprint/setup/mid/msid/rtpmap/fmtp/rtcp-fb/extmap/candidate | `src/modules/sdp/src/munger.cpp:125-264, 352-407`；`session_description.hpp` 无 crypto 字段（只有泛化的 `extra_attrs`） |
+>
+> **结论**：本片原来的设计（「加字段 + 让 DTLS 协商出同一个 profile」）
+> **在当前依赖下没有落脚点**：
+> - 与 wolfSSL 对端 → **不可能**协商出 SM4-GCM（收侧要求 id < 16）；
+> - 与 GmSSL 对端 → GmSSL **根本不发** `use_srtp`，也没有扩展注入的 API。
+>
+> **所以「profile 走哪条路协商」是 owner 的决定，不是实现细节。**
+> 三个选项见 §三.6。
+
+**现状（仍然成立的部分）**：SRTP profile 的**协商意图**在 WebRTC 里
+由 RFC 5764 §4.1 的 `use_srtp` 扩展（或 RFC 5764 §8 的 SDP `a=crypto`）
+承担；NimRTC 今天**两者都没有实现**——
+`SrtpKeyingMaterial.profile` 字段**从来没被赋过值**
+（`dtls_gmssl_session.cpp:874-893` 与 wolfSSL 后端都没写）。
 
 - **wolfSSL 侧**：`wolfSSL_CTX_set_tlsext_use_srtp(ctx, srtp_profiles.c_str())`，
   profile 名来自 `srtp_profile_name(SrtpProfile)`
@@ -237,27 +281,14 @@ struct SrtpProfileBinding {
 - **GmSSL 侧**：`derive_srtp_keys()` **完全不协商 profile**，
   它无条件按 RFC 5764 的 60 字节布局导出 master key/salt，
   也就是隐含默认 `SRTP_AES128_CM_SHA1_80`。
-  **本片要改 GmSSL 侧**（在写集里）：
-  1. 在握手里发出 `SRTP_SM4_GCM`；
-  2. 核对对端协商出的 profile；
-  3. 对端不支持时**握手失败**。
 
-> **GmSSL 的能力边界（实施前必须核实）**：
-> GmSSL 3.x 的公开 API 是否允许自定义 `use_srtp` 的 profile 名，
-> 需要查 `src/third_party/gmssl/src/include/gmssl/tls.h` 确认。
-> IANA 只给已注册的标准 profile 分配了名字，GmSSL 很可能只实现了
-> 那些**已注册的**。若 GmSSL 不支持自定义名（很可能），
-> 则协商要在 **NimRTC 侧自实现**：
-> - master key/salt 的导出**已现成**（`derive_srtp_keys()` 用
->   `tls_prf()` + `EXTRACTOR-dtls_srtp`，这部分**不用改**）；
-> - profile 的**协商与同意**（发什么名、收什么名、不同意就失败）
->   由 NimRTC 在握手之上自己做。
->
-> **ADR-081「Open questions」第 2 条就是这个问题。**
-> 实施的第一步就是核实 `tls.h`，并把结论写进「实施发现」。
-> **若核实的结果是「GmSSL 不支持」，本片的工作量显著上升**
-> （要实现一层握手之上的 profile 协商），这时**停下来**，
-> 评估是否把「协商」拆成单独一片，而不是硬塞进本片。
+> **本片必须新增的一项（A6/A7 核实带来的）**：
+> SM4-GCM 的 master salt 是 **12 字节**（不是 AES-CM 的 14 字节），
+> 所以 GmSSL 的 `derive_srtp_keys()` 导出长度要从 **60 变成 56** 字节
+> （`2 * (16 + 12)`）。
+> GmSSL 侧现有的 `derive_srtp_keys()` **只**服务 AES-CM 系 profile。
+> 详见 ADR-081 §附录 A.5 与 `specs/slices/v1-gm-srtp-backend.md`
+> 的「DTLS 侧密钥导出长度」一节。
 
 ### 三.5 `SrtpProfile` 枚举：IANA 没有 SM4-GCM 的 id（本片的第二个难点）
 
@@ -312,6 +343,41 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 > 与任何 IANA 已分配值不冲突。**但它不是 IANA 分配的**，
 > 所以**不得**在任何对外文档里说它是「标准 id」。
 
+> **⚠️ 核实后补的一条（2026-11-28）**：方案 1 的私有 id `0xFF01`
+> **在 wolfSSL 对端上不可能被协商成功**——
+> wolfSSL 收侧硬性要求 `profile_value < 16`
+> （`src/third_party/wolfssl/src/src/tls.c:6890, 6904`）。
+> 也就是说，**即便本片实现了完整的协商层，
+> 也只能在「双方都跑 NimRTC 的协商层」时协商出 SM4-GCM**。
+> 这不否定方案 1（id 的形状是对的），
+> 但它把「互通范围」钉死成「NimRTC ↔ NimRTC」，
+> **这一点必须写进 `CHANGELOG` 与 `docs/api/engine_config.md`，
+> 不得暗示能与 wolfSSL / Chrome / Firefox 互通。**
+
+### 三.6 协商路线：三个选项，**owner 决定**
+
+| | 路线 A：DTLS `use_srtp` | 路线 B：SDP `a=crypto` | 路线 C：不协商，靠配置对齐 |
+|---|---|---|---|
+| **机制** | NimRTC 自己实现 `use_srtp` 扩展的收发，填私有的 16-bit profile id | NimRTC 在 SDP 里发 `a=crypto:<id> ...`，按名字协商 | 两侧都靠 `EngineConfig::srtp_profile` 配置，不在协议里协商 |
+| **写集** | 要扩 `src/modules/dtls/backends/gmssl/**`（**改 GmSSL 收发扩展**）+ `src/modules/dtls/include/**` | 要扩 `src/modules/sdp/**`（munger + `SessionDescription`） | 现有写集够用 |
+| **与 wolfSSL 对端** | **不可能**（收侧 `id < 16`）→ 只能失败 | 不通（wolfSSL 不靠 `a=crypto` 决定 SRTP） | 只能两端都是 NimRTC |
+| **与 GmSSL 对端** | 双方都实现 NimRTC 侧扩展后可通 | 双方都实现后可通 | 只能两端都是 NimRTC |
+| **Chrome / Firefox** | 不通 | 不通（只认 AES-CM / AES-GCM） | 不通 |
+| **工作量** | **最大**（一层新协议代码 + 握手失败路径测试） | 中（SDP 生成/解析 + munger 扩展） | **最小** |
+| **失败模式** | 协商不到 → 握手失败（**fail-closed**） | 协商不到 → SDP 阶段失败 | **两侧配错 → 媒体流解不开**（需要一条可诊断的失败路径，否则是静默故障） |
+
+> **路线 C 的关键要求**：它不是「什么都不做」——
+> 它把 profile 对齐的责任从协议挪到**配置**，
+> 因此**必须**有一条**明确的、可诊断的**失败路径：
+> 两端 profile 不一致时，媒体流要**报得出**「profile 不匹配」，
+> 而不是「解密失败」这种查不到根因的错。
+> 这条要求本身也要写进验收标准。
+
+**本片必须先拿到这个决定才能开工**：
+路线 A 与 B 的写集**都超出本片现在的写集**，
+路线 C 的写集够用但**语义完全不同**。
+在这之前冻结本片会冻结一个基于错误前提的设计。
+
 ### 四、不改的东西
 
 - **不改** `plugins::SrtpCryptoSuite`（A6 的写集）。
@@ -357,14 +423,34 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 
 ### 三、协商对齐（**本片的硬核**）
 
+> **⚠️ 这一节的验收标准在 §三.6 的路线确定之前无法执行。**
+> 核实结论是：当前依赖下**没有任何一条现成的协商通路**能让
+> NimRTC 与外部端点协商出 SM4-GCM（详见 §三 与 §三.6）。
+> 因此第 12–14 条的**具体形态**取决于 §三.6 的选择：
+> - **路线 A / B**：12–13 条可正向执行（双方都是 NimRTC 时协商成功 /
+>   对端不支持时失败）；与 wolfSSL / Chrome 互通**不在验收范围内**。
+> - **路线 C**：12–13 条改写成「**不协商**，靠配置对齐」，
+>   并要求一条**可诊断的 profile 不匹配失败路径**
+>   （错误信息要能说出「profile 不匹配」，不能只是「解密失败」）。
+>
+> **第 14 条的实现细节也随路线变化**：
+> 路线 A 要实现 NimRTC 侧的 `use_srtp` 收发；路线 B 要实现 SDP `a=crypto`；
+> 路线 C 只需让 GmSSL 后端**不再忽略** `srtp_profile` 配置
+> （即：按 profile 选对应的密钥导出布局）。
+
 12. 引擎选的 profile 与 **DTLS 握手里协商出的 profile 是同一个**，
     有测试钉住（不是「引擎认为是 X」与「DTLS 认为是 Y」两个独立断言）。
+    **（路线 C 下改写为：引擎选的 profile 与配置面解析出的 profile 一致，
+    且不一致时有可诊断的失败路径）**
 13. **对端不支持时握手失败**，不是回落 AES-CM。
     有测试：DTLS 侧对端只支持 AES-CM 时，
     选 `SRTP_SM4_GCM` 的引擎**握手失败**。
+    **（路线 C 下改写为：两侧 profile 不配置成一致时，
+    媒体流失败且错误信息能指出「profile 不匹配」）**
 14. GmSSL 后端的 `srtp_profile` 配置**不再被忽略**——
-    或（若 GmSSL 不支持自定义 profile 名）本片实现了 NimRTC 侧的协商层，
-    并在「实施发现」里写明走的是哪条路。
+    按 §三.6 选定的路线实现，并在「实施发现」里写明走的是哪条路。
+    **（路线 A/B 下：实现 NimRTC 侧的协商层；
+    路线 C 下：按 profile 选对应的密钥导出布局）**
 15. **默认路径不变**：不设 `srtp_profile` 时，
     DTLS 协商出的 profile 与 1.4 现状**一致**（AES-CM-80）。
 

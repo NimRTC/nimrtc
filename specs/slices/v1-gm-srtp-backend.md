@@ -50,12 +50,16 @@ A6 单独交付只会得到一个**没人验证过**的国密后端，
 2. **新增 SM4-GCM SRTP 后端**（`srtp::Sm4GcmBackend` + `srtp::Sm4GcmBackendFactory`），
    实现 `plugins::ISrtpSessionBackend`，注册 id = `"gmssl-sm4"`。
 3. **实现 RFC 3711 §4.3 的 SM4-CTR PRF**（ADR-081 §2）：
-   计数器**只递增低 16 位**（mod 2^16），高 96 位固定为 IV。
-   **不得**直接用 GmSSL 的 `sm4_ctr_encrypt_blocks` 当 PRF 用
-   （它全 128 位递增，`sm4.c:211`）。
+   PRF 的 **IV 固定为 `x * 2^16`**（低 16 位恒为 0），
+   按 RFC 3711 §4.3.3 的 AES-CM 语义连续取块。
+   **不得**把 GmSSL 的 `sm4_ctr_encrypt_blocks` 当 PRF 用
+   （它接受任意初始 ctr，不区分「固定 IV + 计数器」）。
+   **理由的修正说明见 ADR-081 §1.3 / §2 的「修正记录（2026-11-28）」**
+   —— 原先写的「mod-2^16 计数器 / 第 65536 个包分道扬镳」**不适用于 PRF**。
 4. **实现 SM4-GCM 的 RTP / RTCP protect / unprotect**：
-   nonce 构造按 ADR-081 §4（`salt XOR (SSRC‖index)`，96-bit）；
-   tag 128 bit；AAD 为 RTP 头（含 CSRC）。
+   nonce 构造按 **RFC 7714 §8.1**（`salt[12] XOR (0x0000‖SSRC‖ROC‖SEQ)`，
+   96-bit，salt 是 **12 字节**）；tag 128 bit；AAD 为 RTP 头（含 CSRC）。
+   SRTCP 侧按 RFC 7714 §9.1（`0x0000‖SSRC‖0x0000‖E_bit‖SRTCP_index[31]`）。
 5. **消灭 fail-open**：`to_libsrtp_profile(CryptoSuite::Sm4Gcm)`
    返回保留值 `UINT32_MAX`（ADR-081 §6 方案 3），
    且该保留值**不得**漏进 libsrtp 后端 `to_lib_profile` 的 `default:` 分支。
@@ -67,8 +71,13 @@ A6 单独交付只会得到一个**没人验证过**的国密后端，
      （label / salt 排布 / key_id XOR master_salt 的取位），
      证明「结构」与 RFC 3711 一致，只是算法换成 SM4；
    - SM4-GCM 往返向量：protect → unprotect 恒等；
-   - **显式的计数器回绕用例**：跨过第 65536 个包，
-     断言计数器低 16 位回绕而高 96 位不变（ADR-081「Negative / risks」第二条）；
+   - **PRF 与包序号无关**：`key_derivation_rate = 0` → `r` 恒为 0 →
+     派生只做一次 → **PRF 的计数器不受包序号影响**。
+     这**取代**原先的「计数器回绕」用例（见 §三 的修正说明）；
+   - **nonce 构造的钉死向量**：用 RFC 7714 §16.1 的官方测试向量
+     （salt = `517569642070726f2071756f`，SSRC = `5501a0b2`，SEQ = `f17b`，
+     期望 IV = `51753c6580c2726f20718414`）**做同构对照** ——
+     把 AES-GCM 换成 SM4-GCM，其余完全一样；
    - 错误 tag 被拒；RTCP 侧（SRTCP index / E 域）单独用例；
    - 全部向量**可复现**：规格写清生成规则，测试里的常量是钉死的。
 
@@ -81,12 +90,41 @@ A6 单独交付只会得到一个**没人验证过**的国密后端，
 - **不做** DTLS 侧 `use_srtp` 的 profile 协商（A8 的范围，
   见 ADR-081 §5 与「Open questions」第 2 条）。
   本片**只读** GmSSL DTLS 侧，不改它。
+- **不做** DTLS 侧 SRTP 密钥导出的**长度**改动 —— 但它**是本片的前置**。
+  见下方「DTLS 侧密钥导出长度」一节。
 - **不做** `to_libsrtp_profile()` 的签名变更（ADR-081 §6 方案 3 是
   **保留值**，不改签名——改签名要升 `MAJOR`）。
 - **不做** 与第三方国密产品的实际互通验证（ADR-081「Negative / risks」第一条）。
   本片交付的是**自洽的、可复现的**向量，不是与外部产品的互通证明。
   「互通证明」在本片的含义是：**本实现的两个实例之间互通**，
   且向量可被第三方按规格复现。
+
+### DTLS 侧密钥导出长度（本片的前置条件，写在 A8）
+
+ADR-081 §1 原先决定「master salt 仍是 14 字节，DTLS 侧不用改」。
+**核实后这条被推翻**（ADR-081 §附录 A.5）：
+GCM 系的 SRTP profile 用 **12 字节** master salt
+（RFC 7714 Table 2：`cipher_salt_length` = 96 bits），
+所以 DTLS-SRTP 的导出长度是 `2 * (16 + 12) = 56` 字节，
+**不是** AES-CM profile 的 60 字节。
+
+- **本片的 SRTP 侧按 12 字节 master salt 实现**，
+  并在 seam 上按 12 字节消费（`init_outbound` / `init_inbound`
+  的 `master_salt` 长度由本后端校验：SM4-GCM 必须是 12，
+  长度不对 → `InvalidArgument`，**不静默接受 14**）。
+- **改 GmSSL DTLS 后端的导出长度（60 → 56）落在 A8**，
+  因为 A8 已经在写集里包含 `src/modules/dtls/backends/gmssl/**`，
+  且「用哪个 profile」本来就是 A8 的决定。
+  A8 的实施发现里必须写明这一点。
+- **本片的测试不依赖 DTLS 侧**：
+  seam 直接吃 master key/salt，
+  所以 A6 可以独立交付、独立测试。
+
+> **若 owner 决定不改 DTLS 侧**（例如「SM4-GCM 只在两侧都是 NimRTC
+> 且配置一致」的部署里可用、且沿用 14 字节 salt），
+> 那本片的 `n_s` 要改回 14、GCM 的 nonce 要另想办法凑到 12 字节 ——
+> **那会与 RFC 7714 的结构脱钩**，需要重新走 ADR。
+> **本片按 ADR-081 的修正后决定走 12 字节。**
 
 ## 范围
 
@@ -108,6 +146,9 @@ A6 单独交付只会得到一个**没人验证过**的国密后端，
 - 只读 `src/third_party/gmssl/src/src/sm4.c` —— 确认计数器语义（§目标.3 的依据）。
 - 只读 `src/modules/dtls/backends/gmssl/src/dtls_gmssl_session.cpp` ——
   `derive_srtp_keys()`，master key/salt 的来源。
+  **注意**：它现在固定导出 60 字节（14 字节 salt），
+  SM4-GCM 需要 56 字节（12 字节 salt）——**那个改动在 A8**，见
+  §「DTLS 侧密钥导出长度」。
 - 只读 `src/modules/srtp/src/libsrtp_backend.cpp` —— 现有后端的形状参考。
 - 只读 `src/plugins/include/nimrtc/plugins/srtp_backend.hpp` 的**接口**部分 ——
   本片**只加枚举值**，不改任何虚函数签名。
@@ -218,32 +259,43 @@ RFC 3711 §4.3.3 的 AES-CM PRF 结构，算法换成 SM4：
 ```
 x = key_id XOR master_salt          # key_id = <label> || r
 PRF_n(k_master, x) = 前 n 字节 of
-    SM4-CTR(k_master, IV = x 的低 16 位当作计数器起点, 高 96 位固定)
+    SM4-CTR(k_master, IV = x * 2^16)
 ```
 
-**计数器语义（必须自己实现）**：
+**PRF 语义（必须自己实现）**：
 
 ```
-输入：master_key[16], master_salt[14], label(8bit), key_derivation_rate r,
+输入：master_key[16], master_salt[12], label(8bit), key_derivation_rate r,
       输出长度 n
 步骤：
   key_id = (label << 48) | (r & 0xFFFFFFFFFFFF)      // 56 bit
   x      = key_id XOR master_salt                     // 右对齐
-  IV     = x 的低 16 位作为计数器初值，其余 96 位固定
-  产出：反复 SM4-encrypt(IV)，每次之后 IV 的低 16 位 ++（mod 2^16），
+  IV     = x * 2^16                                   // 低 16 位恒为 0
+  产出：反复 SM4-encrypt(IV)，每次之后 IV ++（128 位递增，RFC 3711 §4.1.1），
         拼接直到 n 字节
 ```
 
 **为什么不能直接用 GmSSL 的 `sm4_ctr_encrypt_blocks`**：
-它的 `ctr_incr`（`sm4.c:211`）是**全 128 位递增**。
-RFC 3711 要的是**只有低 16 位 mod 2^16 递增**，高 96 位固定为 IV。
-两者在第 65536 个包之后分道扬镳——见 ADR-081 §1.3。
+RFC 3711 §4.3.3 规定 PRF 的 **IV 固定为 `x * 2^16`**（低 16 位恒为 0），
+然后按 AES-CM 的语义连续取块。
+GmSSL 的 `sm4_ctr_encrypt_blocks`（`sm4.c:219`）接受**任意初始 ctr**
+并从它开始连续加密 —— 它**不区分**「固定 IV + 计数器」与「初始 ctr」。
 所以：可以用 GmSSL 的 `sm4_encrypt` 做**单块加密**，
-但**计数器递增必须自己写**。
+但**初始 counter 必须自己填成 `x * 2^16`**。
 
-> **这是本片最容易写错、且错了最难发现的地方。**
-> 症状是「互通失败」而不是「报错」，且要到第 65536 个包才暴露
-> （即几分钟后才断流）。§验收标准 三.3 要求有**显式的回绕用例**。
+> **修正说明（2026-11-28）**：本节原先写「计数器只递增低 16 位（mod 2^16），
+> 高 96 位固定为 IV」，并说「两者在第 65536 个包之后分道扬镳」，
+> 还要求「显式的回绕用例」。**那三条都不成立**：
+> - RFC 3711 §4.1.1 的 AES-CM 计数器**本来就是 128 位递增**
+>   （`E(k,IV) || E(k,IV+1 mod 2^128) || ...`）；
+> - 「mod 2^16」约束的是**同一 IV 下最多 2^16 块**（§4.1.1 的密钥流复用防护），
+>   针对**加密 RTP 负载**，不是 PRF；
+> - PRF 只派生 1~2 个块，且 `key_derivation_rate = 0` 时**只派生一次**，
+>   计数器与包序号**无关**。
+>
+> 所以「回绕用例」**测不到它想测的东西** —— 它会永远通过，
+> 却证明不了任何事。**已替换为「PRF 与包序号无关」用例**（见 §目标 6）。
+> 详见 ADR-081 §附录 A.4。
 
 **label 分配**（RFC 3711 §4.3.3）：
 
@@ -251,20 +303,52 @@ RFC 3711 要的是**只有低 16 位 mod 2^16 递增**，高 96 位固定为 IV�
 |---|---|---|
 | 加密密钥 `k_e` | `0x00` | 16 |
 | 认证密钥 `k_a` | `0x01` | 16（AEAD 下不需要单独派生，但保留定义） |
-| 加盐密钥 `k_s` | `0x02` | 14 |
+| 加盐密钥 `k_s` | `0x02` | **12** |
 
 AEAD 套件下 `k_a` 不参与（GCM 自带认证），但 `k_s` 需要。
 
+> **`n_s` 从 14 改成 12 的原因**：master salt 是 **12 字节**（ADR-081 §1
+> 的修正记录），而 `k_s` 是从 master salt 派生的**同长度**会话 salt。
+> RFC 7714 Table 2：AEAD_AES_128_GCM 的 `cipher_salt_length` = 96 bits。
+> GCM 的 12 字节 nonce 直接由 12 字节 salt 异或得到，
+> **salt 必须是 12 字节**。
+> 这同时意味着 **DTLS 侧的密钥导出长度要变**（见 §设计 五）。
+
 ### 四、GCM nonce 与 AAD（ADR-081 §4）
 
-```
-nonce（12 字节）= k_s XOR (SSRC << 64) XOR (packet_index << 16)
-```
-其中 `packet_index` 是 48 位的 `ROC || SEQ`（RFC 3711 §3.3.1）。
-结构与 RFC 7714 §9.1 的 AES-128-GCM 一致。
+**SRTP nonce（RFC 7714 §8.1）**：
 
-- **AAD**：RTP 头（含 CSRC 列表，但不含加密部分）——RFC 7714 §9.1。
-- **RTCP**：按 RFC 7714 §9.2，SRTCP 的 `E || SRTCP index` 参与 nonce/AAD 构造。
+```
+nonce（12 字节）= salt[12] XOR (0x0000 || SSRC[4] || ROC[4] || SEQ[2])
+```
+
+即：2 字节 0、4 字节 SSRC、4 字节 ROC、2 字节 SEQ，
+逐字节 XOR 到 12 字节 salt 上。
+
+> **修正说明（2026-11-28）**：本节原先写
+> `nonce = k_s XOR (SSRC << 64) XOR (packet_index << 16)`，
+> 并称「结构与 RFC 7714 §9.1 的 AES-128-GCM 一致」。
+> **那个公式是 RFC 3711 §4.1.1 的 AES-CM IV 公式，不是 GCM 的。**
+> 用错公式会让 **SEQ 不参与 nonce**（低 16 位恒为 0），
+> 同一 ROC 下的 65536 个包只靠 32 bit 区分 nonce ——
+> **GCM 的密钥流复用**，是静默削弱保护强度，不是互通问题。
+>
+> 用 RFC 7714 §16 的官方测试向量实算：
+> salt = `517569642070726f2071756f`，SSRC = `5501a0b2`，SEQ = `f17b`
+> - RFC 7714 §8.1 公式 → `51 75 3c 65 80 c2 72 6f 20 71 84 14` ✅ 与 RFC 印出的一致
+> - 原公式 → `04 74 c9 d6 20 70 72 6f d1 0a 75 6f` ❌
+>
+> 详见 ADR-081 §附录 A.6。
+
+**SRTCP nonce（RFC 7714 §9.1）**：
+
+```
+nonce（12 字节）= salt[12] XOR (0x0000 || SSRC[4] || 0x0000 || E_bit || SRTCP_index[31])
+```
+
+`E_bit` 是 SRTCP 的加密标志，**位于第 9 字节的最高位**。
+
+- **AAD**：RTP 头（含 CSRC 列表，但不含加密部分）——RFC 7714 §8.1。
 - **tag**：128 bit。
 
 **ROC / rollover**：SRTP 的 48 位包索引含 ROC（rollover counter）。
@@ -281,9 +365,9 @@ libsrtp 后端已经处理了 ROC（`current_roc()` 在 seam 上），
 |---|---|---|
 | V1 PRF 结构 | 用 **AES-CM PRF**（RFC 3711 §4.3.3）跑同一组输入，与 §三 的取位规则逐字节比对 | 证明「结构」与 RFC 一致 |
 | V2 SM4 PRF | 上述输入换成 SM4-CTR PRF，钉死期望输出 | 证明 SM4 侧实现符合本规格 |
-| V3 计数器回绕 | 连续派生跨越第 65536 个计数器值，断言低 16 位回绕、高 96 位不变 | **显式回绕用例** |
+| V3 PRF 与包序号无关 | `key_derivation_rate = 0` → `r` 恒为 0 → 派生只做一次；连续 protect 多个包后，派生出的 session key 不变 | **取代原「计数器回绕」用例**（见 §三 的修正说明） |
 | V4 RTP 往返 | SM4-GCM protect → unprotect 恒等；改一个 tag 字节 → unprotect 失败 | 往返 + 拒错 tag |
-| V5 nonce 构造 | 已知 SSRC / index → 钉死 nonce 字节 | nonce 构造正确 |
+| V5 nonce 构造 | 用 RFC 7714 §16.1 的官方向量做**同构对照**（salt `517569642070726f2071756f`、SSRC `5501a0b2`、SEQ `f17b` → IV `51753c6580c2726f20718414`），把 AES-GCM 换成 SM4-GCM | nonce 构造正确（**与 RFC 向量同构**，不是自洽往返） |
 | V6 RTCP | SRTCP index / E 域参与构造 | RTCP 路径独立 |
 | V7 fail-open 已死 | `to_libsrtp_profile(Sm4Gcm) == UINT32_MAX`，且 libsrtp 后端对 id 4 返回失败 | fail-open 消失 |
 | V8 保留值 | `to_libsrtp_profile(CryptoSuite::Sm4Gcm) == UINT32_MAX` | 契约一致 |
@@ -343,11 +427,13 @@ libsrtp 后端已经处理了 ROC（`current_roc()` 在 seam 上），
 10. **V1**：PRF 的取位规则与 RFC 3711 §4.3.3 的 AES-CM PRF
     **逐字节同构**（用 AES 跑同一组输入作对照）。
 11. **V2**：SM4 PRF 的钉死向量通过。
-12. **V3**：**显式的计数器回绕用例**通过——
-    低 16 位回绕、高 96 位不变。
-13. PRF **不使用** GmSSL 的 `sm4_ctr_encrypt_blocks` 作为
-    「带 SRTP 语义」的调用（计数器递增自己写）；
-    单元测试能区分「全 128 位递增」与「mod 2^16 递增」两种实现。
+12. **V3**：**「PRF 与包序号无关」用例**通过——
+    `key_derivation_rate = 0` 时 `r` 恒为 0，连续多个包派生出的
+    session key 完全相同。
+13. PRF 的 **IV 固定为 `x * 2^16`**（低 16 位恒为 0），
+    **不使用** GmSSL 的 `sm4_ctr_encrypt_blocks` 作为「带 SRTP 语义」的调用
+    （初始 counter 自己填、块自己取）；
+    单元测试能区分「IV = x * 2^16」与「IV = x」两种实现。
 
 ### 四、加解密行为
 

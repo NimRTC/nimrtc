@@ -13,7 +13,9 @@
 | **`v1.4.0` tag** | **not cut — held** (owner decision, 2026-11-26) |
 | **Current git tags matching `v1.4*`** | none |
 | **Released line** | `v1.3.1` (the last tag on this repository) |
-| **`version/v3` branch** | still receiving merges — the hold is on the *tag*, not the branch |
+| **`version/v3` branch** | delivered into `feat/v14-turn-tls` — the hold is on the *tag*, not on the branch |
+| **`version/v5` branch** | delivered into `feat/v14-turn-tls` on 2026-11-28 (tag `plan-1795166129234/v5`) — carries A3, A4, A5 |
+| **zelto version tags** | `plan-1795166129234/v3`, `plan-1795166129234/v5` — zelto's *version addresses* (ADR-110), **not** release tags |
 
 ## The three gates (all must hold)
 
@@ -21,7 +23,7 @@ From `docs/plan/v1.4-plan.md` §11.2.  They are independent.
 
 | Gate | Requirement | Status |
 |---|---|---|
-| **A** | The supplementary items (§11.4, A1–A8) are developed, each via a frozen slice merged into `version/v3` | open — enumerated 2026-11-26, **no slice started** |
+| **A** | The supplementary items (§11.4, A1—A8) are developed, each via a frozen slice merged into the current version branch | open — **three of eight closed** (A3, A4, A5 — delivered on `version/v5`, 2026-11-28); A1, A2, A6, A7, A8 open |
 | **B** | M3's evidence exists (real-device real-NAT D7 call; archived two-machine run; no E/S/Q regression) | open — two items still open |
 | **C** | `RELEASING.md` §3.3 + `scripts/check-release-freeze.sh` pass | not started — M2's seven-day window makes the earliest cut **2026-12-08** |
 

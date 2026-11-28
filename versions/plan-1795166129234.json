@@ -476,13 +476,7 @@
           "module": "引擎 (engine)",
           "title": "A8: 引擎侧 srtp_profile 配置面（公开面扩大，单独评审）",
           "writes": [
-            "src/engine/include/nimrtc/engine/engine.hpp",
-            "src/engine/src/engine_transport.cpp",
-            "src/engine/src/transport_manager.cpp",
-            "src/modules/dtls/backends/gmssl/**",
-            "tests/acceptance/v1-gm-srtp-profile/**",
-            "specs/slices/v1-gm-srtp-profile.md",
-            "CHANGELOG.md"
+            "src/modules/dtls/include/nimrtc/dtls/dtls_types.hpp"
           ],
           "specPath": "specs/slices/v1-gm-srtp-profile.md",
           "state": "draft"

@@ -445,7 +445,7 @@
         }
       ],
       "integrationTestDir": "tests/version/v5",
-      "status": "planned",
+      "status": "integrated",
       "baseCommit": "6b88cbb7"
     }
   ],

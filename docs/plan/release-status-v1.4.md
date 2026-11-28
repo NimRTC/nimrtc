@@ -15,6 +15,7 @@
 | **Released line** | `v1.3.1` (the last tag on this repository) |
 | **`version/v3` branch** | delivered into `feat/v14-turn-tls` — the hold is on the *tag*, not on the branch |
 | **`version/v5` branch** | delivered into `feat/v14-turn-tls` on 2026-11-28 (tag `plan-1795166129234/v5`) — carries A3, A4, A5 |
+| **`version/v6` branch** | **planned** (`dependsOn: v5`) — carries the remaining five: A1, A2, A6+A7, A8.  Not started; specs written, `zelto check` green |
 | **zelto version tags** | `plan-1795166129234/v3`, `plan-1795166129234/v5` — zelto's *version addresses* (ADR-110), **not** release tags |
 
 ## The three gates (all must hold)
@@ -23,7 +24,7 @@ From `docs/plan/v1.4-plan.md` §11.2.  They are independent.
 
 | Gate | Requirement | Status |
 |---|---|---|
-| **A** | The supplementary items (§11.4, A1—A8) are developed, each via a frozen slice merged into the current version branch | open — **three of eight closed** (A3, A4, A5 — delivered on `version/v5`, 2026-11-28); A1, A2, A6, A7, A8 open |
+| **A** | The supplementary items (§11.4, A1—A8) are developed, each via a frozen slice merged into the current version branch | open — **three of eight closed** (A3, A4, A5 — delivered on `version/v5`, 2026-11-28).  The remaining five are on **`version/v6`** (`dependsOn: v5`), **all four slices have written specs and pass `zelto check`**, but none is frozen yet |
 | **B** | M3's evidence exists (real-device real-NAT D7 call; archived two-machine run; no E/S/Q regression) | open — two items still open |
 | **C** | `RELEASING.md` §3.3 + `scripts/check-release-freeze.sh` pass | not started — M2's seven-day window makes the earliest cut **2026-12-08** |
 
@@ -63,6 +64,31 @@ namespaced by plan), not a release tag.  It points at `a2bb408c`, the
 `version/v3` tip at the moment of that ship.  It is deliberately *not*
 re-pointed at later tips: it records which commit was shipped, the same
 way the event does.
+
+## Why Gate A's remaining five produced an ADR
+
+A6/A7/A8 could not be written as ordinary slices, because **the thing
+they implement does not exist yet in any standard.**
+
+The SRTP protection profiles are registered with IANA
+(<https://www.iana.org/assignments/srtp-protection/>).  That registry
+carries the AES-CM family, the AES-GCM family (RFC 7714), DOUBLE_AEAD
+(RFC 8723) and the ARIA family (RFC 8269).  **SM4-GCM is not in it.**
+RFC 8269 is the closest precedent, and its own method is to define an
+ARIA-CTR PRF and reuse the AES-GCM shape.
+
+So A6 is not "implement a known profile" — it is **define** one, and
+[`ADR-081`](../../docs/adr/ADR-081-sm4-gcm-srtp-profile.md) is where
+that definition lives: the SM4-CTR PRF (hand-written mod-2^16 counter,
+because GmSSL's is full-128-bit and diverges at packet 65536), the
+128-bit GCM tag, the `SRTP_SM4_GCM` wire name (NimRTC's own, **not**
+IANA-registered), and the seam id `kSm4Gcm = 4`.
+
+**ADR-081's first open question is not a documentation detail**: it asks
+who the interop counterpart is.  Until that is answered, A7's vectors
+prove that **our implementation agrees with itself** — they do not prove
+interoperability with any third-party national-crypto product, and
+neither the `CHANGELOG` nor the slice spec may say they do.
 
 ## If you are about to cut a tag
 

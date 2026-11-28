@@ -445,8 +445,9 @@
         }
       ],
       "integrationTestDir": "tests/version/v5",
-      "status": "integrated",
-      "baseCommit": "6b88cbb7"
+      "status": "delivered",
+      "baseCommit": "6b88cbb7",
+      "tag": "plan-1795166129234/v5"
     }
   ],
   "status": "confirmed",

@@ -172,6 +172,30 @@ endif()
 # the audio-device module links it PRIVATE, so a static downstream consumer
 # that chains `nimrtc_audio_device` needs the `Pa_*` symbols on the final
 # link line.  The archive is installed by cmake/NimRTCInstall.cmake §2b.
+#
+# `nimrtc_vendor_dav1d` and `nimrtc_vendor_libsamplerate` belong here for
+# the same reason, and were MISSING until 2026-11-28:
+#
+#   - dav1d: the av1 module links it PRIVATE, so a consumer that chains
+#     `nimrtc_av1` needs the `dav1d_*` symbols on the final link line.
+#     Without it a downstream host fails with 8 unresolved externals
+#     (dav1d_open, dav1d_data_create, ...).
+#   - libsamplerate: the audio-device module links it PRIVATE, so a
+#     consumer that chains `nimrtc_audio_device` needs the `src_*`
+#     symbols.  Without it: 5 unresolved externals.
+#
+# `yuv` is upstream libyuv's own archive name (the wrapper's NimRTC
+# target is INTERFACE and links upstream's `yuv`), so it is chained under
+# that name.  The video-frame module links it PRIVATE, so a consumer that
+# chains `nimrtc_video_frame` needs `I420Scale`.  Without it: 1
+# unresolved external.
+#
+# `SvtAv1Enc` is upstream SVT-AV1's own archive name (the wrapper's
+# NimRTC target is INTERFACE and links upstream's `SvtAv1Enc`).  The
+# av1 module links the wrapper PRIVATE, so a consumer that chains
+# `nimrtc_av1` needs the `SvtAv1Enc*` symbols.  Upstream installs the
+# archive through its OWN install() rules, so it is not installed by
+# cmake/NimRTCInstall.cmake -- but it still has to be chained here.
 set(_nimrtc_vendor_names
   opus
   srtp3
@@ -180,6 +204,10 @@ set(_nimrtc_vendor_names
   msquic
   msquic_platform
   nimrtc_vendor_portaudio
+  nimrtc_vendor_dav1d
+  nimrtc_vendor_libsamplerate
+  yuv
+  SvtAv1Enc
 )
 foreach(_vname IN LISTS _nimrtc_vendor_names)
   unset(_nimrtc_vendor_path)

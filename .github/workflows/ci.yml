@@ -171,6 +171,27 @@ jobs:
         shell: pwsh
         run: python tools/check_v15_plan_status.py
 
+      # The install tree's *vendored* closure — the second half of
+      # check_install_tree_module_closure.py, which covers the `nimrtc_*`
+      # module archives.  The vendored third-party archives are a
+      # separate closure (the module-closure tool deliberately excludes
+      # the `vendor` namespace), and until 2026-11-28 nothing checked
+      # it: three vendored archives (dav1d, libsamplerate, libyuv's
+      # `yuv`) were linked PRIVATE by their modules but neither
+      # installed nor chained, so a downstream host linking
+      # `nimrtc::engine` from the installed bundle hit LNK2019.
+      #
+      # Same pair of steps as the two plan checkers above: the
+      # self-test first (so the checker cannot silently pass
+      # everything), then the report.
+      - name: Check the install tree's vendored closure
+        shell: pwsh
+        run: python tools/check_install_tree_vendor_closure.py --self-test
+
+      - name: Report the install tree's vendored closure
+        shell: pwsh
+        run: python tools/check_install_tree_vendor_closure.py
+
       - name: API freeze — per-symbol classification
         # Every namespace-scope symbol in a public header must carry a
         # NIMRTC_API_STABLE / NIMRTC_API_UNSTABLE marker (ADR-015

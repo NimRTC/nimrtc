@@ -201,7 +201,24 @@ unset(_short)
 # Pa_OpenStream, Pa_StartStream, ...).  The audio-device module links the
 # vendor target PRIVATE, so the archive belongs on the consumer's final
 # link line exactly like the other vendored archives.
-foreach(_vtgt opus nimrtc_vendor_portaudio)
+#
+# `nimrtc_vendor_dav1d` and `nimrtc_vendor_libsamplerate` are the same
+# shape again, and they were MISSING here until 2026-11-28:
+#
+#   - dav1d: the wrapper compiles upstream's sources directly (upstream
+#     ships a Meson build, not CMake), so it has no upstream install()
+#     rules.  Without it the bundle ships `nimrtc_av1.lib` -- which
+#     carries the dav1d decoder object -- with no `dav1d_*` symbols
+#     behind it, and a downstream host linking `nimrtc::engine` fails
+#     with 8 unresolved externals (dav1d_open, dav1d_data_create,
+#     dav1d_data_unref, dav1d_get_picture, dav1d_send_data,
+#     dav1d_default_settings, dav1d_close, dav1d_picture_unref).
+#   - libsamplerate: likewise compiled from upstream's sources by the
+#     wrapper, so likewise no upstream install() rules.  Without it the
+#     bundle's `nimrtc_audio_device.lib` misses 5 externals
+#     (src_new, src_delete, src_get_name, src_process, src_set_ratio).
+foreach(_vtgt opus nimrtc_vendor_portaudio nimrtc_vendor_dav1d
+               nimrtc_vendor_libsamplerate)
   if(TARGET "${_vtgt}")
     get_target_property(_vtype "${_vtgt}" TYPE)
     if(_vtype STREQUAL "STATIC_LIBRARY")
@@ -212,6 +229,17 @@ foreach(_vtgt opus nimrtc_vendor_portaudio)
   endif()
 endforeach()
 unset(_vtgt)
+
+# `yuv` is upstream libyuv's OWN archive name: the wrapper's NimRTC
+# target is INTERFACE and links upstream's `yuv` target (upstream
+# creates both `yuv` and `yuv_shared`, and the wrapper only wants the
+# static one).  The wrapper suppresses upstream's install() rules -- it
+# needs EXCLUDE_FROM_ALL on the upstream directory -- so without this
+# the bundle's `nimrtc_video_frame.lib` misses `I420Scale`.
+if(TARGET yuv)
+  install(TARGETS yuv
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+endif()
 
 # --- 2c. WebRTC APM prebuilt archives ----------------------------------------
 # The APM is prebuilt out-of-tree with Meson and has no upstream install()

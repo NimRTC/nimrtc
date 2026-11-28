@@ -1489,6 +1489,36 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   config, and the Windows system-lib list gains `dsound` and `uuid` — the
   DirectSound backend and the COM GUIDs the WASAPI / MME glue read.
 
+- **The install tree ships the *other* vendored archives too (slice
+  `v1-install-tree-vendor-closure`).**  The module-closure slice
+  (ADR-041) made the **module** archives a verified fact, and its
+  changelog entry already said the quiet part out loud: "the closure is
+  not only module archives — a closure module's own *private* libraries
+  are lost the same way."  That sentence named the **system** libraries
+  (the Media Foundation group, `ole32`, `d3d11` / `dxgi`), but the
+  **third-party vendored** half was lost the same way — and **nothing
+  checked it**, because `check_install_tree_module_closure.py`
+  deliberately excludes the `vendor` namespace (it is not a module
+  archive).  Three vendored archives were therefore neither installed
+  nor chained: `nimrtc_vendor_dav1d` (the av1 module links it PRIVATE),
+  `nimrtc_vendor_libsamplerate` (the audio-device module links it
+  PRIVATE) and `yuv` — upstream libyuv's *own* archive name, which the
+  wrapper reaches through an INTERFACE target and whose upstream
+  `install()` rules the wrapper suppresses.  The staged bundle shipped
+  `nimrtc_av1.lib`, `nimrtc_audio_device.lib` and `nimrtc_video_frame.lib`
+  with 14 symbols dangling behind them (8 × `dav1d_*`, 5 × `src_*`,
+  `I420Scale`), so a downstream host linking `nimrtc::engine` failed with
+  LNK2019 — the binaries were there, the symbols were not.  The archives
+  are now installed alongside `opus` and chained by the installed config,
+  and `SvtAv1Enc` (upstream SVT-AV1's own archive, which upstream
+  installs itself) is chained too.  `tools/check_install_tree_vendor_closure.py`
+  computes the vendored closure from the repo tree alone — reading the
+  `nimrtc_link_*` helper calls, which is the only place a module's
+  vendored dependency is written down — and fails the CI when an archive
+  is installed but not chained, or chained but not installed; its pinned
+  self-test proves it can fail, not just pass.  A vendor whose submodule
+  is absent contributes no archive and is not a false alarm.
+
 - **The install tree now links a video host (`slice v1-install-tree-video-deps`,
   ADR-038).**  The staged bundle (installed by `cmake --install` and consumed
   via `find_package(NimRTC REQUIRED CONFIG)` + `nimrtc::engine`) used to drop

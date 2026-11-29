@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Check the v1.5 plan's claims against the tree.
+"""Check the v1.4.x plan's claims against the tree.
 
-`docs/plan/v1.5-plan.md` section 10 lists the claims as a verification
+`docs/plan/v1.4x-loss-layers-plan.md` section 10 lists the claims as a verification
 table.  Each row is a `git grep` a person is meant to run by hand, and
 hand-run checks drift: the tree moves, the plan does not, and the next
 reader follows a table that describes a tree that no longer exists.
@@ -22,10 +22,10 @@ The discipline is the one `tools/check_v14_plan_status.py` established:
     "present".  It deliberately does NOT pin any row's current value.
 
 Usage:
-    python tools/check_v15_plan_status.py            # the report
-    python tools/check_v15_plan_status.py --json
-    python tools/check_v15_plan_status.py --strict   # non-zero on STALE
-    python tools/check_v15_plan_status.py --self-test
+    python tools/check_v14x_plan_status.py            # the report
+    python tools/check_v14x_plan_status.py --json
+    python tools/check_v14x_plan_status.py --strict   # non-zero on STALE
+    python tools/check_v14x_plan_status.py --self-test
 
 Same flags, same meanings as `check_v14_plan_status.py`.  The two used
 to differ -- `--json` and `--strict` here, neither there -- which meant
@@ -45,7 +45,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PLAN = ROOT / "docs" / "plan" / "v1.5-plan.md"
+PLAN = ROOT / "docs" / "plan" / "v1.4x-loss-layers-plan.md"
 
 # A plan row that marks an item CLOSED, in any of the write shapes the
 # plan uses: the id cell (bare or **bold**), any number of middle cells,
@@ -118,11 +118,11 @@ def closed_items(text: str) -> set[str]:
 #   expect "present" -- the pattern must be found
 #
 # The order follows section 10 of the plan.  The rows below are the
-# baseline state (v1.5 has not started), so most expect "absent"; the
-# "F" rows are the foundations v1.5 builds on and must stay "present".
+# baseline state (the 1.4.x line has not started), so most expect "absent"; the
+# "F" rows are the foundations this plan builds on and must stay "present".
 
 PROBES: list[tuple[str, str, str, str, str]] = [
-    # -- F: foundations (already in the tree; not v1.5's work) ----------
+    # -- F: foundations (already in the tree; not this plan's work) ----------
     ("F", "the RTX module parses the RFC 4588 payload", "present",
      "src/modules/rtx", r"ParsedPayload"),
     ("F", "the video RTX negotiation is wired", "present",
@@ -407,7 +407,7 @@ def main() -> int:
             "rows": [ln.strip() for ln in lines],
         }, indent=2))
     else:
-        print("v1.5 plan status -- %d claim(s) checked against the tree"
+        print("v1.4.x plan status -- %d claim(s) checked against the tree"
               % len(lines))
         for line in lines:
             print(line)
@@ -418,7 +418,7 @@ def main() -> int:
                 print("  - %s" % row)
             print()
             print("The plan's section 10 describes a tree that has moved")
-            print("on.  Flip the row (docs/plan/v1.5-plan.md) or the next")
+            print("on.  Flip the row (docs/plan/v1.4x-loss-layers-plan.md) or the next")
             print("reader follows a table that is not true.")
 
     if stale and args.strict:

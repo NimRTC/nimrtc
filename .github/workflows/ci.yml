@@ -151,11 +151,11 @@ jobs:
         shell: pwsh
         run: python tools/check_v14_plan_status.py
 
-      # The v1.5 plan's table, executed the same way.  It starts with
-      # the baseline state (v1.5 has not started), so every row is
-      # `ok` today; the point of running it now is that the checker's
-      # own machinery -- and its ability to speak -- is proven before
-      # the rows that will change are written.
+      # The 1.4.x plan's table, executed the same way.  It starts with
+      # the baseline state (the 1.4.x line has not started), so every
+      # row is `ok` today; the point of running it now is that the
+      # checker's own machinery -- and its ability to speak -- is proven
+      # before the rows that will change are written.
       #
       # The two checkers are a pair, and this pair of steps is the same
       # pair as v1.4's above: same flags (`--self-test`, then the plain
@@ -163,13 +163,68 @@ jobs:
       # had a `--json`/`--strict` surface, so "the plan is checked in
       # CI" meant two different things depending on which plan was
       # meant.
-      - name: Check the v1.5 plan's checker
+      #
+      # (This plan used to be called the "v1.5 plan"; it was renamed
+      # on 2026-11-29 when the owner decided there is no 1.5 line --
+      # see the cross-document gate below.)
+      - name: Check the 1.4.x plan's checker
         shell: pwsh
-        run: python tools/check_v15_plan_status.py --self-test
+        run: python tools/check_v14x_plan_status.py --self-test
 
-      - name: Report the v1.5 plan's status
+      - name: Report the 1.4.x plan's status
         shell: pwsh
-        run: python tools/check_v15_plan_status.py
+        run: python tools/check_v14x_plan_status.py
+
+      # The *cross-document* gate.  The two checkers above each probe
+      # one document against the tree; neither can see that the two
+      # documents disagree with each other -- and on 2026-11-28 they
+      # did, in two ways that neither checker could catch:
+      #
+      #   * `v1.4-plan.md` 11.4.1 said A2 = AudioPipeline and A3 =
+      #     RtcpProcessor; the other plan said the opposite.  The same
+      #     two letters meant two different things in two documents.
+      #   * `v1.4-plan.md` held the `v1.4.0` tag on Gate A (A1--A8
+      #     merged), while the other plan scheduled A1--A4 into a
+      #     release that only starts *after* `v1.4.0` is published.
+      #     The tag could never be cut and the other plan could never
+      #     start -- a deadlock that no single-document check sees.
+      #
+      # `check_plan_line_consistency.py` compares the three documents
+      # against each other: same id -> same item, items the tag waits
+      # for are not scheduled after the tag, and no item has two
+      # owners.  Its self-test uses synthetic corpora with known
+      # answers, and the mutation test re-introduces the real
+      # 2026-11-28 contradiction into a copy of the tree and requires
+      # the checker to say FAIL -- a checker that only passes on a
+      # healthy tree might always pass.
+      #
+      # This one *is* a gate: the contradiction it looks for is a
+      # deadlock, not a stale prose claim, and a deadlock cannot be
+      # fixed by "noting it in the plan" -- the release simply stops.
+      - name: Check the plan documents against each other
+        shell: pwsh
+        run: python tools/check_plan_line_consistency.py --self-test
+
+      - name: Self-test the cross-document plan gate
+        shell: pwsh
+        run: python tools/check_plan_line_consistency.py --strict
+
+      - name: Prove the cross-document plan gate can fail
+        shell: pwsh
+        run: python tools/check_plan_line_consistency_mutation.py
+
+      # The acceptance file gets the same treatment.  An acceptance file
+      # whose assertions cannot fail is worse than no acceptance file: it
+      # reads as coverage.  So the real 2026-11-28 contradiction is
+      # re-introduced into a scratch copy of the three plan documents and
+      # the acceptance run is required to go red.
+      - name: Self-test the plan-reconciliation acceptance file
+        shell: pwsh
+        run: python tools/check_plan_line_acceptance_selftest.py
+
+      - name: Run the plan-reconciliation acceptance
+        shell: pwsh
+        run: node --test tests/acceptance/v1-plan-line-reconciliation/acceptance.test.cjs
 
       # The install tree's *vendored* closure — the second half of
       # check_install_tree_module_closure.py, which covers the `nimrtc_*`

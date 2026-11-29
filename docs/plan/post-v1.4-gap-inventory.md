@@ -23,19 +23,29 @@
 
 ## 0. 摘要与勘误
 
-> **✅ 2026-11-26：§5.2 / §6 / §7.2.4 / §10 的「v1.5 候选」已经逐条落位。**
-> 它们没有全进 `1.5.0`：`VideoPipeline` / `RtcpProcessor` 在 `1.5.0`，
-> `AudioPipeline`（依赖 v1.4 D1）、`TransportManager`（依赖 v1.4 N2–N3）、
-> 国密 SRTP、AV1 软编、dav1d 默认值、生产就绪判据在 **`1.5.x`**。
-> 划分的理由与验收见 **`docs/plan/v1.5-plan.md` §8**——本文各表保留原文不动，
-> 以它为准排期。
+> **✅ 2026-11-29（owner 决策）：§5.2 / §6 / §7.2.4 / §10 的归属已经逐条落位。**
+> **四个协作类（`VideoPipeline` / `AudioPipeline` / `RtcpProcessor` /
+> `TransportManager`）与国密 SRTP 四项全部是 `1.4` 线补充项**
+> —— `docs/plan/v1.4-plan.md` §11.4.1 的 **A1–A8**，也就是 **`v1.4.0` 打
+> tag 的 Gate A**（见 `docs/plan/release-status-v1.4.md`）。
+> **没有 `1.5` 线**：FEC / simulcast（RED / FEC / 分层 / SVC）走 **`1.4.x`**
+> 后续小版本，规划见 **`docs/plan/v1.4x-loss-layers-plan.md`**。
+> AV1 软编（V2）、dav1d 默认值（V3）、生产就绪判据（V4）同样落在 `1.4.x`。
 >
-> **同日补充的勘误。** §10 把 `§5.2.1 / §5.2.3`（`VideoPipeline` / `RtcpProcessor`）
-> 与国密 SRTP 排进同一个「v1.5.0 候选」行，v1.5 计划把它们拆开了：
-> 前两者是 **`1.5.0` 的 A1 / A2**，国密 SRTP 是 **`1.5.x` 的 V1**。
-> 另外本文 **§4 漏了 OHOS 之外的一项外部阻塞**——`amf_av1_encoder.cpp` 的
+> **本节 2026-11-26 的旧勘误已作废。** 那次勘误把 `VideoPipeline` /
+> `RtcpProcessor` 排进 `1.5.0`、其余排进 `1.5.x`，依据是当时的
+> 「v1.5 计划」。owner 已裁定：**没有 `1.5` 线**，四个协作类是 tag **之前**
+> 的工作。旧文保留在下面，但**以本段为准**。
+>
+> **编号也统一了。** 今天的编号是 v1.4 计划 §11.4.1 的那一份：
+> **A1 = `VideoPipeline`、A2 = `AudioPipeline`、A3 = `RtcpProcessor`、
+> A4 = `TransportManager`、A5–A8 = 国密 SRTP**。2026-11-26 那次勘误引用的
+> 「`1.5.0` 的 A1 / A2」用的是**另一份编号**（A2 是 `RtcpProcessor`），
+> 已被本段取代。
+>
+> **另外本文 §4 漏了 OHOS 之外的一项外部阻塞**——`amf_av1_encoder.cpp` 的
 > 编码器本体需要一块 AMD VCN 3.0/4.0 机器才能验证，树内无法关闭；
-> v1.5 计划 §9 已把它记入「阻塞」。
+> `v1.4x-loss-layers-plan.md` §9 已把它记入「阻塞」。
 
 ### 0.1 一句话结论
 
@@ -454,15 +464,24 @@ README 明确：
 
 | # | 缺口 | 风险 | 建议归属 |
 |---|---|---|---|
-| 5.2.1 | `VideoPipeline` 协作类 | 中（视频路径回归面大） | **1.4 线补充项**（`v1.4-plan.md` §11.4.1 A1），独立 PR |
-| 5.2.2 | `AudioPipeline` 协作类 | 中（与 §1 的音频接线耦合） | **1.4 线补充项**（A2）。§1 已完成，前置已满足 |
-| 5.2.3 | `RtcpProcessor` 协作类 | 中（RTCP 反馈闭环） | **1.4 线补充项**（A3），独立 PR |
-| 5.2.4 | `TransportManager` 协作类 | 中（与 N1–N3 网络轨耦合） | **1.4 线补充项**（A4）。N1–N3 已落地，前置已满足 |
+<!-- plan-table: gap-map -->
+| # | 缺口 | 级别 | 归属 |
+|---|---|---|---|
+| **A1** | 5.2.1 `VideoPipeline` 协作类 | 中（视频路径回归面大） | **1.4 线补充项**（`v1.4-plan.md` §11.4.1 **A1**），独立 PR |
+| **A2** | 5.2.2 `AudioPipeline` 协作类 | 中（与 §1 的音频接线耦合） | **1.4 线补充项**（**A2**）。§1 已完成，前置已满足 |
+| **A3** | 5.2.3 `RtcpProcessor` 协作类 | 中（RTCP 反馈闭环） | **1.4 线补充项**（**A3**），独立 PR |
+| **A4** | 5.2.4 `TransportManager` 协作类 | 中（与 N1–N3 网络轨耦合） | **1.4 线补充项**（**A4**）。N1–N3 已落地，前置已满足 |
 
-> **2026-11-26 归属变更**：本节初稿把这四项列为「v1.5，独立 PR」。
+> **2026-11-26 / 2026-11-29 归属变更**：本节初稿把这四项列为「v1.5，独立 PR」。
 > owner 已决定把它们收进 **1.4 线**作为补充项（`docs/plan/v1.4-plan.md`
 > §11.4.1）。四项都**无外部依赖**，两个前置（§1 音频接线、N1–N3 网络轨）
 > 均已在 v1.4 内落地。**版本号不抬高**：这些工作仍落在 `1.4.x` 上。
+>
+> **2026-11-29 复核**：owner 进一步裁定**没有 `1.5` 线**，因此这四项是
+> **`v1.4.0` tag 之前**的工作（Gate A），而不是 tag 之后的 `1.5.x`。
+> §0 的旧勘误（把它们排在 `1.5.0`）已作废。编号以 §11.4.1 为准：
+> **A1 `VideoPipeline` / A2 `AudioPipeline` / A3 `RtcpProcessor` /
+> A4 `TransportManager`**。
 
 > **排序建议**：`VideoPipeline` 和 `RtcpProcessor` 相对独立，可先做；
 > `AudioPipeline` 应排在 §1 音频接线之后（否则要搬两次）；
@@ -532,10 +551,10 @@ README 明确：
 
 | # | 缺口 | 落点 | 备注 |
 |---|---|---|---|
-| 6.3.1 | `SecuritySuite` 无 SM4-GCM 枚举值 | `src/modules/srtp/include/nimrtc/srtp/srtp.hpp` | **增量改动**（加枚举值），不是破坏性 → 属 `MINOR` 级但**落在 `1.4.x`**（`1.4.0` 未发布，见 §11.6） |
-| 6.3.2 | 无 SM4-GCM SRTP 后端实现 | `src/modules/srtp/`（新 backend 子目录） | 需 GmSSL 的 SM4-GCM SRTP profile |
-| 6.3.3 | 无 SM4-GCM 的 SRTP 测试向量 / 互通证明 | `src/modules/srtp/tests/` | 与 6.3.2 同一个 PR |
-| 6.3.4 | 引擎无「国密 SRTP profile」的配置面 | `EngineConfig` | 与 v1.4 D6 的 connectivity profile 并列 |
+| 6.3.1 | `SecuritySuite` 无 SM4-GCM 枚举值 | `src/modules/srtp/include/nimrtc/srtp/srtp.hpp` | **增量改动**（加枚举值），不是破坏性 → 属 `MINOR` 级但**落在 `1.4.x`**（`1.4.0` 未发布，见 §11.6）—— 归属 **`v1.4-plan.md` §11.4.1 的 A5** |
+| 6.3.2 | 无 SM4-GCM SRTP 后端实现 | `src/modules/srtp/`（新 backend 子目录） | 需 GmSSL 的 SM4-GCM SRTP profile —— 归属 **A6** |
+| 6.3.3 | 无 SM4-GCM 的 SRTP 测试向量 / 互通证明 | `src/modules/srtp/tests/` | 与 6.3.2 同一个 PR —— 归属 **A7** |
+| 6.3.4 | 引擎无「国密 SRTP profile」的配置面 | `EngineConfig` | 与 v1.4 D6 的 connectivity profile 并列 —— 归属 **A8** |
 
 ---
 
@@ -611,7 +630,8 @@ embedded Linux aarch64 三种形态，但每一项的 DoD 都散落在各自的�
 | **已闭合（原「v1.4 内部」）** | §3.2.1–3.2.3（macOS install + 下游证明） | ✅ N9 已做 |
 | **已闭合（原「v1.4 内部」）** | §1.2.1–1.2.6（音频设备层接线） | ✅ D1 已做（ADR-029） |
 | **已闭合（原「v1.5.0 候选」）** | §2.4.2（AV1 软件编码） | ✅ 已实现 |
-| **1.4 线补充项（见 v1.4-plan §11.4.1）** | §5.2.1–5.2.4（四个协作类）、§6.3.1–6.3.4（国密 SRTP） | 无外部依赖，owner 已选入 1.4 线 |
+| **1.4 线补充项（见 v1.4-plan §11.4.1）** | §5.2.1–5.2.4（四个协作类 = A1–A4）、§6.3.1–6.3.4（国密 SRTP = A5–A8） | 无外部依赖，owner 已选入 1.4 线；**Gate A**，即 `v1.4.0` tag 之前完成 |
+| **1.4.x 后续小版本（见 v1.4x-loss-layers-plan）** | FEC / RED / 分层 / SVC（R1–R7）、AV1 软编（V2）、dav1d 默认值（V3）、生产就绪判据（V4） | 都在 `v1.4.0` **之后**；**没有 `1.5` 线**（owner 决策 2026-11-29） |
 | **需决策后再排** | §2.4.1（H.265 许可证）、§2.4.3（AMF 硬件）、§2.4.5（dav1d 默认值）、§4.3.4–4.3.5（移动端）、§7（生产就绪判据） | 依赖 owner / 产品 / 硬件决策 |
 | **用户动作后可推进** | §4.3.1–4.3.3（OHOS） | 装上 SDK 即可 |
 | **永久不做（除非改策略）** | §8 中标注的决策项 | 理由已归档 |

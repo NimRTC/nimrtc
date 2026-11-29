@@ -22,6 +22,21 @@ From `docs/plan/v1.4-plan.md` §11.2.  They are independent.
 | Gate | Requirement | Status |
 |---|---|---|
 | **A** | The supplementary items (§11.4, A1–A8) are developed, each via a frozen slice merged into `version/v3` | open — enumerated 2026-11-26, **no slice started** |
+
+> **2026-11-29 (owner decision).**  Gate A's list is **final**: A1 =
+> `VideoPipeline`, A2 = `AudioPipeline`, A3 = `RtcpProcessor`, A4 =
+> `TransportManager`, A5–A8 = the national-crypto SRTP items.  There is
+> **no `1.5` line** — the next line is **`1.4.x`** — so Gate A is
+> unambiguous: **A1–A8 are developed and merged *before* the `v1.4.0` tag**,
+> and the post-tag work (FEC / simulcast / SVC) is planned in
+> `docs/plan/v1.4x-loss-layers-plan.md`.
+>
+> **The deadlock this resolved.**  Until 2026-11-29, `v1.5-plan.md` said
+> "this plan does not start until `v1.4.0` is published" *and* put A1 / A2
+> on its own milestone — while Gate A said the tag needed A1–A8 merged
+> first.  Both statements came from the owner and both were true of their
+> own document, so neither could move.  The owner has now ruled that the
+> collaborators belong to **this** gate, which closes it.
 | **B** | M3's evidence exists (real-device real-NAT D7 call; archived two-machine run; no E/S/Q regression) | open — two items still open |
 | **C** | `RELEASING.md` §3.3 + `scripts/check-release-freeze.sh` pass | not started — M2's seven-day window makes the earliest cut **2026-12-08** |
 

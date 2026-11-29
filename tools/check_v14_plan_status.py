@@ -19,7 +19,7 @@ Usage:
     python tools/check_v14_plan_status.py --strict   # non-zero on STALE
     python tools/check_v14_plan_status.py --self-test
 
-The flags are the same as `check_v15_plan_status.py`'s, and so is the
+The flags are the same as `check_v14x_plan_status.py`'s, and so is the
 meaning of every one of them: two checkers for two plans, one interface.
 CI runs both the same way -- `--self-test` and the plain report -- and
 neither is run with `--strict`, for the reason given at the CI step:

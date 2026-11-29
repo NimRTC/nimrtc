@@ -15,7 +15,7 @@
 | **Released line** | `v1.3.1` (the last tag on this repository) |
 | **`version/v3` branch** | delivered into `feat/v14-turn-tls` — the hold is on the *tag*, not on the branch |
 | **`version/v5` branch** | delivered into `feat/v14-turn-tls` on 2026-11-28 (tag `plan-1795166129234/v5`) — carries A3, A4, A5 |
-| **`version/v6` branch** | **planned** (`dependsOn: v5`) — carries the remaining work: A1, A2, A6+A7, A8a, A8b.  Not started; specs written, `zelto check` green.  **A8a's code landed** on `feat/v14-turn-tls` (`6d42a28d`) without the freeze/gate/sign flow — by owner decision, recorded so the plan does not read "on disk" as "flow complete" |
+| **`version/v6` branch** | **planned** (`dependsOn: v5`) — carries the remaining work: A1, A2, A6+A7, A8a, A8b.  Not started; specs written, `zelto check` green.  **A8a's and A8b's code landed** on `feat/v14-turn-tls` (`6d42a28d` and `13011a4d`) without the freeze/gate/sign flow — by owner decision, recorded so the plan does not read "on disk" as "flow complete" |
 | **zelto version tags** | `plan-1795166129234/v3`, `plan-1795166129234/v5` — zelto's *version addresses* (ADR-110), **not** release tags |
 
 ## The three gates (all must hold)
@@ -24,7 +24,7 @@ From `docs/plan/v1.4-plan.md` §11.2.  They are independent.
 
 | Gate | Requirement | Status |
 |---|---|---|
-| **A** | The supplementary items (§11.4, A1—A8) are developed, each via a frozen slice merged into the current version branch | open — **three of eight closed** (A3, A4, A5 — delivered on `version/v5`, 2026-11-28).  The remaining work is on **`version/v6`** (`dependsOn: v5`), **all five slices have written specs and pass `zelto check`**, but none is frozen yet.  **A8a is the one exception to "none is frozen yet": its code landed on `feat/v14-turn-tls` (`6d42a28d`, 2026-11-29) without the freeze/gate/sign flow, by owner decision — so it has no `signed`/`merged` record and does **not** count toward the three |
+| **A** | The supplementary items (§11.4, A1—A8) are developed, each via a frozen slice merged into the current version branch | open — **three of eight closed** (A3, A4, A5 — delivered on `version/v5`, 2026-11-28).  The remaining work is on **`version/v6`** (`dependsOn: v5`), **all five slices have written specs and pass `zelto check`**, but none is frozen yet.  **A8a and A8b are the exceptions to "none is frozen yet": their code landed on `feat/v14-turn-tls` (`6d42a28d` and `13011a4d`, 2026-11-29) without the freeze/gate/sign flow, by owner decision — so neither has a `signed`/`merged` record and **neither** counts toward the three |
 | **B** | M3's evidence exists (real-device real-NAT D7 call; archived two-machine run; no E/S/Q regression) | open — two items still open |
 | **C** | `RELEASING.md` §3.3 + `scripts/check-release-freeze.sh` pass | not started — M2's seven-day window makes the earliest cut **2026-12-08** |
 

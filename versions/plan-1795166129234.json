@@ -525,7 +525,14 @@
             "CHANGELOG.md"
           ],
           "specPath": "specs/slices/v1-gm-srtp-profile.md",
-          "state": "draft"
+          "state": "draft",
+          "delivery": {
+            "codeCommitted": true,
+            "commit": "13011a4d",
+            "branch": "feat/v14-turn-tls",
+            "freezeGateSign": false,
+            "note": "Code landed directly on feat/v14-turn-tls without the freeze -> gate -> sign flow, matching A8a (owner decision 2026-11-29). The slice has no signed/merged record, so Gate A's 'signed and merged' condition is NOT met by this slice either. The slice spec carries the full implementation findings (10 sections) and the acceptance test covers all 22 criteria."
+          }
         },
         {
           "id": "v1-video-pipeline-collaborator",

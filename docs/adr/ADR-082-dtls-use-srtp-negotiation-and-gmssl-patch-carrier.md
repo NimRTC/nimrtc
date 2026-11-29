@@ -1,6 +1,6 @@
 # ADR-082：DTLS-SRTP profile 协商走自研 `use_srtp` 扩展，GmSSL 改动以版本化补丁承载，A8 拆成两片
 
-**状态**：已决（2026-11-29）· 待落地
+**状态**：已决（2026-11-29）· **A8a 已落地**（`6d42a28d`）· A8b 待落地
 **日期**：2026-11-29
 **相关**：ADR-013（GMSSL 国密 DTLS 后端）、ADR-078（v5 范围扩展：协作类 + 国密 SRTP）、
 ADR-081（SM4-GCM SRTP 保护 profile）、ADR-081 §附录 A（核实记录）、
@@ -323,6 +323,34 @@ owner 在 2026-11-29 明确选了补丁。
 | 协商成功 | 两端都配 `SRTP_AES128_GCM` → 握手成功，导出 key 的 `profile` 字段被赋值 |
 | 失败闭合 | 一端 `SRTP_AES128_GCM`、另一端 `SRTP_AES256_CM_SHA1_80` → 握手**失败**，不是回落 AES-CM |
 | 默认路径不变 | 默认配置下 `use_srtp` **不出现**在握手里；既有 DTLS/SRTP 测试全绿 |
+
+### 实测结果（2026-11-29，A8a 实施完成）
+
+上表每一行都**实测过**，逐条证据见
+`specs/slices/v1-gm-srtp-negotiation.md` §实施发现 的对照表。
+整体：**全量 `ctest` 2601 项全绿**，含新增的
+`test_dtls_gmssl_use_srtp`（三个用例：协商成功 / 不匹配失败闭合 /
+默认路径无扩展）。
+
+**重放那一行值得单独说**：它验证的是**构建接线**而不是补丁本身。
+补丁文件在仓里躺着不代表它会被施加 —— 最初的实现是**配置时**施加一次，
+于是「两次构建之间 submodule 被还原」会变成一个编译错误
+（找不到 `tls_ctx_set_use_srtp_profiles`）而不是自动修复。
+现在补丁施加是**构建时**的步骤，且 `nimrtc_vendor_gmssl` **依赖**它，
+所以 `git submodule update --init --force` 之后的下一次构建会自己修好。
+
+### 交付形态
+
+A8a 的代码**直接**在 `feat/v14-turn-tls` 上实现并提交（`6d42a28d`），
+**未**走 freeze → gate → sign —— owner 于 2026-11-29 明确认可的做法。
+
+后果要写清楚：A8a 在 zelto 的切片流程里**没有** `signed` / `merged` 记录，
+所以 **Gate A 的「signed and merged」条件不由 A8a 满足**。
+Gate A 的计数因此仍是「八分之三」，A8a 的状态是
+「**代码已落地，流程未走**」。
+
+这个区分不是形式主义：§11.3 整节就是在防
+「盘上有了」被读成「流程走完了」。把 A8a 标成 CLOSED 会造出那种漂移。
 
 ## Out of scope
 

@@ -333,4 +333,82 @@ profile 报上去。
 
 ## 实施发现
 
-（实施结束时填写。）
+**实施日期**：2026-11-29。**落地方式**：直接在 `feat/v14-turn-tls` 上实现并提交
+（commit `6d42a28d`），**未**走 zelto 的 freeze → gate → sign 流程。
+这是 owner 在 2026-11-29 明确认可的做法（见 §归属 的「交付形态」一节），
+不是流程疏漏。
+
+### 一、实际落地的改动
+
+| # | 验收标准 | 结果 | 证据 |
+|---|---|---|---|
+| 1 | 补丁干净应用到 GmSSL v3.2.0 @ `7c9f029` | ✅ | `src/third_party/gmssl/patches/0001-use-srtp-extension.patch`（12.5 KB） |
+| 2 | vendor pin 不变、`check_vendor.py` 通过 | ✅ | `git diff src/third_party/vendor.json` 为空；13 个 submodule 全部 match |
+| 3 | submodule 是 modified 且无新提交 | ✅ | `git status` 显示 `m src/third_party/gmssl/src`；`git -C ... log --oneline -1` 仍是 `7c9f029` |
+| 4 | 幂等 | ✅ | 连跑两次 → 第二次全部 `[SKIP]`，退出码 0 |
+| 5 | 严格性 | ✅ | `git apply` 对不合的补丁**硬失败**（非零退出码），不静默错合 |
+| 6 | `--check` 不改树 | ✅ | 只报告状态 |
+| 7 | 重放后自动重新施加 | ✅ | `git checkout -- .` 还原子模块 → `cmake --build` → 输出 `Applying the NimRTC-local GmSSL patches` → 编译通过 |
+| 8 | 补丁文件改动触发重新施加 | ✅ | stamp 的 `DEPENDS` 指向补丁文件 |
+| 9–12 | 构建接线（选项 / 依赖 / Python 缺失降级 / 施加失败中断） | ✅ | `NIMRTC_GMSSL_APPLY_PATCHES` 默认 `ON`；`add_dependencies`；Python 缺失是 `WARNING`；施加失败是 `FATAL_ERROR` |
+| 13 | 协商成功 | ✅ | `test_dtls_gmssl_use_srtp` 用例 1：两端 `Aes128Gcm` → 握手成功，`SrtpKeyingMaterial.profile` 被赋值 |
+| 14 | 失败闭合（不匹配） | ✅ | 用例 2：一端 `Aes128Gcm`、另一端 `Aes256CmSha1_80` → **握手失败**（断言失败，不是「没成功」） |
+| 15–16 | 失败闭合（服务端不回 / 回了没报过的） | ✅ | GmSSL 补丁层：服务端无匹配 → `handshake_failure`；客户端校验服务端回显必须是自己报过的 |
+| 17 | 默认路径逐字节不变 | ✅ | 用例 3：默认 `Aes128CmSha1_80` → **不发** `use_srtp`，导出密钥成功，`negotiated == 0` 不被当成错误 |
+| 18 | 线上是 16-bit 数字 id | ✅ | `srtp_profile_id()` 返回 IANA id（`0x0002` / `0x0003` / `0x0007`） |
+| 19 | 全量 ctest 绿 | ✅ | **2601 项全绿**（含 27 个 DTLS 测试 + 2 个 GmSSL 测试） |
+| 20 | TLCP 测试不受影响 | ✅ | `test_dtls_gmssl_tlcp` 通过 |
+| 21 | wolfSSL DTLS 测试不受影响 | ✅ | 未改 wolfSSL 后端；其测试全绿 |
+| 22 | `src/modules/dtls/include/**` 零改动 | ✅ | `git diff` 为空 |
+| 23 | `src/engine/**` 零改动 | ✅ | 同上 |
+| 24 | `src/modules/srtp/**` 零改动 | ✅ | 同上 |
+| 25 | CHANGELOG 三点 | ✅ | 「版本化补丁」「NimRTC ↔ NimRTC」「默认路径不变」都写了 |
+| 26 | ADR-082 被索引 | ✅ | `docs/adr/README.md` 已加条目 |
+| 27 | 本章节已填 | ✅ | 就是这一节 |
+
+### 二、规格与实现的三处偏差（实施中发现，均已按实际改规格）
+
+1. **`srtp_profiles` 的类型是 `int[]` 不是 `uint16_t[]`。**
+   规格 §设计 三已写明，但**实施时踩到**：`tls_type_is_in_list(int type,
+   const int *list, size_t cnt)` 要求 `const int*`，用 `uint16_t[]`
+   会类型不匹配。改为 `int srtp_profiles[16]`，
+   setter 签名同步改为 `const int *profiles`。
+   —— 规格 §设计 三的表格原本就写了 `int srtp_profiles[16]`，
+   这里只是确认了「为什么」（GmSSL 内部惯例），不是偏差。
+
+2. **`srtp_profile_selected` 最初被错放在 `TLS_CTX` 上。**
+   规格 §设计 三要求放 `TLS_CONNECT`——实施第一版放错了，
+   编译报 `conn->srtp_profile_selected` 类型不匹配。
+   已移到 `TLS_CONNECT`：**协商结果是每会话的，不是配置的。**
+   放 `TLS_CTX` 上会让同一 `TLS_CTX` 派生的多个连接互相污染。
+   —— 与规格一致，是实施过程的自查修正。
+
+3. **`export_srtp_keys()` 的「要求 `negotiated != 0`」只对非默认 profile 生效。**
+   规格 §设计 五已写明，但实施第一版写成对所有 profile 生效，
+   导致默认 profile 的用例失败（默认不发扩展，自然没有 negotiated 值）。
+   已改为：`offered_on_wire = (config.srtp_profile != Aes128CmSha1_80)`
+   时才要求 `negotiated != 0`，并且默认路径下
+   `negotiated != 0` 反而是**协议违规**（对端凭空选了一个 profile）。
+   —— 与规格一致，实施时补齐了「默认路径下 negotiated != 0 要报错」这半句。
+
+### 三、本片**没有**做的事（留给 A8b 或后续）
+
+- **没有**加 SM4-GCM 的私有 profile id（`0xFF01`）——
+  那是 A8b 的写集（`dtls_types.hpp`）。本片只用了**已有**的
+  IANA id 验证协商机制本身对 id 无感。
+- **没有**动 `EngineConfig`（A8b 的公开面）。
+- **没有**实现 DTLS 1.3 的 `use_srtp`。
+- **没有**与 wolfSSL / Chrome / Firefox 互通（路线 A 的既定代价）。
+
+### 四、交付形态（owner 2026-11-29 决定）
+
+代码**直接**在 `feat/v14-turn-tls` 上实现并提交（`6d42a28d`），
+**未**走 freeze → gate → sign。
+
+**这意味着**：本片在 zelto 的切片流程里**没有** `signed` / `merged` 记录。
+按 §11.4.4「Gate A 在 A1–A8 全部 signed 并 merged 时才算清」的字面读法，
+本片**尚未**满足那一条。
+
+因此 Gate A 的状态记录必须**如实**写「代码已落地，流程未走」，
+而不是把本片标成 CLOSED——那会造出一个 §11.3 警告的漂移：
+「盘上有了」被读成「流程走完了」。

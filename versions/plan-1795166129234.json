@@ -488,7 +488,14 @@
             "CHANGELOG.md"
           ],
           "specPath": "specs/slices/v1-gm-srtp-negotiation.md",
-          "state": "draft"
+          "state": "draft",
+          "delivery": {
+            "codeCommitted": true,
+            "commit": "6d42a28d",
+            "branch": "feat/v14-turn-tls",
+            "freezeGateSign": false,
+            "note": "Code landed directly on feat/v14-turn-tls without the freeze -> gate -> sign flow, by owner decision (2026-11-29). The slice has no signed/merged record, so Gate A's 'signed and merged' condition is NOT met by this slice. Recorded here so the plan does not read as 'on disk' == 'flow complete'."
+          }
         },
         {
           "id": "v1-gm-srtp-profile",

@@ -859,6 +859,30 @@ jobs:
       - name: Check the release workflow's tag filter
         run: python tools/check_release_tag_filter.py --self-test
 
+      # The release workflow's draft-refresh step fails **after** the
+      # assets are uploaded, so the release SURVIVES the failure -- but a
+      # reviewer looking at the red run used to have to infer three
+      # things from the log: what happened to the body, which release
+      # object is live (there can be more than one for a tag -- the
+      # softprops action creates a fresh draft and deletes the
+      # duplicate), and whether the assets are complete.
+      #
+      # At the v1.3.0 cut (run 45123680856) the publish job went red
+      # with "no draft release found for v1.3.0" while the release was
+      # published with all fourteen assets attached, and the record's
+      # `published_at` was EARLIER than its `created_at` -- the record
+      # had been deleted and recreated -- and nothing said so.
+      #
+      # The guard pins the promise the step makes: its failure path must
+      # PRINT those three things.  Same pair of steps as the other
+      # guards above: the self-test first (so the checker cannot silently
+      # pass everything), then the report.
+      - name: Check the release workflow's draft-refresh diagnostics
+        run: python tools/check_release_draft_refresh.py --self-test
+
+      - name: Report the release workflow's draft-refresh diagnostics
+        run: python tools/check_release_draft_refresh.py
+
       # A `${{ }}` block is evaluated by GitHub's expression language, not
       # by bash and not by YAML.  A shell expansion inside one -- writing an
       # expression block whose body is `tag` followed by a shell

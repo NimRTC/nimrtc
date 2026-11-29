@@ -294,6 +294,50 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The release workflow's draft-refresh failure now says what actually
+  happened (2026-11-29, issue #176).**
+  The publish job's last steps are `Draft GitHub Release` →
+  `Refresh the draft release body` → `Surface attestation in Step
+  Summary`, and the middle one is the awkward one: the softprops action's
+  behaviour is **always** to create a *fresh* draft and then delete the
+  duplicate, keeping the older one — so a re-run leaves two different
+  objects for the same tag, and the refresh step's PATCH is what makes
+  the surviving draft's body match what the run generated.
+
+  That step fails **after** the assets are uploaded and after the draft
+  exists, so the release **survives** — but the person reading the red
+  run had to infer three separate things from the log: what happened to
+  the body, which release object is live, and whether the assets are
+  complete.  At the `v1.3.0` cut (run `45123680856`) the publish job
+  went red with `no draft release found for v1.3.0` while the release
+  was published with all fourteen assets attached, and the record's
+  `published_at` (`2026-11-23T05:56:20Z`) was **earlier** than its
+  `created_at` (`2026-11-23T06:21:54Z`) — the record had been deleted
+  and recreated — and nothing in the log said so.
+
+  The step now prints the diagnosis on **both** paths: the release
+  objects carrying the tag (id, draft flag, created/published times,
+  asset count), which of them is the **published** one, that object's
+  full asset list, and the size of the body this run generated.  The
+  failure annotations say explicitly that the **release survived** and
+  that **only the body** did not refresh — so a red job no longer means
+  "the release is broken", and the log says which of the two it is.
+
+  `tools/check_release_draft_refresh.py` pins the promise the step
+  makes: its failure path must **print** those three things (matched on
+  `echo` statements, because a token inside a `gh api` URL is the
+  script *using* it, not *reporting* it), and the step must not
+  `continue-on-error` — "diagnosable" must not degrade into
+  "invisible".  Its pinned self-test proves it can fail; the tool's own
+  self-test caught two real defects in the checker while it was being
+  written (a token-matching rule that passed a step reporting nothing,
+  and an ordering rule that compared indices from two different lists).
+
+  **This is only the uncontroversial half of issue #176.**  Whether a
+  refresh failure should *block* the release (with asset rollback) is
+  still an open owner decision; the workflow's behaviour there is
+  unchanged.
+
 - **Both plan drift detectors could not see a CLOSED item whose id cell
   carried prose, or two ids in one cell (2026-11-28).**
   The two checkers (`tools/check_v14_plan_status.py` and

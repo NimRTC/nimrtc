@@ -140,6 +140,12 @@ option(NIMRTC_ENABLE_DTLS_GMSSL
 option(NIMRTC_GMSSL_USE_SYSTEM
        "Link GMSSL from the system install ($ENV{GMSSL_ROOT}) instead of the vendored submodule. Requires NIMRTC_ENABLE_DTLS_GMSSL=ON to take effect."
        OFF)
+# v1.4 (ADR-081 route A): apply the NimRTC-local GmSSL patches from
+# src/third_party/gmssl/patches/ at configure time.  Turn OFF only
+# when the submodule tree has already been patched by hand.
+option(NIMRTC_GMSSL_APPLY_PATCHES
+       "Apply the NimRTC-local GmSSL patches (src/third_party/gmssl/patches/) at configure time."
+       ON)
 option(NIMRTC_MODULE_OPUS "Build Opus codec module"                   ON)
 option(NIMRTC_MODULE_AUDIO_RX "Build audio receive pipeline module"  ON)
 option(NIMRTC_MODULE_SCHED "Build unified sending scheduler module"  ON)

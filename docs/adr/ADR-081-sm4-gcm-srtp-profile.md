@@ -544,20 +544,31 @@ A8 的公开面变更单独走一次评审（ADR-078 §2.3 定的「单独评审
 
 ## Open questions
 
-1. **owner 必须确认**：SM4-GCM 自有 profile 的互通对象是谁？
-   若目标是与某个既有国密产品互通，本 ADR 的语义定义**可能需要按对方
-   的实现调整**，那么 A7 的向量也要跟着变。
-   **这个问题不解决，A6/A7 的产物没有落地价值。**
+1. ~~owner 必须确认：SM4-GCM 自有 profile 的互通对象是谁？~~
+   **已决（2026-11-29）：互通对象是「同样跑 NimRTC 的对端」。**
+   不存在与某个既有国密产品互通的要求，因此本 ADR 的语义定义
+   **不需要**按对方的实现调整，A7 的向量也不需要跟着变。
+   决定记录见 `ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md`。
 
 2. ~~GmSSL 3.x 能否自定义 `use_srtp` profile 名？~~
    **已核实（2026-11-28，树状态 `feat/v14-turn-tls` @ `24607738`）：不能。**
    结论与证据见 §附录 A.1。**这个问题的答案把 A8 的工作量改写了**，
    A8 规格（`specs/slices/v1-gm-srtp-profile.md`）据此需要重写。
-3. **owner 必须确认（新增）**：A8 的「协商」要不要独立成片？
-   现状是 NimRTC 侧必须**自实现**一层握手之上的 SRTP profile 协商
-   （GmSSL 不发也不收 `use_srtp`；wolfSSL 只认 4 个硬编码的 IANA profile
-   名，且**按 16-bit 数字 id 匹配**，不接受私有名）。
-   这已经不是一个字段的形状问题，而是一层新协议代码。
+   **解决方式已定（2026-11-29）**：给 GmSSL 打版本化补丁，
+   自研 `use_srtp` 扩展的收发。见 ADR-082。
+
+3. ~~owner 必须确认（新增）：A8 的「协商」要不要独立成片？~~
+   **已决（2026-11-29）：拆。**
+   A8 → **A8a**（`v1-gm-srtp-negotiation`：vendor 补丁 + 协商层）
+   与 **A8b**（`v1-gm-srtp-profile`：引擎配置面）。
+   理由与写集划分见 ADR-082 §决策 三。
+
+> **另需知悉（2026-11-29）**：路线 A 的取舍是
+> **互通范围收窄到 NimRTC ↔ NimRTC**（wolfSSL 收侧要求
+> `profile_value < 16`，私有 id 协商不出去，见 §附录 A.2）。
+> 这意味着 §1.5、§5 里「与既有 DTLS-SRTP 端点互通」的表述
+> 要按 ADR-082 收窄，且 `CHANGELOG` 与 `docs/api/engine_config.md`
+> **不得**暗示能与 wolfSSL / Chrome / Firefox 互通。
 
 ## 附录 A：核实记录（2026-11-28）
 

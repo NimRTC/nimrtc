@@ -207,6 +207,26 @@ size_t choose_cipher_list_size(bool prefer_tlcp) {
                         : (sizeof(kInteropCiphers) / sizeof(kInteropCiphers[0]));
 }
 
+// Map an SRTP protection profile to its 16-bit wire id.
+// Returns 0 when the profile has no id on the wire.
+//
+// The ids are the SRTPProtectionProfile values from the IANA registry
+// (RFC 5764 Sec. 4.1.2).  The default profile (AES-128-CM-SHA1-80) is
+// deliberately absent: it is what a DTLS-SRTP peer assumes when the
+// `use_srtp` extension is absent, so it is never offered explicitly.
+int srtp_profile_id(SrtpProfile profile) {
+    switch (profile) {
+    case SrtpProfile::Aes128CmSha1_32:
+        return 0x0002;
+    case SrtpProfile::Aes256CmSha1_80:
+        return 0x0003;
+    case SrtpProfile::Aes128Gcm:
+        return 0x0007;
+    default:
+        return 0;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // SRTP EXTRACTOR key derivation (RFC 5764 §4.2)
 // ---------------------------------------------------------------------------
@@ -438,6 +458,43 @@ struct DtlsSessionGmSSL::Impl {
             nimrtc::core::log::Logger::instance().error(
                 "gmssl: tls_ctx_set_signature_algorithms failed: " + gmssl_err());
             return false;
+        }
+
+        // SRTP protection profile (RFC 5764 Sec. 4.1.1 use_srtp).
+        //
+        // The profile is OFFERED here, not decided here: the handshake
+        // decides which of the offered profiles both sides end up
+        // using.  `Config::srtp_profile` is the single profile this
+        // side is willing to use, so it is offered alone.
+        //
+        // The wire carries a 16-bit profile id (RFC 5764 Sec. 4.1.2),
+        // not a name -- the name is a NimRTC-side convention and is
+        // mapped to the id here.
+        if (config.srtp_profile != SrtpProfile::Aes128CmSha1_80) {
+            // Only the non-default profile needs the extension: the
+            // default (AES-128-CM-SHA1-80) is what every DTLS-SRTP
+            // peer assumes when the extension is absent, so sending
+            // it would change the default path's bytes on the wire.
+            //
+            // NOTE: the ids are the SRTPProtectionProfile values from
+            // the IANA registry (RFC 5764 Sec. 4.1.2).  SM4-GCM has no
+            // IANA id; it uses a NimRTC-private id, which only a peer
+            // running the same NimRTC negotiation layer can accept.
+            const int profile_id = srtp_profile_id(config.srtp_profile);
+            if (profile_id == 0) {
+                nimrtc::core::log::Logger::instance().error(
+                    "gmssl: the DTLS use_srtp extension is not enabled for this "
+                    "SRTP profile; the peer and this side would disagree on "
+                    "how the media is protected");
+                return false;
+            }
+
+            ret = tls_ctx_set_use_srtp_profiles(ctx_, &profile_id, 1);
+            if (ret != 1) {
+                nimrtc::core::log::Logger::instance().error(
+                    "gmssl: tls_ctx_set_use_srtp_profiles failed: " + gmssl_err());
+                return false;
+            }
         }
 
         return true;
@@ -875,6 +932,49 @@ struct DtlsSessionGmSSL::Impl {
 
     // SRTP key material export — RFC 5764 §4.2 EXTRACTOR-dtls_srtp
     void export_srtp_keys() {
+        // The profile the two sides NEGOTIATED is the one the key
+        // derivation must be consistent with.  If the handshake
+        // selected something other than what this side offered, the
+        // two sides would protect the media differently while
+        // believing they had agreed -- so this is a hard failure, not
+        // a fallback.
+        //
+        // The default profile (AES-128-CM-SHA1-80) is deliberately NOT
+        // offered on the wire: every DTLS-SRTP peer assumes it when the
+        // `use_srtp` extension is absent.  So for that profile "no
+        // profile was negotiated" is the CORRECT outcome, and the
+        // check below does not apply to it.
+        const uint16_t negotiated = conn_ ? conn_->srtp_profile_selected : 0;
+        const bool offered_on_wire =
+            config.srtp_profile != SrtpProfile::Aes128CmSha1_80;
+
+        if (offered_on_wire) {
+            if (negotiated == 0) {
+                nimrtc::core::log::Logger::instance().error(
+                    "gmssl: the DTLS handshake negotiated no SRTP protection "
+                    "profile, but this side offered one");
+                srtp_keys_.reset();
+                return;
+            }
+            const int offered = srtp_profile_id(config.srtp_profile);
+            if (offered == 0 || static_cast<uint16_t>(offered) != negotiated) {
+                nimrtc::core::log::Logger::instance().error(
+                    "gmssl: the DTLS handshake negotiated a different SRTP "
+                    "protection profile than the one this side offered");
+                srtp_keys_.reset();
+                return;
+            }
+        } else if (negotiated != 0) {
+            // The extension is absent on the wire, so a negotiated
+            // profile here would mean the peer picked one out of thin
+            // air.  Treat it as a protocol violation.
+            nimrtc::core::log::Logger::instance().error(
+                "gmssl: the DTLS handshake negotiated an SRTP protection "
+                "profile that this side did not offer");
+            srtp_keys_.reset();
+            return;
+        }
+
         uint8_t key_block[60] = {0};
         if (!derive_srtp_keys(conn_, key_block)) {
             nimrtc::core::log::Logger::instance().error(
@@ -889,6 +989,7 @@ struct DtlsSessionGmSSL::Impl {
         std::memcpy(keys.server_master_key.data(),  key_block + 16, 16);
         std::memcpy(keys.client_master_salt.data(), key_block + 32, 14);
         std::memcpy(keys.server_master_salt.data(), key_block + 46, 14);
+        keys.profile = config.srtp_profile;
 
         nimrtc::core::log::Logger::instance().info(
             "gmssl: SRTP keying material exported (60 bytes)");

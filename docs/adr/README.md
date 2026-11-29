@@ -52,6 +52,9 @@ Write an ADR when a decision:
 | [ADR-039](ADR-039-viewport-window-opt-in.md) | 渲染器自建窗口是显式 opt-in（修订 ADR-030 决策三） | v1.4 (D2) |
 | [ADR-040](ADR-040-audio-device-plugin-registry.md) | 音频设备后端并入 PluginRegistry — 设备接缝与其它接缝同构（原 ADR-028，撞号后重编） | v1.4 (D1) |
 
+| [ADR-081](ADR-081-sm4-gcm-srtp-profile.md) | SM4-GCM SRTP 保护 profile（PRF / tag 长度 / seam id / 线格式 id） | v1.4 (A6/A7/A8) |
+| [ADR-082](ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md) | DTLS-SRTP profile 协商走自研 `use_srtp` 扩展，GmSSL 改动以版本化补丁承载，A8 拆成 A8a / A8b | v1.4 (A8a/A8b) |
+
 ### Reserved numbers
 
 | Number | Reserved for | Source |

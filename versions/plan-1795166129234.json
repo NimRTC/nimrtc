@@ -472,15 +472,33 @@
           "state": "draft"
         },
         {
+          "id": "v1-gm-srtp-negotiation",
+          "module": "DTLS (modules/dtls)",
+          "title": "A8a: GmSSL use_srtp 扩展收发 + 版本化 vendor 补丁机制（ADR-082 路线 A）",
+          "writes": [
+            "src/third_party/gmssl/patches/**",
+            "src/third_party/gmssl/CMakeLists.txt",
+            "CMakeLists.txt",
+            "tools/apply_gmssl_patches.py",
+            "src/modules/dtls/backends/gmssl/**",
+            "tests/test_dtls_gmssl_use_srtp.cpp",
+            "tests/CMakeLists.txt",
+            "docs/adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md",
+            "specs/slices/v1-gm-srtp-negotiation.md",
+            "CHANGELOG.md"
+          ],
+          "specPath": "specs/slices/v1-gm-srtp-negotiation.md",
+          "state": "draft"
+        },
+        {
           "id": "v1-gm-srtp-profile",
           "module": "引擎 (engine)",
-          "title": "A8: 引擎侧 srtp_profile 配置面（公开面扩大，单独评审）",
+          "title": "A8b: 引擎侧 srtp_profile 配置面（公开面扩大，单独评审）",
           "writes": [
             "src/engine/include/nimrtc/engine/engine.hpp",
             "src/engine/src/engine_transport.cpp",
             "src/engine/src/transport_manager.cpp",
             "src/modules/dtls/include/nimrtc/dtls/dtls_types.hpp",
-            "src/modules/dtls/backends/gmssl/**",
             "tests/acceptance/v1-gm-srtp-profile/**",
             "specs/slices/v1-gm-srtp-profile.md",
             "CHANGELOG.md"

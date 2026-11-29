@@ -13,6 +13,21 @@ D6 已经把 `EngineConfig::connectivity_profile` 做成了**单字段、取枚�
 **本片的字段语义由 `docs/adr/ADR-081-sm4-gcm-srtp-profile.md` §5 决定**
 （字段名、取值、单字段而非多字段的理由）。本片不重新推导。
 
+> **本片已从原 A8 拆出（2026-11-29，owner 决定）**。
+> 原 A8 混了两件风险性质完全不同的事：
+> 「一层新协议代码 + 一处 vendor 改动」（A8a）与
+> 「一次公开面扩张」（A8b）。
+> 拆分决定与理由见
+> `docs/adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md` §决策 三。
+>
+> **对本片的直接影响**：
+> - §三.6「协商路线：三个选项，owner 决定」**已决** ——
+>   **路线 A**（自研 DTLS `use_srtp` 扩展）。
+> - **写集去掉** `src/modules/dtls/backends/gmssl/**`（归 A8a）。
+> - **新增**对 A8a 的**依赖**：本片消费的「协商能力」由 A8a 交付。
+> - **互通范围收窄**：只保证 NimRTC ↔ NimRTC，
+>   **不**与 wolfSSL / Chrome / Firefox 互通（ADR-082 §决策 一）。
+
 ### 现状核实（写规格时的树状态，2026-11-28，`feat/v14-turn-tls` @ `d537e0ff`）
 
 | 事实 | 位置 |
@@ -71,6 +86,10 @@ SM4-GCM 后端，但 DTLS 握手时协商的仍是 `SRTP_AES128_CM_SHA1_80`，
 - **不做** `EngineConfig` 以外的公开面变更（不加第二个字段、不加枚举类型）。
 - **不做** SRTP profile 的**重新协商**（mid-call 换 profile）——
   profile 在 `open()` 时定死，**换 profile 要重建引擎**。
+- **不做** `use_srtp` 扩展的收发实现（A8a / `v1-gm-srtp-negotiation`）——
+  那是 A8a 的交付物，本片**只消费**它。
+  本片**不改** `src/modules/dtls/backends/gmssl/**`。
+- **不做** GmSSL 的 vendor 补丁与补丁施加工具（A8a）。
 
 ## 范围
 
@@ -82,10 +101,13 @@ SM4-GCM 后端，但 DTLS 握手时协商的仍是 `SRTP_AES128_CM_SHA1_80`，
 - `src/modules/dtls/include/nimrtc/dtls/dtls_types.hpp` —— **本片写集的一部分**：
   `SrtpProfile` 枚举要加 SM4-GCM 的私有 id（§设计 三.5）。
   这是本片**唯一**动 `src/modules/dtls/include/**` 的理由。
-- `src/modules/dtls/backends/gmssl/**`
 - `tests/acceptance/v1-gm-srtp-profile/**`
 - `specs/slices/v1-gm-srtp-profile.md`
 - `CHANGELOG.md`
+
+> **写集变更记录（2026-11-29，A8 拆分）**：
+> 本片**不再**包含 `src/modules/dtls/backends/gmssl/**` —— 它归 A8a。
+> 本片与 A8a 写集不相交，但**串行**（A8a 先落地）。
 
 只读参考（本片不改）：
 
@@ -354,7 +376,23 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 > **这一点必须写进 `CHANGELOG` 与 `docs/api/engine_config.md`，
 > 不得暗示能与 wolfSSL / Chrome / Firefox 互通。**
 
-### 三.6 协商路线：三个选项，**owner 决定**
+### 三.6 协商路线：**已决（2026-11-29）—— 路线 A**
+
+**owner 已拍板走路线 A**（自研 DTLS `use_srtp` 扩展的收发）。
+完整决定、理由与取舍见
+`docs/adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md`。
+
+**对本片的三个后果**：
+
+1. **协商层不在本片的写集里** —— 它归 **A8a**（`v1-gm-srtp-negotiation`）。
+   本片是 A8a 的**消费者**：A8a 交付「能协商」，本片交付「能配置」。
+   **本片与 A8a 串行**（A8a 在前）。
+2. **写集收窄**：本片**不再**写 `src/modules/dtls/backends/gmssl/**`。
+   本片对 DTLS 侧的改动只限于**把 `EngineConfig::srtp_profile` 的值
+   传成 `DTLS::Config::srtp_profile`**。
+3. **互通范围收窄到 NimRTC ↔ NimRTC** —— 不与 wolfSSL / Chrome / Firefox 互通。
+
+**三条路线对照表（保留，作为决定依据的存档）**：
 
 | | 路线 A：DTLS `use_srtp` | 路线 B：SDP `a=crypto` | 路线 C：不协商，靠配置对齐 |
 |---|---|---|---|
@@ -373,10 +411,13 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 > 而不是「解密失败」这种查不到根因的错。
 > 这条要求本身也要写进验收标准。
 
-**本片必须先拿到这个决定才能开工**：
-路线 A 与 B 的写集**都超出本片现在的写集**，
-路线 C 的写集够用但**语义完全不同**。
-在这之前冻结本片会冻结一个基于错误前提的设计。
+**路线 B / C 被否决的理由**（ADR-082 Alternatives A / B）：
+- 路线 B **不多带来任何互通**（wolfSSL / Chrome 都不靠 `a=crypto`
+  决定 SRTP），却要扩 SDP 写集，而且会引入
+  「DTLS 协商结果与 SDP 协商结果不一致」这个新的失败模式。
+- 路线 C 把「两端配错」从**握手期可发现**的错误变成
+  **媒体流期静默故障**，而那条「可诊断的失败路径」本身还是协议代码；
+  且路线 A 的额外代价被核实为**一个 267 行的补丁**，比预想小得多。
 
 ### 四、不改的东西
 
@@ -423,34 +464,26 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 
 ### 三、协商对齐（**本片的硬核**）
 
-> **⚠️ 这一节的验收标准在 §三.6 的路线确定之前无法执行。**
-> 核实结论是：当前依赖下**没有任何一条现成的协商通路**能让
-> NimRTC 与外部端点协商出 SM4-GCM（详见 §三 与 §三.6）。
-> 因此第 12–14 条的**具体形态**取决于 §三.6 的选择：
-> - **路线 A / B**：12–13 条可正向执行（双方都是 NimRTC 时协商成功 /
->   对端不支持时失败）；与 wolfSSL / Chrome 互通**不在验收范围内**。
-> - **路线 C**：12–13 条改写成「**不协商**，靠配置对齐」，
->   并要求一条**可诊断的 profile 不匹配失败路径**
->   （错误信息要能说出「profile 不匹配」，不能只是「解密失败」）。
->
-> **第 14 条的实现细节也随路线变化**：
-> 路线 A 要实现 NimRTC 侧的 `use_srtp` 收发；路线 B 要实现 SDP `a=crypto`；
-> 路线 C 只需让 GmSSL 后端**不再忽略** `srtp_profile` 配置
-> （即：按 profile 选对应的密钥导出布局）。
+> **路线已定（2026-11-29）：路线 A。**
+> 协商层由 **A8a** 交付，本片是它的**消费者**。
+> 下面第 12–14 条的形态**已确定**：
+> - 12–13 条可正向执行（双方都是 NimRTC 时协商成功 / 对端不支持时失败）；
+>   与 wolfSSL / Chrome 互通**不在验收范围内**；
+> - 第 14 条在本片只要求「把 `EngineConfig::srtp_profile` 的值
+>   **传到** `DTLS::Config::srtp_profile`」，
+>   **协商实现本身由 A8a 验收**（见
+>   `specs/slices/v1-gm-srtp-negotiation.md` §验收标准 三）。
 
 12. 引擎选的 profile 与 **DTLS 握手里协商出的 profile 是同一个**，
     有测试钉住（不是「引擎认为是 X」与「DTLS 认为是 Y」两个独立断言）。
-    **（路线 C 下改写为：引擎选的 profile 与配置面解析出的 profile 一致，
-    且不一致时有可诊断的失败路径）**
 13. **对端不支持时握手失败**，不是回落 AES-CM。
     有测试：DTLS 侧对端只支持 AES-CM 时，
     选 `SRTP_SM4_GCM` 的引擎**握手失败**。
-    **（路线 C 下改写为：两侧 profile 不配置成一致时，
-    媒体流失败且错误信息能指出「profile 不匹配」）**
 14. GmSSL 后端的 `srtp_profile` 配置**不再被忽略**——
-    按 §三.6 选定的路线实现，并在「实施发现」里写明走的是哪条路。
-    **（路线 A/B 下：实现 NimRTC 侧的协商层；
-    路线 C 下：按 profile 选对应的密钥导出布局）**
+    本片负责把引擎解析出的 profile **传下去**
+    （`EngineConfig::srtp_profile` → `DTLS::Config::srtp_profile`）；
+    协商本身由 A8a 交付。在「实施发现」里写明
+    **本片依赖 A8a 的协商层**。
 15. **默认路径不变**：不设 `srtp_profile` 时，
     DTLS 协商出的 profile 与 1.4 现状**一致**（AES-CM-80）。
 
@@ -468,8 +501,12 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
     **「设了 `srtp_profile` 时，`srtp_backend_name` 对已知的 profile 无效」**。
 21. `docs/api/engine_config.md`（**已存在**）已更新，
     说明新字段的取值集合与「未知名 → 失败」的语义。
-22. 本规格的「实施发现」章节已填，
-    且**写明 GmSSL 的 profile 协商走的是哪条路**（§设计 三）。
+22. 本规格的「实施发现」章节已填，且**写明**：
+    - GmSSL 的 profile 协商走的是**路线 A**（ADR-082）；
+    - 本片**依赖 A8a** 交付的协商层；
+    - **互通范围是 NimRTC ↔ NimRTC**，不与 wolfSSL / Chrome / Firefox 互通
+      —— 这一条**必须**出现在 `CHANGELOG.md` 与
+      `docs/api/engine_config.md` 里，**不得**暗示能与外部端点互通。
 
 ## 归属
 
@@ -477,6 +514,9 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 `v5` 已于 2026-11-28 交付（tag `plan-1795166129234/v5`）。
 
 **前置**：
+- **A8a**（`v1-gm-srtp-negotiation`）**必须先落地** ——
+  本片消费的「DTLS 握手里能协商出 profile」这个能力由 A8a 交付。
+  **本片与 A8a 串行**（A8a 在前）。
 - A6/A7（`v1-gm-srtp-backend`）**必须先落地**——
   本片要消费的 `"gmssl-sm4"` 后端 id、`kSm4Gcm` seam 值、
   `SRTP_SM4_GCM` profile 名都是 A6 的产物。
@@ -485,14 +525,15 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 
 **并行关系**：
 - 与 **A1 / A2**（引擎协作类）：写集**完全不相交**
-  （本片写 `engine.hpp` / `engine_transport.cpp` / `transport_manager.cpp` /
-  `src/modules/dtls/backends/gmssl/**`；A1/A2 写 `engine_media.cpp` /
-  `engine_impl.hpp` / `engine_audio_frames.cpp`）→ **可并行**。
+  （本片写 `engine.hpp` / `engine_transport.cpp` / `transport_manager.cpp`；
+  A1/A2 写 `engine_media.cpp` / `engine_impl.hpp` / `engine_audio_frames.cpp`）
+  → **可并行**。
   但注意 `engine_impl.hpp` 由 A1/A2 写、本片只读 → 无冲突。
 - 与 **A6/A7**：**串行**（见上）。
+- 与 **A8a**：**串行**（见上）。
 - 与 **A1/A2 之间的串行**（共享 `engine_media.cpp`）与本片无关。
 
-**交接**：本片是 Gate A 的最后一片（依赖 A6/A7），
+**交接**：本片是 Gate A 的最后一片（依赖 A6/A7 与 A8a），
 交付后 A1–A8 八项**全部**关闭，`v1.4.0` 的 tag hold 解除条件满足。
 
 ## 实施发现

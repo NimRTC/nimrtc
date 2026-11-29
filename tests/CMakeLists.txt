@@ -475,6 +475,12 @@ if(NIMRTC_ENABLE_DTLS_GMSSL)
         nimrtc_copy_wolfssl_certs(${name})
     endfunction()
     add_dtls_gmssl_test(test_dtls_gmssl_tlcp test_dtls_gmssl_tlcp.cpp)
+    # ADR-081 route A: the `use_srtp` negotiation added by the
+    # NimRTC-local GmSSL patch (src/third_party/gmssl/patches/).
+    # Verifies that two GmSSL sessions negotiate a matching non-default
+    # SRTP profile, that a mismatch FAILS the handshake (no silent
+    # fallback to AES-CM), and that the default path is unchanged.
+    add_dtls_gmssl_test(test_dtls_gmssl_use_srtp test_dtls_gmssl_use_srtp.cpp)
 endif()
 
 # ----------------------------------------------------------------------------

@@ -21,6 +21,35 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **DTLS 握手里的 SRTP 保护 profile 现在是真的「协商出来」的**
+  （v1-gm-srtp-negotiation，A8a；ADR-082）。
+  GmSSL 3.x 在 `tls_extension_name(14)` 里认得 `"use_srtp"` 这个名字，
+  但**从不格式化、从不发出、从不解析** —— 所以 DTLS 侧的
+  `Config::srtp_profile` 之前在 GmSSL 后端上被**完全忽略**。
+  现在 GmSSL 能收发 RFC 5764 §4.1 的 `use_srtp` 扩展，
+  **失败闭合**：对端不支持所报的 profile 时握手**失败**
+  （`handshake_failure`），**不**静默回落到 AES-CM ——
+  「声明用了国密、实际保护是 AES」是 fail-open，比直接失败严重得多。
+  默认路径**逐字节不变**：默认 profile `SRTP_AES128_CM_SHA1_80`
+  **不发出**该扩展（扩展缺席即意味着它），所以既有握手字节不变。
+  顺带修掉一个既存缺陷：`SrtpKeyingMaterial.profile`
+  之前**从来没被赋过值**。
+  > **互通范围：NimRTC ↔ NimRTC。** 本片**不**与 wolfSSL / Chrome /
+  > Firefox 互通 —— wolfSSL 收侧硬性要求 `profile_value < 16`，
+  > 私有 profile id 协商不出去。**不得**据此推断可与外部端点互通。
+- **GmSSL 的改动以版本化补丁承载，不 fork**
+  （v1-gm-srtp-negotiation，A8a；ADR-082）。
+  GmSSL 是 git submodule，父仓只记一个 40 字节的 gitlink，
+  直接改在它工作树里的东西**不存在于本仓**（clone 一份就丢）。
+  所以改动以 `src/third_party/gmssl/patches/0001-use-srtp-extension.patch`
+  存在于本仓，由 `tools/apply_gmssl_patches.py` 在**构建时**施加，
+  且 `nimrtc_vendor_gmssl` **依赖**它 —— 于是
+  `git submodule update --init --force` 之后的下一次构建会**自动**重新施加，
+  而不是一个「找不到 `tls_ctx_set_use_srtp_profiles`」的编译错误。
+  补丁施加工具**幂等**（`git apply --reverse --check` 判重）且**严格**
+  （不合就硬失败，不静默错合）。
+  `src/third_party/vendor.json` 的 pin 与 gitlink **不变**，
+  `tools/check_vendor.py` 仍通过。
 - **传输策略 / 会话 / DTLS 握手搬进 `detail::TransportManager`
   （v1-transport-manager-session，A4b2）。** 只搬家，**行为不变**：
   `init_transport_strategy`（策略名 → `TransportRequirements` 的 Selector 运行）、

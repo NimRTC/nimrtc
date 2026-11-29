@@ -42,6 +42,71 @@ if(NOT EXISTS "${_gmssl_root}/CMakeLists.txt")
         "  Run: git submodule update --init src/third_party/gmssl/src")
 endif()
 
+# ---------------------------------------------------------------------------
+# NimRTC-local patches (src/third_party/gmssl/patches/).
+#
+# GmSSL is a git submodule, so a change to it cannot live as an edit in
+# this repository -- the parent tree records a 40-byte gitlink and
+# `git submodule update --init` restores the pinned commit exactly.  The
+# delta therefore travels as a versioned patch, applied by
+# tools/apply_gmssl_patches.py.
+#
+# Currently one patch: the RFC 5764 `use_srtp` extension, which upstream
+# GmSSL 3.x declares in its extension enum but never formats, emits or
+# parses (ADR-081, route A).
+#
+# The patch is applied at BUILD time, not only at configure time, and it
+# is a dependency of the vendored library target rather than something
+# run once during configuration.  That ordering matters: a developer who
+# resets the submodule (`git submodule update --init --force`) between
+# two builds would otherwise get a confusing compile error about a
+# missing `tls_ctx_set_use_srtp_profiles` instead of the tree being
+# fixed for them.  The script is idempotent -- a patch that is already
+# present is skipped -- so running it on every build is cheap.
+#
+# A failure here is FATAL rather than a warning: without the patch the
+# GMSSL backend would build but the DTLS handshake would not be able to
+# negotiate an SRTP protection profile, and the failure would show up
+# later as a silent profile mismatch rather than as a build error.
+# ---------------------------------------------------------------------------
+find_package(Python3 COMPONENTS Interpreter QUIET)
+set(_gmssl_patch_command "")
+if(Python3_Interpreter_FOUND)
+    set(_gmssl_patch_command
+        "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/tools/apply_gmssl_patches.py")
+else()
+    message(WARNING
+        "Python3 not found: the NimRTC-local GmSSL patches cannot be applied "
+        "automatically.\n"
+        "The GMSSL backend will build, but the DTLS handshake cannot "
+        "negotiate an SRTP protection profile.\n"
+        "  Run: python tools/apply_gmssl_patches.py")
+endif()
+
+# A stamp file marks the patch set as applied.  The custom command
+# depends on it, so the patch is re-applied whenever the patch files
+# change; the script itself is a no-op when the patch is already in the
+# tree.
+set(_gmssl_patch_stamp "${CMAKE_CURRENT_BINARY_DIR}/gmssl_patches.stamp")
+set(_gmssl_patch_deps "")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/patches")
+    file(GLOB _gmssl_patch_files "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
+    list(APPEND _gmssl_patch_deps ${_gmssl_patch_files})
+endif()
+
+if(NIMRTC_GMSSL_APPLY_PATCHES AND _gmssl_patch_command)
+    add_custom_command(
+        OUTPUT "${_gmssl_patch_stamp}"
+        COMMAND ${_gmssl_patch_command}
+        COMMAND "${CMAKE_COMMAND}" -E touch "${_gmssl_patch_stamp}"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        DEPENDS ${_gmssl_patch_deps}
+        COMMENT "Applying the NimRTC-local GmSSL patches"
+        VERBATIM)
+    add_custom_target(nimrtc_gmssl_patches DEPENDS "${_gmssl_patch_stamp}")
+endif()
+
 # Mirror of the upstream default source set (see src/CMakeLists.txt in
 # the submodule: `set(src ...)` plus the list(APPEND src ...) blocks
 # for every option whose upstream default is ON).  Arch-specific ASM
@@ -175,6 +240,15 @@ list(TRANSFORM _gmssl_sources PREPEND "${_gmssl_root}/")
 
 add_library(nimrtc_vendor_gmssl STATIC ${_gmssl_sources})
 add_library(nimrtc::vendor::gmssl ALIAS nimrtc_vendor_gmssl)
+
+# The NimRTC-local patches must be in the tree before any of the
+# vendored sources is compiled: the patch adds a declaration to
+# include/gmssl/tls.h that the patched sources and the NimRTC backend
+# both rely on.  Making the library depend on the patch target turns a
+# reset submodule into a one-step fix instead of a compile error.
+if(TARGET nimrtc_gmssl_patches)
+    add_dependencies(nimrtc_vendor_gmssl nimrtc_gmssl_patches)
+endif()
 
 # Upstream default feature defines (the add_definitions(-DENABLE_*)
 # lines for every option that defaults to ON upstream).  PUBLIC so

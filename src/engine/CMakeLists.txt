@@ -116,6 +116,11 @@ add_library(nimrtc_engine STATIC
     # profile's policy defaults are engine-internal knowledge that must
     # not leak into the public engine header (Layout Invariant 4).
     src/engine_connectivity_profile.cpp
+    # v1.4 (v1-gm-srtp-profile, A8b): the SRTP profile resolution table.
+    # A private TU — the wire-profile-name -> (backend, suite, DTLS
+    # profile) binding is engine-internal knowledge (the protocol facts
+    # live in the DTLS / SRTP modules; only the resolution does not).
+    src/engine_srtp_profile.cpp
     # v1.4 (v1-ice-recovery, N3): the ICE-recovery state machine.  A
     # private TU — the engine's reconnection policy (grace window, backoff,
     # restart budget, terminal state) is engine-internal knowledge driven

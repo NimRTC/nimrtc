@@ -338,8 +338,50 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  (`kEngineInvalidParam`) — the engine does not fall back to
      *  libsrtp behind the user's back.
      *
+     *  **Empty = "do not resolve a crypto backend"** — the host drives the
+     *  SRTP layer itself.  This is a pre-existing contract, and
+     *  `srtp_profile` does not change it: a known profile never switches
+     *  the backend back on behind the host's back.
+     *
      *  @see `plugins/srtp_backend.hpp`. */
     std::string srtp_backend_name = "libsrtp";
+
+    /** SRTP protection profile (RFC 5764 wire profile name).
+     *  Default = "SRTP_AES128_CM_SHA1_80" (RFC 5764's mandatory profile).
+     *
+     *  **This is a wire profile name, not a backend id** and not a seam
+     *  id.  The three are different namespaces:
+     *
+     *  | wire profile name        | seam id              | backend id   |
+     *  |--------------------------|----------------------|--------------|
+     *  | `SRTP_AES128_CM_SHA1_80` | `kAes128CmSha1_80=0` | `"libsrtp"`  |
+     *  | `SRTP_AES128_GCM`        | `kAes128Gcm_128=2`   | `"libsrtp"`  |
+     *  | `SRTP_SM4_GCM`           | `kSm4Gcm=4`          | `"gmssl-sm4"`|
+     *
+     *  The engine resolves the wire profile name to a (backend, suite)
+     *  pair and **requires them to agree**; the same profile name is
+     *  what the DTLS handshake must negotiate (RFC 5764 `use_srtp`).
+     *
+     *  **When `srtp_profile` names a known profile, `srtp_backend_name`
+     *  is ignored** -- the profile decides the backend.  (The engine
+     *  cannot tell "the user explicitly set `libsrtp`" from "the user
+     *  left it at its default", so it does not attempt to detect the
+     *  contradiction; the profile wins and `srtp_backend_name` only
+     *  applies to profiles the engine does not know.)
+     *
+     *  The one exception: an **empty** `srtp_backend_name` keeps its
+     *  pre-existing meaning ("do not resolve a crypto backend -- the
+     *  host drives the SRTP layer itself"); a known profile does not
+     *  switch the backend back on behind the host's back.
+     *
+     *  An unknown name is a **hard failure** at `open()` time
+     *  (`kEngineInvalidParam`) -- the engine does not fall back to
+     *  AES-128-CM behind the user's back.
+     *
+     *  @see `docs/adr/ADR-081-sm4-gcm-srtp-profile.md` §5.
+     *  @see `docs/adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md`.
+     */
+    std::string srtp_profile = "SRTP_AES128_CM_SHA1_80";
 
     /** IJB plugin name. Default = "adaptive". */
     std::string jb_name = "adaptive";

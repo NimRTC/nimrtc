@@ -1367,15 +1367,36 @@ struct DtlsSessionWolfSSL::Impl {
         }
 
         auto& keys = *srtp_keys_;
-        // RFC 5764 §4.2 keying material layout (60 bytes total):
-        //  [client master key  : 16 bytes]
-        //  [server master key  : 16 bytes]
-        //  [client master salt : 14 bytes]
-        //  [server master salt : 14 bytes]
+        // RFC 5764 Section 4.2 keying material layout.  The LENGTH depends
+        // on the negotiated profile: the AES-CM profiles export 60 bytes
+        // (16-byte keys + 14-byte salts), the AEAD profiles export 56
+        // bytes (16-byte keys + 12-byte salts, RFC 7714 Table 2).
+        //
+        // The old code hard-coded the 60-byte layout, which read PAST the
+        // end of the buffer when the negotiated profile was AES-GCM
+        // (wolfSSL exports only 56 bytes for it) and copied the server
+        // salt from the wrong offset.
+        const std::size_t salt_len   = srtp_master_salt_len(config.srtp_profile);
+        const std::size_t expect_len = srtp_keying_material_len(config.srtp_profile);
+        if (olen < expect_len) {
+            nimrtc::core::log::Logger::instance().error(
+                "wolfSSL: SRTP keying material is shorter than the "
+                "negotiated profile requires (" +
+                std::to_string(olen) + " < " + std::to_string(expect_len) +
+                " bytes)");
+            srtp_keys_.reset();
+            return;
+        }
         std::memcpy(keys.client_master_key.data(),  km.data() +  0, 16);
         std::memcpy(keys.server_master_key.data(), km.data() + 16, 16);
-        std::memcpy(keys.client_master_salt.data(),km.data() + 32, 14);
-        std::memcpy(keys.server_master_salt.data(),km.data() + 46, 14);
+        std::memcpy(keys.client_master_salt.data(),km.data() + 32, salt_len);
+        std::memcpy(keys.server_master_salt.data(),
+                    km.data() + 32 + salt_len, salt_len);
+        // The tail of the fixed-size salt arrays stays zeroed for the AEAD
+        // profiles (their salt is shorter than the array); `master_salt_len`
+        // tells the SRTP layer how far the meaningful salt reaches.
+        keys.master_salt_len = salt_len;
+        keys.profile = config.srtp_profile;
 
         nimrtc::core::log::Logger::instance().info(
             "wolfSSL: SRTP keying material exported (" +

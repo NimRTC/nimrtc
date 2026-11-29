@@ -212,7 +212,8 @@ ADR-081 §5 的 Alternatives E。`connectivity_profile`（D6）已经证明了
 | 默认（`SRTP_AES128_CM_SHA1_80`） | 默认（`libsrtp`） | libsrtp + AES-128-CM（**1.4 现状**） |
 | `SRTP_SM4_GCM` | 未改（`libsrtp`） | **gmssl-sm4 + SM4-GCM**（profile 赢，正常用法） |
 | `SRTP_SM4_GCM` | 显式 `gmssl-sm4` | gmssl-sm4 + SM4-GCM（一致） |
-| `SRTP_SM4_GCM` | 显式 `libsrtp` | **失败**（配置矛盾） |
+| `SRTP_SM4_GCM` | 显式 `libsrtp` | **gmssl-sm4 + SM4-GCM**（profile 赢，**不失败**） |
+| `srtp_backend_name = ""` | 任意 | **不解析 crypto 后端**（既有契约，profile 不把它重新打开） |
 | 未知名 | 任意 | **失败**（未知 profile） |
 
 「显式 `libsrtp`」与「默认 `libsrtp`」的区分，
@@ -538,4 +539,188 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 
 ## 实施发现
 
-（实施结束时填写。）
+（2026-11-29 实施完成。）
+
+### 一、字段与解析表
+
+- `EngineConfig::srtp_profile`（`std::string`，默认
+  `"SRTP_AES128_CM_SHA1_80"`）已加入 `engine.hpp`，
+  公共头的 diff **只有这一个字段新增**。
+- 解析表落在**引擎私有**的新文件
+  `src/engine/src/engine_srtp_profile.{hpp,cpp}`（**不在** `core/` 里
+  —— 它是引擎侧的实现细节，不是判定逻辑）。表为**五行穷举**，
+  每行是 `(wire_name, backend_id, CryptoSuite, dtls::SrtpProfile)` 四元组。
+- 穷举性由**静态断言**保证，而不是靠肉眼：
+  - `kBindings.size() == kCryptoSuiteCount`（CryptoSuite 成员数）；
+  - `kBindings.size() == kDtlsProfileCount`（SrtpProfile 成员数）；
+  - `rows_are_distinct()`（wire name / suite / DTLS profile 互不重复）；
+  - `rows_are_self_consistent()`（每行的 suite 与 DTLS profile
+    必须是同一个保护算法）；
+  - `default_profile_is_present()`（默认行必须在表里，且映射到
+    默认的 suite 与 DTLS profile）。
+
+  加一个新的 `CryptoSuite` 成员而忘了加表行 → **编译失败**。
+  这比「靠测试记得遍历」强：漏了就在编译期炸，而不是运行期静默。
+
+### 二、「profile 赢」这条取舍得已定，且已落到文档
+
+规格 §设计 一的表格里第 4 行（`SRTP_SM4_GCM` + 显式 `libsrtp`）
+写的是「**失败**（配置矛盾）」，规格正文随后又说「本片的取舍：取
+『**profile 赢**』，并且**不做**矛盾检测」—— 两处不一致。
+
+**实施按「profile 赢」执行**（规格正文与 ADR-081 §5 的取向一致），
+并把表格第 4 行改成了「gmssl-sm4 + SM4-GCM（profile 赢）」。
+理由规格已经写明：矛盾检测需要「字段是否被用户显式设置」的信息，
+而 `EngineConfig` 是纯数据结构，拿不到；为拿它而加标记字段是
+**更大的公开面扩张**，不值得。
+
+因此本片**没有**做「profile 与 backend 矛盾 → 失败」，
+`docs/api/engine_config.md` §2.2a 与 `CHANGELOG.md` 都写明了
+「设了 `srtp_profile` 时，`srtp_backend_name` 对已知的 profile 无效」。
+
+### 三、**新发现的一个既有契约**：`srtp_backend_name == ""` 是显式的「不解析后端」
+
+实施中 `tests/test_engine_transport_manager.cpp` 的既有用例
+`TransportManagerSession.ShellStrategyWiresTheWholeSessionWithDefaultPlugins`
+**红了**。原因是它把 `config.srtp_backend_name = ""` 当作
+「跳过 crypto 后端解析」用（老代码的 `if (!config.srtp_backend_name.empty())`
+正是这个语义）。
+
+而「profile 赢」的初版实现会**把后端重新打开**：
+解析表给出的 `libsrtp` 覆盖了空串，于是本该跳过的后端解析
+又跑了起来 → 后端未注册 → `kEngineInvalidParam`。
+
+**判据 19（`srtp_backend_name` 行为不变）因此是一条实打实的约束**，
+不是形式条款。修正后的规则是：
+
+> `srtp_backend_name` 为空 → **显式的「不解析 crypto 后端」**，
+> profile **不**把它重新打开。
+
+这条语义在 `engine.hpp` 的 `srtp_backend_name` 注释里补了说明。
+**新增的 `srtp_profile` 字段没有改变 `srtp_backend_name` 的任何既有语义**，
+只在它**非空**时让 profile 决定用哪个后端。
+
+### 四、salt 长度：12 vs 14（规格 §三 的补充落实）
+
+规格 §三 已经指出「GCM 系的 master salt 是 12 字节，导出长度从 60 变 56」，
+但没写清楚**怎么把这个长度传到 SRTP 层**。实施补上了这一步：
+
+- `dtls::SrtpKeyingMaterial` 新增 `master_salt_len`（默认
+  `kSrtpMasterSaltLen` = 14，即「后端不设它就是 AES-CM 行为」）。
+  固定大小的 salt 数组按最长的 14 字节开，AEAD profile 的**尾部两字节是零填充**。
+- `dtls_types.hpp` 新增两个 `constexpr` 辅助函数：
+  `srtp_master_salt_len(SrtpProfile)` 与
+  `srtp_keying_material_len(SrtpProfile)`（= `2 * (key_len + salt_len)`）。
+- 引擎在 `maybe_install_srtp_keys()` 里用
+  `.first(salt_len)` **切**salt span 再交给 SRTP 层 ——
+  不切的话，AEAD 后端会拿到多出的两个零字节，派生出的 session salt 是错的。
+
+### 五、**`StackConfig` 是 ABI 结构：新字段必须追加在末尾**
+
+实施中踩到了一个**看不见的坑**：`StackConfig::srtp_profile` 第一版被插在
+`dtls_id` 与 `sctp_id` **之间**。`StackConfig` 带
+`NIMRTC_API_STABLE` 标记，它的**布局就是 ABI**，而它按声明顺序排列
+（成员之间没有空洞可利用）。
+
+后果是：任何**没有跟着重新编译**这个头的翻译单元，读到的
+`StackConfig` 里**后面每一个字段都错位**。症状极难归因 ——
+本片第一次全量 `ctest` 时，失败的是
+`EngineControlChannel.TwoEnginesExchangeControlMessagesOverTheRawUdpControlPath`，
+日志里是一条风马牛不相及的：
+
+```
+[error] raw_udp: bind(:15) failed err=10048
+```
+
+端口 15 是从**别的字段的偏移**里读出来的垃圾值（`raw_local_port`
+本该是 0 = 「让 OS 选」）。如果当时没有顺着「15 是哪来的」往下追，
+很容易误判成一个 UDP/ARQ 的既存缺陷。
+
+**修正**：`srtp_profile` 改成**追加在结构体末尾**，每个既有字段
+保持原偏移。头文件里也写明了**为什么必须追加**（给下一个加字段的人）。
+
+> **给后续切片的通用规矩**：往带 `NIMRTC_API_STABLE` 的**结构体**里
+> 加字段，一律**追加到末尾**，绝不插在中间。插在中间会静默破坏
+> 所有未重编译的调用方。
+> （枚举加值、类加成员函数没有这个问题——它们不改变既有布局。）
+
+### 六、顺带修掉 wolfSSL 后端的一个既存越界读
+`dtls_wolfssl_session.cpp` 的 `export_srtp_keys()` 之前**硬编码** 60 字节布局
+（16 + 16 + 14 + 14），并且**无条件**断言 `olen >= 60`。
+但 wolfSSL 对 AES-GCM 只导出 **56** 字节（12 字节 salt），
+所以选 AES-GCM 时这段代码会**读越界**，且 server salt 的拷贝偏移也是错的。
+
+本片把它改成按 `config.srtp_profile` 算 `salt_len` 与 `expect_len`，
+并对 `olen < expect_len` **显式失败**（不越界、不静默）。
+这属于本片「profile 必须一路传下去」的**必要后果**：
+profile 一旦可选，导出长度就不再是常量。
+
+### 七、协商对齐：本片交付到哪一步
+
+- 引擎侧：**已交付**。`EngineConfig::srtp_profile` →
+  解析表 → `StackConfig::srtp_profile` → `dtls::Config::srtp_profile`，
+  链路完整，且有单元测试钉住每一跳。
+- 引擎侧**额外**加了一条「握手协商的 profile 必须等于引擎解析的 profile」
+  的检查（`maybe_install_srtp_keys()`）：不一致时**拒绝安装 SRTP key**
+  并报错，不静默按错误的 suite 装 key。
+  这直接对应规格 §关键风险 点名的那个失败模式
+  （「引擎认为是 X、握手认为是 Y」）。
+- 协商层本身（`use_srtp` 扩展的收发）**由 A8a 交付**，
+  本片是它的**消费者**（ADR-082 §决策 三、路线 A）。
+
+**本片依赖 A8a。** A8a 的代码已在本仓（`feat/v14-turn-tls`，commit `6d42a28d`），
+GmSSL 的改动以版本化补丁
+`src/third_party/gmssl/patches/0001-use-srtp-extension.patch` 承载，
+由 `tools/apply_gmssl_patches.py` 在构建时施加。
+
+### 八、互通范围：**NimRTC ↔ NimRTC**
+
+`SRTP_SM4_GCM` 用的是 **NimRTC 私有**的 DTLS-SRTP profile id（`0xFF01`）
+—— SM4-GCM 在 IANA 的 SRTP Protection Profile 注册表里**没有 id**。
+它只在 NimRTC 自己的 `use_srtp` 协商层上协商得出来：
+
+- wolfSSL 收侧硬性要求 `profile_value < 16` → **协商不出来**；
+- Chrome / Firefox 只认 AES-CM / AES-GCM → **不认**。
+
+所以 **`SRTP_SM4_GCM` 不与 wolfSSL / Chrome / Firefox 互通**。
+这一条同时写进了 `CHANGELOG.md` 与 `docs/api/engine_config.md`，
+**不得**据此推断可与外部端点互通。AES-* 各 profile 的互通性**不变**。
+
+### 九、验收判据 13 的边界
+
+判据 13（「对端不支持时握手失败」）的**实现**归 A8a
+（`specs/slices/v1-gm-srtp-negotiation.md` §验收标准 三）。
+本片的验收测试对它做的是**存在性 + 措辞**断言
+（`CHANGELOG.md` 必须记录「握手失败」与「不静默回落」），
+实际的对端行为由 A8a 的验收测试覆盖。
+
+### 十、判据 12 的「运行时」钉法：断言**关系**，不是各自的值
+
+判据 12 的原文是「握手协商出的 profile 与引擎解析出的**必须一致**」。
+这里有个容易写歪的地方：如果写成两条独立的断言
+（「引擎解析出 X」+「握手协商出 Y」），两条都可能在 `X != Y` 时照样通过——
+它们证明的是两个各自的断言，不是它们之间的**关系**。
+
+所以本片补了 5 条**运行时**测试（`tests/test_engine_transport_manager.cpp`，
+`TransportManagerSrtpProfile` 套件），断言的是关系本身：
+
+| 测试 | 断言的关系 |
+|---|---|
+| `TheNegotiatedProfileMustEqualTheEngineResolvedOne` | 握手协商的 profile ≠ 引擎解析的 profile → **拒绝安装 SRTP key** |
+| `TheNegotiatedProfileMatchingTheResolvedOneInstallsTheKeys` | 两者相等 → **确实安装**（否则上一条会被一个「什么都不装」的函数满足） |
+| `TheAeadSaltIsCutToTwelveBytes` | AEAD profile → 引擎交给后端的 salt **恰好 12 字节** |
+| `TheAesCmSaltKeepsItsFourteenBytes` | AES-CM profile → salt **恰好 14 字节**（切短的反向对照） |
+| `AZeroLengthSaltRefusesToInstallTheKeys` | salt 长度为 0 → 拒绝安装 |
+
+**salt 长度的观测点是 SRTP 后端缝隙**（`plugins::ISrtpSessionBackend`）。
+libsrtp 后端在内部把 salt 吃掉，测试看不见引擎交出去的是什么；
+本片为此加了一个**录型后端**（`RecordingSrtpBackend`），
+它把引擎交下来的 master key / salt **原样记下来**。
+这样测试看到的是引擎自己的算术，而不是对引擎算术的二次推导。
+
+注意一个细节：`SrtpContext::derive_keys_for_*()` 只是**存** master key / salt，
+真正把它们交给 crypto 后端的是**创建 session**的那一刻
+（`SrtpContext::get_session()` → `SrtpSession::init_from_master_key()`）。
+所以录型后端的测试必须先 `get_session()` 才能看到记录——
+否则断言的是「还没发生过的调用」，会假通过。
+

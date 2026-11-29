@@ -48,6 +48,17 @@
 // header only forward-declared the plugin interfaces.
 #include <nimrtc/plugins/base.hpp>
 
+// The SRTP protection profile the DTLS handshake must negotiate.
+//
+// `dtls_types.hpp` is included (rather than forward-declared) because
+// `StackConfig::srtp_profile` needs the enum's *enumerators* for its
+// default value -- a scoped enum's enumerators are part of its
+// definition, not of a forward declaration.  The header is lightweight
+// (it pulls in only `<nimrtc/core/api_version.hpp>` and the standard
+// library headers), and the transport module already depends on the
+// DTLS seam publicly.
+#include <nimrtc/dtls/dtls_types.hpp>
+
 namespace nimrtc {
 
 // ---------------------------------------------------------------------------
@@ -114,6 +125,27 @@ struct NIMRTC_API_STABLE StackConfig {
     // makes the 5-tuple distinct from the media stack's).
     std::string raw_local_host;        // "" = "0.0.0.0" (any IPv4)
     std::uint16_t raw_local_port = 0;  // 0 = OS picks
+
+    // ---- The SRTP protection profile ------------------------------------
+    //
+    // The profile the DTLS handshake must negotiate (RFC 5764
+    // `use_srtp`).  The engine resolves the host's
+    // `EngineConfig::srtp_profile` wire name into this enum before the
+    // stack is built, so the stack never has to parse profile names.
+    //
+    // The default is AES-128-CM-SHA1-80: it is what every DTLS-SRTP
+    // peer assumes when the `use_srtp` extension is absent, so the
+    // default path puts nothing on the wire.
+    //
+    // **This field is LAST on purpose.**  `StackConfig` is a public
+    // STABLE struct with a `NIMRTC_API_STABLE` classification, so its
+    // layout is part of the ABI.  Inserting a member in the middle
+    // would shift every following field and silently corrupt any
+    // translation unit that was not recompiled against the new header
+    // (the symptom is a field that reads back as garbage — e.g. a
+    // bind port that turns into 15).  Appending keeps every existing
+    // field at its original offset.
+    dtls::SrtpProfile srtp_profile = dtls::SrtpProfile::Aes128CmSha1_80;
 };
 
 // ---------------------------------------------------------------------------

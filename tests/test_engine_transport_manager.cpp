@@ -437,6 +437,149 @@ TEST(TransportManagerSession, ShellStrategyWiresTheWholeSessionWithDefaultPlugin
 }
 
 // ---------------------------------------------------------------------------
+// v1-gm-srtp-profile (A8b): the SRTP profile resolution.
+//
+// `EngineConfig::srtp_profile` is a **wire profile name** (RFC 5764 §4.1.2).
+// The engine resolves it to a (backend, suite, DTLS profile) triple; an
+// unknown name is a **hard failure** at open() time.
+//
+// The reason for the hard failure is worth restating, because it is the
+// whole point of the slice: the profile is negotiated in the DTLS
+// handshake, and the SRTP layer installs the derived keys under the
+// matching suite.  If the engine silently fell back to AES-128-CM on a
+// typo, the host would believe it had negotiated (say) SM4-GCM while the
+// media was actually protected with AES -- a fail-open, and one with no
+// diagnosable cause at the media layer.
+// ---------------------------------------------------------------------------
+
+TEST(TransportManagerSrtpProfile, DefaultProfileResolvesToAes128Cm) {
+    nimrtc::transport::register_default_plugins();
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    config.transport_strategy_name = "shell";
+
+    const auto rc = transport.init_transport_strategy(state, config, on_error);
+    ASSERT_EQ(rc, 0u);
+    EXPECT_EQ(state.resolved_srtp_profile, nimrtc::dtls::SrtpProfile::Aes128CmSha1_80);
+    EXPECT_EQ(state.resolved_srtp_suite, nimrtc::srtp::CryptoSuite::Aes128CmSha1_80);
+    EXPECT_EQ(state.resolved_srtp_backend_id, "libsrtp");
+}
+
+TEST(TransportManagerSrtpProfile, UnknownProfileFailsWithInvalidParam) {
+    nimrtc::transport::register_default_plugins();
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    config.transport_strategy_name = "shell";
+    config.srtp_profile = "SRTP_BOGUS";
+
+    // The failure must reach the host's error callback too, with a
+    // message that names the offending profile -- otherwise the host
+    // only learns "open() failed" and has to guess why.
+    std::uint32_t  seen_code = 0;
+    std::string    seen_msg;
+    EngineErrorCallback on_error = [&](std::uint32_t err, std::string_view msg) {
+        seen_code = err;
+        seen_msg  = std::string(msg);
+    };
+
+    const auto rc = transport.init_transport_strategy(state, config, on_error);
+
+    EXPECT_EQ(rc, core::kEngineInvalidParam);
+    EXPECT_EQ(state.last_open_rc, core::kEngineInvalidParam);
+    EXPECT_EQ(seen_code, core::kEngineInvalidParam);
+    EXPECT_NE(seen_msg.find("SRTP_BOGUS"), std::string::npos)
+        << "the error message must name the unknown profile: " << seen_msg;
+}
+
+TEST(TransportManagerSrtpProfile, MisSpelledProfileFailsLikeAnUnknownOne) {
+    // The wire profile name is a protocol string; matching must be exact.
+    // A case- or separator-variant is an unknown name, not a near miss.
+    for (const char* name : {"srtp_sm4_gcm", "SRTP-SM4-GCM", "sm4-gcm", ""}) {
+        nimrtc::transport::register_default_plugins();
+        std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+        std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+        nimrtc::TransportSession session;
+        detail::SecurityState security;
+        detail::FeedbackState feedback;
+        TransportManager transport(dtls, srtp, session, security, feedback);
+        SessionState state;
+        EngineConfig config;
+        EngineErrorCallback on_error;
+        config.transport_strategy_name = "shell";
+        config.srtp_profile = name;
+
+        const auto rc = transport.init_transport_strategy(state, config, on_error);
+
+        EXPECT_EQ(rc, core::kEngineInvalidParam) << "profile name: " << name;
+    }
+}
+
+TEST(TransportManagerSrtpProfile, KnownProfileResolvesToItsBackendAndSuite) {
+    // `SRTP_SM4_GCM` is a known profile whose backend is the
+    // national-crypto one.  Resolving it must NOT require the
+    // "gmssl-sm4" backend to be registered -- the registration is the
+    // SRTP module's business (the v1-gm-srtp-backend slice), and the
+    // engine's resolution table is a pure mapping.  Whether the backend
+    // is actually available is a separate, later check.
+    nimrtc::transport::register_default_plugins();
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    config.transport_strategy_name = "shell";
+    config.srtp_profile = "SRTP_SM4_GCM";
+
+    const auto rc = transport.init_transport_strategy(state, config, on_error);
+    ASSERT_EQ(rc, 0u);
+    EXPECT_EQ(state.resolved_srtp_profile, nimrtc::dtls::SrtpProfile::Sm4Gcm);
+    EXPECT_EQ(state.resolved_srtp_suite, nimrtc::srtp::CryptoSuite::Sm4Gcm);
+    EXPECT_EQ(state.resolved_srtp_backend_id, "gmssl-sm4");
+}
+
+TEST(TransportManagerSrtpProfile, ProfileDecidesTheBackendNotTheBackendName) {
+    // When a known profile is selected, the profile decides the backend;
+    // `EngineConfig::srtp_backend_name` is ignored for it.  (The engine
+    // cannot tell "the user explicitly set libsrtp" from "the user left
+    // the default alone", so it does not attempt to detect the
+    // contradiction -- the profile wins, and the documentation says so.)
+    nimrtc::transport::register_default_plugins();
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+    SessionState state;
+    EngineConfig config;
+    EngineErrorCallback on_error;
+    config.transport_strategy_name = "shell";
+    config.srtp_profile = "SRTP_SM4_GCM";
+    config.srtp_backend_name = "libsrtp";   // contradicts the profile
+
+    const auto rc = transport.init_transport_strategy(state, config, on_error);
+    ASSERT_EQ(rc, 0u);
+    EXPECT_EQ(state.resolved_srtp_backend_id, "gmssl-sm4");
+}
+
+// ---------------------------------------------------------------------------
 // v1-transport-manager-bwe (A4b3): the three BWE / scheduler methods.
 //
 // The moved bodies are exercised with recording test doubles that derive
@@ -807,6 +950,102 @@ nimrtc::dtls::SrtpKeyingMaterial make_keying_material() {
         km.server_master_salt[i] = static_cast<std::uint8_t>(i + 0xC0);
     }
     return km;
+}
+
+// ---------------------------------------------------------------------------
+// A recording SRTP crypto backend.
+//
+// The `plugins::ISrtpSessionBackend` seam is the **only** place where the
+// master key / salt spans the engine hands down are observable verbatim.
+// The libsrtp backend consumes them internally, so a test that wants to
+// assert "the engine passed exactly 12 bytes of salt" needs a backend
+// that keeps what it was given.
+//
+// This backend records the spans; it does not actually protect anything
+// (the tests that use it only assert on the install path).
+// ---------------------------------------------------------------------------
+
+/// The shared sink the recording backend writes into.
+///
+/// The factory hands out a **fresh** backend instance per SRTP session
+/// (one per direction), so the recording cannot live in the instance —
+/// it lives here, and the instances write into it.
+struct SrtpBackendRecording {
+    std::optional<std::vector<std::uint8_t>> outbound_key;
+    std::optional<std::vector<std::uint8_t>> outbound_salt;
+    std::optional<std::vector<std::uint8_t>> inbound_key;
+    std::optional<std::vector<std::uint8_t>> inbound_salt;
+    std::optional<std::uint32_t>           outbound_suite;
+    std::optional<std::uint32_t>           inbound_suite;
+};
+
+SrtpBackendRecording& recording_srtp_backend() noexcept {
+    static SrtpBackendRecording instance;
+    return instance;
+}
+
+void reset_recording_srtp_backend() noexcept {
+    recording_srtp_backend() = SrtpBackendRecording{};
+}
+
+struct RecordingSrtpBackend : plugins::ISrtpSessionBackend {
+    core::Result<void> init_outbound(std::span<const std::uint8_t> master_key,
+                                     std::span<const std::uint8_t> master_salt,
+                                     std::uint32_t suite_id) noexcept override {
+        auto& rec = recording_srtp_backend();
+        rec.outbound_key = std::vector<std::uint8_t>(master_key.begin(), master_key.end());
+        rec.outbound_salt = std::vector<std::uint8_t>(master_salt.begin(), master_salt.end());
+        rec.outbound_suite = suite_id;
+        return core::Result<void>::make_ok();
+    }
+
+    core::Result<void> init_inbound(std::span<const std::uint8_t> master_key,
+                                    std::span<const std::uint8_t> master_salt,
+                                    std::uint32_t suite_id) noexcept override {
+        auto& rec = recording_srtp_backend();
+        rec.inbound_key = std::vector<std::uint8_t>(master_key.begin(), master_key.end());
+        rec.inbound_salt = std::vector<std::uint8_t>(master_salt.begin(), master_salt.end());
+        rec.inbound_suite = suite_id;
+        return core::Result<void>::make_ok();
+    }
+
+    core::Result<core::ByteSpan> protect_rtp(core::ByteSpan) noexcept override {
+        return core::Result<core::ByteSpan>::fail(
+            core::ErrorCode::NotImplemented, "recording SRTP backend");
+    }
+    core::Result<core::ByteSpan> unprotect_rtp(core::ByteSpan) noexcept override {
+        return core::Result<core::ByteSpan>::fail(
+            core::ErrorCode::NotImplemented, "recording SRTP backend");
+    }
+    core::Result<core::ByteSpan> protect_rtcp(core::ByteSpan) noexcept override {
+        return core::Result<core::ByteSpan>::fail(
+            core::ErrorCode::NotImplemented, "recording SRTP backend");
+    }
+    core::Result<core::ByteSpan> unprotect_rtcp(core::ByteSpan) noexcept override {
+        return core::Result<core::ByteSpan>::fail(
+            core::ErrorCode::NotImplemented, "recording SRTP backend");
+    }
+
+    std::uint32_t current_roc() const noexcept override { return 0; }
+    void reset() noexcept override {}
+};
+
+class RecordingSrtpBackendFactory final : public plugins::ISrtpBackendFactory {
+public:
+    std::string_view id() const noexcept override { return "recording-srtp"; }
+    std::string_view name() const noexcept override { return "recording SRTP"; }
+    std::unique_ptr<plugins::ISrtpSessionBackend> create() const noexcept override {
+        return std::make_unique<RecordingSrtpBackend>();
+    }
+};
+
+void ensure_recording_srtp_backend_registered() {
+    static const RecordingSrtpBackendFactory factory;
+    static bool registered = false;
+    if (registered) return;
+    registered = true;
+    core::PluginRegistry::instance().register_srtp_backend(
+        "recording-srtp", &factory);
 }
 
 /** Register the recording fakes once (static factories live for the whole
@@ -2652,6 +2891,190 @@ TEST(TransportManagerDtlsSrtp, FeedSrtpInboundReportsDecryptionFailure) {
     // moved method reports the 0xDEAD decryption sentinel.
     const auto pkt = make_rtp_packet();
     EXPECT_EQ(h.transport.feed_srtp_inbound(pkt.data(), pkt.size()), 0xDEADu);
+}
+
+// ---------------------------------------------------------------------------
+// v1-gm-srtp-profile (A8b): the profile the handshake negotiated.
+//
+// The slice's hard requirement is that **the engine's choice and the
+// handshake's choice are the same profile**.  Two independent assertions
+// ("the engine thinks X" and "the DTLS thinks Y") would NOT prove that —
+// they would happily both pass while X != Y.  These tests therefore
+// assert the *relationship*: the engine installs the keys only when the
+// negotiated profile equals the one it resolved.
+// ---------------------------------------------------------------------------
+
+TEST(TransportManagerSrtpProfile,
+     TheNegotiatedProfileMustEqualTheEngineResolvedOne) {
+    // The DTLS backend reports the profile it actually negotiated
+    // (`SrtpKeyingMaterial::profile`).  When it disagrees with the
+    // engine's own resolution, the two sides would protect the media
+    // differently -- undecryptable traffic with no diagnosable cause.
+    // The engine must refuse to install the keys.
+    nimrtc::srtp::register_default_plugins();
+    IceHarness h;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
+    h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
+
+    // The engine resolved AES-128-CM (the default)...
+    state.resolved_srtp_profile = nimrtc::dtls::SrtpProfile::Aes128CmSha1_80;
+    state.resolved_srtp_suite   = nimrtc::srtp::CryptoSuite::Aes128CmSha1_80;
+    // ...but the handshake came back with AES-GCM.
+    auto km = make_keying_material();
+    km.profile = nimrtc::dtls::SrtpProfile::Aes128Gcm;
+    h.dtls->keying_material = km;
+
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+
+    EXPECT_FALSE(h.security.srtp_installed)
+        << "the keys must NOT be installed when the negotiated profile "
+           "disagrees with the engine's resolution";
+    EXPECT_EQ(h.srtp->get_session(0, /*outgoing=*/false), nullptr);
+    EXPECT_EQ(h.srtp->get_session(0, /*outgoing=*/true), nullptr);
+}
+
+TEST(TransportManagerSrtpProfile,
+     TheNegotiatedProfileMatchingTheResolvedOneInstallsTheKeys) {
+    // The positive half of the same relation: when the two agree, the
+    // keys ARE installed -- otherwise the check above would be satisfied
+    // by a function that never installs anything.
+    nimrtc::srtp::register_default_plugins();
+    IceHarness h;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
+    h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
+
+    state.resolved_srtp_profile = nimrtc::dtls::SrtpProfile::Aes128CmSha1_80;
+    state.resolved_srtp_suite   = nimrtc::srtp::CryptoSuite::Aes128CmSha1_80;
+    state.dtls_is_client = true;
+
+    auto km = make_keying_material();
+    km.profile = nimrtc::dtls::SrtpProfile::Aes128CmSha1_80;
+    h.dtls->keying_material = km;
+
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+
+    EXPECT_TRUE(h.security.srtp_installed);
+    EXPECT_NE(h.srtp->get_session(0, /*outgoing=*/false), nullptr);
+    EXPECT_NE(h.srtp->get_session(0, /*outgoing=*/true), nullptr);
+}
+
+TEST(TransportManagerSrtpProfile, TheAeadSaltIsCutToTwelveBytes) {
+    // The `SrtpKeyingMaterial` salt arrays are sized for the LONGEST
+    // master salt (14 bytes, the AES-CM profiles).  An AEAD profile's
+    // salt is 12 bytes (RFC 7714 Table 2), so the engine must **cut**
+    // the span -- handing all 14 bytes to an AEAD backend would derive
+    // the wrong session salt, and the two peers would disagree.
+    //
+    // The observation point is the SRTP backend seam: a recording
+    // backend captures the exact salt span the engine handed it, so the
+    // test sees the engine's own arithmetic rather than a
+    // re-derivation of it.
+    nimrtc::srtp::register_default_plugins();
+    ensure_recording_srtp_backend_registered();
+
+    IceHarness h;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>(
+        "recording-srtp");
+    h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
+    state.dtls_is_client = true;
+
+    // An AEAD profile: 12-byte salt.
+    state.resolved_srtp_profile = nimrtc::dtls::SrtpProfile::Aes128Gcm;
+    state.resolved_srtp_suite   = nimrtc::srtp::CryptoSuite::Aes128Gcm_128;
+
+    auto km = make_keying_material();
+    km.profile = nimrtc::dtls::SrtpProfile::Aes128Gcm;
+    km.master_salt_len = 12;
+    // The last two bytes of the array are the padding the engine must
+    // NOT pass on -- they are distinguishable from the rest of the
+    // pattern, so a leak would show up in the recorded salt.
+    km.client_master_salt[12] = 0xEE;
+    km.client_master_salt[13] = 0xFF;
+    h.dtls->keying_material = km;
+
+    reset_recording_srtp_backend();
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+
+    EXPECT_TRUE(h.security.srtp_installed);
+
+    // The engine is the DTLS client, so the OUTBOUND half is the
+    // client's -- that is where our own salt goes.
+    //
+    // Creating the session is what makes the SRTP layer hand the
+    // master key / salt to the crypto backend; until then the context
+    // only holds them.
+    ASSERT_NE(h.srtp->get_session(0, /*outgoing=*/true), nullptr);
+    ASSERT_TRUE(recording_srtp_backend().outbound_salt.has_value());
+    EXPECT_EQ(recording_srtp_backend().outbound_salt->size(), 12u)
+        << "the engine must cut the salt to the profile's length "
+           "(12 bytes for an AEAD profile), not pass all 14";
+    // The padding bytes must not have reached the backend.
+    for (std::size_t i = 0; i < 12; ++i) {
+        EXPECT_NE(recording_srtp_backend().outbound_salt->at(i), 0xEE);
+    }
+}
+
+TEST(TransportManagerSrtpProfile, TheAesCmSaltKeepsItsFourteenBytes) {
+    // The complement of the AEAD case: the AES-CM profiles really do
+    // use a 14-byte master salt, so the cut must not shorten them.
+    nimrtc::srtp::register_default_plugins();
+    ensure_recording_srtp_backend_registered();
+
+    IceHarness h;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>(
+        "recording-srtp");
+    h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
+    state.dtls_is_client = true;
+
+    state.resolved_srtp_profile = nimrtc::dtls::SrtpProfile::Aes128CmSha1_80;
+    state.resolved_srtp_suite   = nimrtc::srtp::CryptoSuite::Aes128CmSha1_80;
+
+    auto km = make_keying_material();
+    km.profile = nimrtc::dtls::SrtpProfile::Aes128CmSha1_80;
+    km.master_salt_len = 14;
+    h.dtls->keying_material = km;
+
+    reset_recording_srtp_backend();
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+
+    EXPECT_TRUE(h.security.srtp_installed);
+    ASSERT_NE(h.srtp->get_session(0, /*outgoing=*/true), nullptr);
+    ASSERT_TRUE(recording_srtp_backend().outbound_salt.has_value());
+    EXPECT_EQ(recording_srtp_backend().outbound_salt->size(), 14u)
+        << "the AES-CM profiles keep their full 14-byte master salt";
+}
+
+TEST(TransportManagerSrtpProfile, AZeroLengthSaltRefusesToInstallTheKeys) {
+    // A backend that reports a zero-length master salt is broken; the
+    // engine must refuse rather than install keys derived from nothing.
+    nimrtc::srtp::register_default_plugins();
+    IceHarness h;
+    SessionState state;
+    std::unique_ptr<plugins::IVideoCodec> video_codec;
+
+    h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
+    h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
+    state.dtls_is_client = true;
+
+    auto km = make_keying_material();
+    km.master_salt_len = 0;
+    h.dtls->keying_material = km;
+
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+
+    EXPECT_FALSE(h.security.srtp_installed);
 }
 
 }  // namespace

@@ -35,9 +35,11 @@
 #include <string>
 
 #include <nimrtc/dtls/dtls_session_iface.hpp>
+#include <nimrtc/dtls/dtls_types.hpp>
 #include <nimrtc/plugins/ice_transport.hpp>
 #include <nimrtc/plugins/session.hpp>
 #include <nimrtc/sdp/session_description.hpp>
+#include <nimrtc/srtp/srtp.hpp>
 #include <nimrtc/web_transport/web_transport_session_iface.hpp>
 
 #include "engine_call_state.hpp"
@@ -276,6 +278,26 @@ struct SessionState {
     // applied (architecture remediation plan §4.2 / D2).  Empty = the
     // strategy declared no budget.
     std::optional<int> resolved_media_max_p99_ms;
+
+    // ---- The resolved SRTP protection profile (v1-gm-srtp-profile) ------
+    //
+    // `EngineConfig::srtp_profile` is a wire profile name; these three
+    // fields are what it resolved to:
+    //
+    //   - `resolved_srtp_profile` — the profile the DTLS handshake
+    //     negotiates (RFC 5764 `use_srtp`),
+    //   - `resolved_srtp_suite` — the suite the SRTP layer installs the
+    //     keys under, and
+    //   - `resolved_srtp_backend_id` — the SRTP crypto backend id the
+    //     profile requires.
+    //
+    // The handshake's profile and the SRTP layer's suite MUST be the
+    // same protection algorithm; keeping both here (rather than
+    // re-resolving them separately at their two use sites) is what
+    // makes that invariant checkable instead of a coincidence.
+    dtls::SrtpProfile     resolved_srtp_profile = dtls::SrtpProfile::Aes128CmSha1_80;
+    srtp::CryptoSuite     resolved_srtp_suite = srtp::CryptoSuite::Aes128CmSha1_80;
+    std::string           resolved_srtp_backend_id;   // owned
 
     /** The return code of the last `open()` attempt.  0 = success.
      *

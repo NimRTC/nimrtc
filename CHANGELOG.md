@@ -21,6 +21,34 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`EngineConfig::srtp_profile` —— SRTP 保护 profile 的公开配置面**
+  （v1-gm-srtp-profile，A8b；ADR-081 §5）。
+  新增一个 `std::string` 字段，默认 `"SRTP_AES128_CM_SHA1_80"`
+  （RFC 5764 的强制 profile），取值是**协议上的 wire profile 名**
+  （不是后端 id、不是 seam id）：
+  `SRTP_AES128_CM_SHA1_80` / `SRTP_AES128_CM_SHA1_32` /
+  `SRTP_AES128_GCM` / `SRTP_AES256_CM_SHA1_80` / `SRTP_SM4_GCM`。
+  引擎用一张**穷举解析表**把名字解析成 `(后端 id, CryptoSuite)`，
+  并把结果**一路传到 DTLS 的 profile 协商** —— 引擎选的 profile 与
+  握手协商出的 profile 是**同一个**，不是两个各自独立的断言。
+  **失败闭合**：未知名 / 拼错的变体（`""`、`"sm4-gcm"`、
+  `"srtp_sm4_gcm"`、`"SRTP-SM4-GCM"` —— 匹配是**精确**的，wire profile
+  名是协议字符串，不做大小写不敏感匹配）→ `open()` 返回
+  `kEngineInvalidParam` 并触发 `on_error_`，
+  **不**静默回落到 AES-128-CM（「声明用了国密、实际保护是 AES」
+  是 fail-open，比直接失败严重得多）。
+  > **设了 `srtp_profile` 时，`srtp_backend_name` 对已知的 profile 无效。**
+  > profile 赢：引擎无法区分「用户显式设了 `libsrtp`」与
+  > 「用户没动它」，所以不做矛盾检测，而是**让 profile 决定后端**。
+  > `srtp_backend_name` 只对引擎不认识的 profile 有意义。
+  > 选 `SRTP_SM4_GCM` 时若 `gmssl-sm4` SRTP 后端未注册，
+  > `open()` 在后端解析处失败（`kEngineInvalidParam`）。
+  > **互通范围：NimRTC ↔ NimRTC。** `SRTP_SM4_GCM` 用的是
+  > **NimRTC 私有**的 DTLS-SRTP profile id（`0xFF01`）——
+  > SM4-GCM 在 IANA 的 SRTP Protection Profile 注册表里**没有 id**。
+  > 它只在 NimRTC 自己的 `use_srtp` 协商层上协商得出来，
+  > **不**与 wolfSSL / Chrome / Firefox 互通。AES-* 各 profile 的
+  > 互通性不变。
 - **DTLS 握手里的 SRTP 保护 profile 现在是真的「协商出来」的**
   （v1-gm-srtp-negotiation，A8a；ADR-082）。
   GmSSL 3.x 在 `tls_extension_name(14)` 里认得 `"use_srtp"` 这个名字，
@@ -136,6 +164,25 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   公共头 `engine.hpp` 零改动。
 
 ### Fixed
+
+- **The wolfSSL DTLS backend read past the end of the exported keying
+  material whenever the negotiated SRTP profile was an AEAD one**
+  (v1-gm-srtp-profile，A8b).
+  `export_srtp_keys()` hard-coded the 60-byte RFC 5764 §4.2 layout
+  (16-byte keys + **14-byte** salts) and copied the server salt from
+  offset 46 unconditionally.  But an AEAD profile (AES-GCM, SM4-GCM)
+  uses a **12-byte** master salt (RFC 7714 Table 2), so wolfSSL exports
+  **56** bytes for it: the copy read past the end of the buffer and the
+  server salt landed at the wrong offset.  The export length is now
+  computed from the negotiated profile (`srtp_master_salt_len()` /
+  `srtp_keying_material_len()`), and a short export is an explicit
+  failure instead of an over-read.
+
+  The GmSSL backend had the mirror-image problem — it exported 60 bytes
+  unconditionally, which is right for AES-CM and wrong for the AEAD
+  profiles — and now derives its export length from the profile too.
+  `SrtpKeyingMaterial` gained a `master_salt_len` field so the SRTP
+  layer knows how many bytes of the fixed-size salt array are meaningful.
 
 - **The build wrote its DTLS test certificate into a vendored submodule,
   leaving `src/third_party/wolfssl/src` permanently `-dirty` (2026-11-22,

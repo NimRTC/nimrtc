@@ -222,6 +222,12 @@ int srtp_profile_id(SrtpProfile profile) {
         return 0x0003;
     case SrtpProfile::Aes128Gcm:
         return 0x0007;
+    case SrtpProfile::Sm4Gcm:
+        // NimRTC-private profile id (NOT an IANA-allocated one -- SM4-GCM
+        // has no entry in the IANA SRTP Protection Profile registry).
+        // Only a peer running the same NimRTC negotiation layer can
+        // accept it.
+        return 0xFF01;
     default:
         return 0;
     }
@@ -235,10 +241,20 @@ int srtp_profile_id(SrtpProfile profile) {
 //   key_block = TLS-PRF(master_secret, "EXTRACTOR-dtls_srtp",
 //                        client_random + server_random)
 // GMSSL 3.x tls_prf() implements the TLS 1.2 PRF.
-// Returns 60 bytes in out[60]: client_write_key(16) + server_write_key(16)
-//   + client_SRTP_salt(14) + server_SRTP_salt(14).
+//
+// The export LENGTH depends on the profile: RFC 5764 Section 4.2 exports
+// `2 * (master_key_len + master_salt_len)` bytes, and the salt length is
+// a property of the protection profile (RFC 7714 Table 2).  The AES-CM
+// profiles use a 14-byte master salt (60 bytes total); the AEAD profiles
+// (AES-GCM / SM4-GCM) use a 12-byte master salt (56 bytes total).
+//
+// Writes exactly `srtp_keying_material_len(profile)` bytes into `out`:
+//   client_write_key[16] | server_write_key[16]
+//   | client_SRTP_salt[salt_len] | server_SRTP_salt[salt_len]
 bool derive_srtp_keys(const TLS_CONNECT* conn,
-                       uint8_t out[60]) {
+                       SrtpProfile profile,
+                       uint8_t* out,
+                       std::size_t out_len) {
     // GMSSL 3.x: DIGEST_sm3() is a factory function (returns const DIGEST*).
     // TLCP (GM/T 0044) §6.2 specifies SM3 as the PRF — not SHA-1 as in
     // RFC 5246.  GMSSL 3.x also ships SHA-1 behind ENABLE_SHA1 (off by
@@ -255,6 +271,14 @@ bool derive_srtp_keys(const TLS_CONNECT* conn,
     uint8_t seed[64];
     std::memcpy(seed,      conn->client_random, 32);
     std::memcpy(seed + 32, conn->server_random, 32);
+
+    const std::size_t salt_len = srtp_master_salt_len(profile);
+    const std::size_t need     = srtp_keying_material_len(profile);
+    if (out_len < need) {
+        nimrtc::core::log::Logger::instance().error(
+            "gmssl: SRTP key derivation buffer too small for the profile");
+        return false;
+    }
 
     uint8_t key_block[96] = {0};
     int ret = tls_prf(prf_digest,
@@ -273,10 +297,11 @@ bool derive_srtp_keys(const TLS_CONNECT* conn,
     // RFC 5764 §4.2 layout (60 bytes):
     //   client_write_key[16] | server_write_key[16]
     //   client_write_SRTP_salt[14] | server_write_SRTP_salt[14]
-    std::memcpy(out +  0, key_block +  0, 16);  // client_write_key
-    std::memcpy(out + 16, key_block + 16, 16);  // server_write_key
-    std::memcpy(out + 32, key_block + 32, 14);  // client_SRTP_salt
-    std::memcpy(out + 46, key_block + 46, 14);  // server_SRTP_salt
+    std::memcpy(out +  0, key_block +  0, 16);            // client_write_key
+    std::memcpy(out + 16, key_block + 16, 16);            // server_write_key
+    std::memcpy(out + 32, key_block + 32, salt_len);      // client_SRTP_salt
+    std::memcpy(out + 32 + salt_len,
+                key_block + 32 + salt_len, salt_len);      // server_SRTP_salt
     return true;
 }
 
@@ -975,8 +1000,13 @@ struct DtlsSessionGmSSL::Impl {
             return;
         }
 
-        uint8_t key_block[60] = {0};
-        if (!derive_srtp_keys(conn_, key_block)) {
+        // The export length follows the profile: 60 bytes for the
+        // AES-CM profiles (14-byte master salt), 56 bytes for the AEAD
+        // profiles (12-byte master salt, RFC 7714 Table 2).
+        const std::size_t salt_len = srtp_master_salt_len(config.srtp_profile);
+        uint8_t key_block[64] = {0};
+        if (!derive_srtp_keys(conn_, config.srtp_profile,
+                              key_block, sizeof(key_block))) {
             nimrtc::core::log::Logger::instance().error(
                 "gmssl: SRTP key derivation failed");
             srtp_keys_.reset();
@@ -987,12 +1017,19 @@ struct DtlsSessionGmSSL::Impl {
         auto& keys = *srtp_keys_;
         std::memcpy(keys.client_master_key.data(),  key_block +  0, 16);
         std::memcpy(keys.server_master_key.data(),  key_block + 16, 16);
-        std::memcpy(keys.client_master_salt.data(), key_block + 32, 14);
-        std::memcpy(keys.server_master_salt.data(), key_block + 46, 14);
+        std::memcpy(keys.client_master_salt.data(), key_block + 32, salt_len);
+        std::memcpy(keys.server_master_salt.data(),
+                    key_block + 32 + salt_len, salt_len);
+        // The tail of the fixed-size salt arrays stays zeroed for the AEAD
+        // profiles (their salt is shorter than the array); `master_salt_len`
+        // tells the SRTP layer how far the meaningful salt reaches.
+        keys.master_salt_len = salt_len;
         keys.profile = config.srtp_profile;
 
         nimrtc::core::log::Logger::instance().info(
-            "gmssl: SRTP keying material exported (60 bytes)");
+            "gmssl: SRTP keying material exported (" +
+            std::to_string(srtp_keying_material_len(config.srtp_profile)) +
+            " bytes)");
     }
 
     void teardown() {

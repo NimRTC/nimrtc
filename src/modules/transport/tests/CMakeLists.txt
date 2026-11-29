@@ -89,3 +89,29 @@ if(COMMAND gtest_discover_tests)
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
+
+# --- test_webrtc_classic_stack (v1-gm-srtp-profile: A8b) ----------------------
+# The WebRtcClassicStack's DTLS configuration: the SRTP protection profile
+# the engine resolved must reach the DTLS session's config unchanged, so
+# the handshake negotiates exactly the profile the SRTP layer installs the
+# keys under.
+add_executable(test_webrtc_classic_stack test_webrtc_classic_stack.cpp)
+set_target_properties(test_webrtc_classic_stack PROPERTIES
+    VS_LINK_LIBRARY_DEPENDENCIES TRUE)
+
+nimrtc_apply_options(test_webrtc_classic_stack LENIENT)
+
+target_link_libraries(test_webrtc_classic_stack PRIVATE
+    nimrtc::transport
+    nimrtc::core
+    nimrtc::plugins
+    nimrtc::dtls_seam
+    nimrtc::sctp
+    GTest::gtest_main
+    GTest::gtest)
+
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_webrtc_classic_stack
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 60)
+endif()

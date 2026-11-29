@@ -39,6 +39,7 @@
 #include "engine_audio_bitrate_ceiling.hpp"
 #include "engine_connectivity_profile.hpp"
 #include "engine_ice_recovery.hpp"
+#include "engine_srtp_profile.hpp"
 
 // Brings `pal::make_plugin` and `detail::parse_net_feedback_policy`
 // (v1-transport-manager-bwe).  The header itself must stay free of
@@ -676,6 +677,58 @@ std::uint32_t TransportManager::init_transport_strategy(
         // user-pluggable seam yet.
         scfg.raw_id  = config.raw_udp_name;
 
+        // ---- The SRTP protection profile (v1-gm-srtp-profile) ----------
+        //
+        // `EngineConfig::srtp_profile` is a **wire profile name**
+        // (RFC 5764 §4.1.2), not a backend id and not a seam id.  It is
+        // resolved here -- once, at open() time -- into the profile the
+        // DTLS handshake must negotiate.
+        //
+        // An unknown name is a **hard failure**.  The engine must not
+        // silently fall back to AES-128-CM: "the host declared national
+        // crypto, the media is actually protected with AES" is a
+        // fail-open, and it is worse than refusing the session
+        // (ADR-081 §3).
+        //
+        // The matching wire name is also stashed in `state` so the SRTP
+        // layer can install the keys under the same suite the handshake
+        // negotiated (the "engine thinks X, the handshake thinks Y"
+        // failure mode the slice spec calls out).
+        {
+            const SrtpProfileBinding* binding =
+                find_srtp_profile_binding(config.srtp_profile);
+            if (!binding) {
+                state.last_open_rc = core::kEngineInvalidParam;
+                const std::string msg =
+                    std::string{"engine: unknown SRTP protection profile '"} +
+                    config.srtp_profile +
+                    "'. Known profiles: " + [] {
+                        std::string names;
+                        std::size_t count = 0;
+                        const SrtpProfileBinding* all =
+                            all_srtp_profile_bindings(count);
+                        for (std::size_t i = 0; i < count; ++i) {
+                            if (!names.empty()) names += ", ";
+                            names += all[i].wire_name;
+                        }
+                        return names.empty() ? std::string{"<none>"} : names;
+                    }() +
+                    ". The profile name must match exactly (it is a "
+                    "protocol string).";
+                core::log::Logger::instance().error(msg);
+                if (on_error) on_error(core::kEngineInvalidParam, msg);
+                return core::kEngineInvalidParam;
+            }
+            scfg.srtp_profile = binding->dtls_profile;
+            state.resolved_srtp_profile = binding->dtls_profile;
+            state.resolved_srtp_suite = binding->suite;
+            state.resolved_srtp_backend_id = std::string{binding->backend_id};
+            core::log::Logger::instance().info(
+                std::string{"engine: SRTP profile resolved: "} +
+                std::string{binding->wire_name} + " (backend=" +
+                std::string{binding->backend_id} + ")");
+        }
+
         // The control stack opens its **own** UDP socket (plan G2), so
         // it needs its own bind address.  The port stays 0 (OS picks).
         scfg.raw_local_host = config.local_bind_address;
@@ -1026,13 +1079,33 @@ std::uint32_t TransportManager::init_dtls_handshake(
     // ---- SRTP ----------------------------------------------------------
     // The crypto backend is resolved through the registry.  An unknown id
     // is a HARD failure: the engine must not silently fall back to libsrtp.
-    if (!config.srtp_backend_name.empty()) {
-        const auto* factory = pal::resolve_srtp_backend(config.srtp_backend_name);
+    //
+    // Which id is used depends on the resolved SRTP profile
+    // (v1-gm-srtp-profile): a **known** profile decides its own backend
+    // (`state.resolved_srtp_backend_id`), and `EngineConfig::srtp_backend_name`
+    // is ignored for it.  Only a profile the engine does not know falls
+    // back to `srtp_backend_name` -- and an unknown profile is already a
+    // hard failure in `init_transport_strategy()`, so this branch is the
+    // "the host drove the SRTP layer directly" case.
+    //
+    // **Empty `srtp_backend_name` keeps its old meaning**: "do not resolve
+    // a crypto backend" (the host drives the SRTP layer itself).  That is
+    // a pre-existing contract, so the profile must NOT switch the backend
+    // back on behind the host's back -- an empty name is an explicit
+    // opt-out, not "unset".
+    const bool backend_disabled = config.srtp_backend_name.empty();
+    const std::string& srtp_backend_id = backend_disabled
+        ? config.srtp_backend_name
+        : (state.resolved_srtp_backend_id.empty()
+               ? config.srtp_backend_name
+               : state.resolved_srtp_backend_id);
+    if (!srtp_backend_id.empty()) {
+        const auto* factory = pal::resolve_srtp_backend(srtp_backend_id);
         if (!factory) {
             state.last_open_rc = core::kEngineInvalidParam;
             const std::string msg =
                 std::string{"engine: SRTP crypto backend '"} +
-                config.srtp_backend_name +
+                srtp_backend_id +
                 "' is not registered (known backends: " +
                 [&] {
                     std::string ids;
@@ -1049,9 +1122,9 @@ std::uint32_t TransportManager::init_dtls_handshake(
             return core::kEngineInvalidParam;
         }
     }
-    srtp_context() = std::make_unique<srtp::SrtpContext>(config.srtp_backend_name);
+    srtp_context() = std::make_unique<srtp::SrtpContext>(srtp_backend_id);
     core::log::Logger::instance().debug(
-        "engine: srtp_ created (backend=" + config.srtp_backend_name +
+        "engine: srtp_ created (backend=" + srtp_backend_id +
         "), about to open dtls_");
 
     // ---- DTLS ----------------------------------------------------------
@@ -1826,10 +1899,53 @@ void TransportManager::maybe_install_srtp_keys(
     log.info("engine[dtls→srtp]: derived keying material:");
     log.info("  - profile        = 0x" + std::to_string(static_cast<int>(km->profile)));
     log.info("  - key_len        = " + std::to_string(km->client_master_key.size()));
-    log.info("  - salt_len       = " + std::to_string(km->client_master_salt.size()));
+    log.info("  - salt_len       = " + std::to_string(km->master_salt_len));
     log.info("  - lifetime       = " + std::to_string(km->lifetime));
     log.info("  - dtls role      = " +
              std::string(state.dtls_is_client ? "Client" : "Server"));
+
+    // ---- The suite the keys are installed under -------------------------
+    //
+    // The DTLS backend reports the profile it actually negotiated
+    // (`SrtpKeyingMaterial::profile`).  The SRTP layer must install the
+    // keys under the **same** protection algorithm -- "the engine thinks
+    // X, the handshake thinks Y" is precisely the silent failure mode
+    // this slice exists to prevent, so the negotiated profile is
+    // authoritative and any disagreement with the engine's own resolution
+    // is logged loudly.
+    //
+    // A profile the DTLS backend reports that the engine did not resolve
+    // (i.e. the two layers disagree) is a **hard error**: installing the
+    // keys under a suite the peer did not agree to would produce
+    // undecryptable media with no diagnosable cause.
+    const nimrtc::dtls::SrtpProfile negotiated = km->profile;
+    const nimrtc::dtls::SrtpProfile expected = state.resolved_srtp_profile;
+    if (negotiated != expected) {
+        core::log::Logger::instance().error(
+            "engine[dtls→srtp]: the DTLS handshake negotiated SRTP profile 0x" +
+            std::to_string(static_cast<int>(negotiated)) +
+            " but the engine resolved 0x" +
+            std::to_string(static_cast<int>(expected)) +
+            " — the two sides would protect the media differently");
+        return;
+    }
+    const srtp::CryptoSuite suite = state.resolved_srtp_suite;
+
+    // ---- The meaningful master-salt length ------------------------------
+    //
+    // The AEAD profiles (AES-GCM / SM4-GCM) use a 12-byte master salt
+    // (RFC 7714 Table 2); the AES-CM profiles use 14 bytes (RFC 5764
+    // §4.2).  The `SrtpKeyingMaterial` arrays are sized for the longest
+    // salt, so the tail must be **cut** here -- passing all 14 bytes to
+    // an AEAD backend would derive the wrong session salt.
+    const std::size_t salt_len =
+        std::min<std::size_t>(km->master_salt_len, km->client_master_salt.size());
+    if (salt_len == 0) {
+        core::log::Logger::instance().error(
+            "engine[dtls→srtp]: the DTLS backend reported a zero-length "
+            "master salt — refusing to install SRTP keys");
+        return;
+    }
 
     // The keying material is a set of fixed-size std::array members, so
     // the four views below are *spans into the optional's storage* — the
@@ -1842,16 +1958,16 @@ void TransportManager::maybe_install_srtp_keys(
             : std::span<const std::uint8_t>(km->server_master_key);
     const std::span<const std::uint8_t> own_salt =
         state.dtls_is_client
-            ? std::span<const std::uint8_t>(km->client_master_salt)
-            : std::span<const std::uint8_t>(km->server_master_salt);
+            ? std::span<const std::uint8_t>(km->client_master_salt).first(salt_len)
+            : std::span<const std::uint8_t>(km->server_master_salt).first(salt_len);
     const std::span<const std::uint8_t> peer_key =
         state.dtls_is_client
             ? std::span<const std::uint8_t>(km->server_master_key)
             : std::span<const std::uint8_t>(km->client_master_key);
     const std::span<const std::uint8_t> peer_salt =
         state.dtls_is_client
-            ? std::span<const std::uint8_t>(km->server_master_salt)
-            : std::span<const std::uint8_t>(km->client_master_salt);
+            ? std::span<const std::uint8_t>(km->server_master_salt).first(salt_len)
+            : std::span<const std::uint8_t>(km->client_master_salt).first(salt_len);
 
     if (!own_key.empty()) {
         log.info("  - own master_key[0..7] = " + [&]{
@@ -1866,13 +1982,11 @@ void TransportManager::maybe_install_srtp_keys(
     }
 
     // Install the PEER's keys for INBOUND (decrypting the peer's packets).
-    srtp_context()->derive_keys_for_remote(peer_key, peer_salt,
-                                           srtp::CryptoSuite::Aes128CmSha1_80);
+    srtp_context()->derive_keys_for_remote(peer_key, peer_salt, suite);
 
     // Install our OWN keys for OUTBOUND (encrypting our packets).
     if (!own_key.empty() && !own_salt.empty()) {
-        srtp_context()->derive_keys_for_local(own_key, own_salt,
-                                              srtp::CryptoSuite::Aes128CmSha1_80);
+        srtp_context()->derive_keys_for_local(own_key, own_salt, suite);
     } else {
         core::log::Logger::instance().warn(
             "engine[dtls→srtp]: own master_key/salt missing — outbound SRTP will fail");

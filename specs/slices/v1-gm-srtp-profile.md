@@ -127,9 +127,54 @@ SM4-GCM 后端，但 DTLS 握手时协商的仍是 `SRTP_AES128_CM_SHA1_80`，
   而它**不在本片的写集里**。见 §设计 三.5。
 - 只读 `src/engine/src/engine_media.cpp`、`src/engine/src/engine_impl.hpp` ——
   A1/A2 的写集。
+- 只读 `src/engine/src/engine_audio_frames.cpp` —— A2 的写集。
 - 只读 `docs/adr/ADR-024-engineconfig-string-ownership.md` ——
   `EngineConfig` 的字符串形状契约（本片新增的字段必须遵守）。
 - 只读 `scripts/api_freeze_scan.js`、`scripts/check_api_manifest.py`。
+
+### 只读参考（续）：本片正文里指路到的其余路径
+
+下面这些路径在本片正文里被提到，但**本片不改它们**。列在这里是为了
+让「只读」这件事在规格里**只有一处真相**——门禁按路径判定，
+正文里的指路措辞（§引用）不足以让源码路径豁免。
+
+- 只读 `docs/plan/v1.4-plan.md` —— Gate A 的清单出处（§11.4.1）。
+- 只读 `docs/plan/post-v1.4-gap-inventory.md` —— gap inventory 的出处。
+- 只读 `docs/adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md`
+  —— A8 拆分决定与路线 A 的出处。
+- 只读 `docs/plan/post-v1.4-gap-inventory.md` 与 `RELEASING.md` ——
+  判据与发布流程的出处。
+- 只读 `versions/plan-1795166129234.json` —— 写集与版本计划的出处。
+- 只读 `specs/slices/v1-gm-srtp-negotiation.md` —— A8a 的规格。
+- 只读 `specs/slices/v1-gm-srtp-backend.md` —— A6+A7 的规格。
+- 只读 `src/modules/sdp/src/munger.cpp` —— SDP 层现状的核实证据。
+- 只读 `src/modules/sdp/include/nimrtc/sdp/session_description.hpp` ——
+  SDP 层现状的核实证据。
+- 只读 `src/third_party/wolfssl/src/src/tls.c` —— wolfSSL 收侧约束的证据。
+- 只读 `src/third_party/gmssl/src/src/tls13.c` —— GmSSL 现状的证据。
+- 只读 `tools/apply_gmssl_patches.py` —— A8a 的补丁施加工具。
+
+### 只读参考（续二）：正文里以**裸文件名**出现的路径
+
+规格正文里有几处路径是以**裸文件名**写的（表格的证据列、判据条文）。
+门禁按**路径**判覆盖，裸名与全路径是两条不同的路径，所以裸名也要在这里
+登记一次 —— 否则同一份文件会因为「写法不同」而被判成两件事。
+
+- 只读 `sdp/src/munger.cpp` —— 表格里 SDP 层证据的写法。
+- 只读 `session_description.hpp` —— 同上（SDP 头）。
+- 只读 `api_freeze_scan.js` —— 判据里提到公开面扫描脚本的写法。
+- 只读 `CHANGELOG` —— 判据里提到 CHANGELOG 的写法，
+  全路径 `CHANGELOG.md` **在**本片写集里（本片要改它），
+  这里只读的是**散文里那个不带扩展名的写法**。
+- 只读 `engine_media.cpp` —— A1/A2 写集的写法。
+- 只读 `engine_impl.hpp` —— A1/A2 写集的写法。
+- 只读 `engine_audio_frames.cpp` —— A2 写集的写法。
+- 只读 `wolfssl/src/src/tls.c` —— wolfSSL 证据的写法。
+- 只读 `tls13.c` —— GmSSL 证据的写法。
+- 只读 `tls.c` —— wolfSSL 证据的写法。
+
+> `CHANGELOG.md` 与 `specs/slices/v1-gm-srtp-profile.md` **在**本片写集里
+> （本片要改它们），所以它们不在上面的只读清单里。
 
 > 若实施中发现必须改 `src/modules/srtp/**` 或 `src/engine/src/engine_media.cpp`，
 > **停下来**：前者是 A6/A7 的写集，后者是 A1/A2 的写集。

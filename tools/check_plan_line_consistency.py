@@ -452,12 +452,25 @@ def check(documents: list[Document]) -> list[Finding]:
                     "what comes after it" % ", ".join(sorted(owned))))
 
     # -- rule 4: no deadlock -------------------------------------------
+    #
+    # A deadlock is: an item the tag **waits for** is placed **after** the
+    # tag by another document.  The set of "items the tag waits for" is
+    # the authoritative table's own list (A1--A8) -- not every id that
+    # happens to appear near the phrase "before the tag".
+    #
+    # Why the restriction matters: the before/after detectors are
+    # deliberately phrase-driven, so they pick up incidental ids near a
+    # mention of the tag (a dependency like D1, a decision row like B3, a
+    # reference like P4).  Comparing those across documents would report
+    # a deadlock for an id nobody scheduled -- a false positive that
+    # trains the reader to ignore the rule.
+    tag_gated = set(known)
     for i, first in enumerate(documents):
         for second in documents[i + 1:]:
             for before, after, before_doc, after_doc in (
                     (first.before, second.after, first, second),
                     (second.before, first.after, second, first)):
-                both = before & after
+                both = (before & after) & tag_gated
                 if both:
                     findings.append(Finding(
                         "deadlock",
@@ -643,6 +656,32 @@ def self_test() -> int:
     check_("gate-a" in got or "double-ownership" in got,
            "a Gate A item owned by both documents must be reported, but "
            "got %s" % sorted(got))
+
+    # -- rule 4 is restricted to the tag-gated items -------------------
+    #
+    # The before/after detectors are phrase-driven, so they pick up
+    # incidental ids near a mention of the tag.  Only the items the tag
+    # actually waits for can deadlock the release, so only those count.
+    #
+    # The corpus: one document says "D1 landed before the tag" and the
+    # other says "D1 is after the tag".  D1 is not a Gate A item, so
+    # that is not a deadlock -- and reporting it would train the reader
+    # to ignore the rule.
+    incidental = kinds([
+        ("v1.4-plan.md", GOOD_GATE + "\nD1 landed before the `v1.4.0` tag.\n"),
+        ("v1.4x-loss-layers-plan.md",
+         "D1 is after the `v1.4.0` tag.\n"),
+    ])
+    check_("deadlock" not in incidental,
+           "an id that is not a Gate A item must not produce a deadlock "
+           "finding, but got %s" % sorted(incidental))
+
+    # -- and the restriction must not hide a real deadlock -------------
+    real = kinds([("v1.4-plan.md", BEFORE),
+                  ("v1.4x-loss-layers-plan.md", AFTER)])
+    check_("deadlock" in real,
+           "the restriction must not hide a real Gate A deadlock, but got %s"
+           % sorted(real))
 
     if failures:
         print("FAIL -- the self-test caught a misclassification:")

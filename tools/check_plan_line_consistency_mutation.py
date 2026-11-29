@@ -34,6 +34,17 @@ INV_MUTATION = (
      "| **A2** | 5.2.3 `RtcpProcessor` 协作类 |"),
 )
 
+# The other half of the deadlock: an item the tag waits for, scheduled
+# after the tag.  The gap map's A1 row is changed from "extracted before
+# the `v1.4.0` tag" to "after the `v1.4.0` tag" -- which is exactly
+# what the old v1.5 plan said about A1 / A2.
+DEADLOCK_MUTATION = (
+    ("| §5.2.1 `VideoPipeline` | **A1 — `v1.4-plan.md` §11.4.1** | "
+     "Gate A: extracted before the `v1.4.0` tag |",
+     "| §5.2.1 `VideoPipeline` | **A1 — `v1.4-plan.md` §11.4.1** | "
+     "shipped after the `v1.4.0` tag |"),
+)
+
 
 def run_checker(root: Path) -> tuple[int, str]:
     proc = subprocess.run(
@@ -102,6 +113,32 @@ def main() -> int:
             failures.append(
                 "the inverted gap-inventory numbering must make the checker "
                 "fail, but it passed:\n%s" % out)
+
+        # -- mutation 3: the deadlock --------------------------------
+        # Fresh copies of both documents, so the deadlock is tested on its
+        # own rather than on top of the collisions.
+        shutil.copy(ROOT / V14X, root / V14X)
+        shutil.copy(ROOT / "docs" / "plan" / "post-v1.4-gap-inventory.md",
+                    root / "docs" / "plan" / "post-v1.4-gap-inventory.md")
+        path = root / V14X
+        text = path.read_text(encoding="utf-8")
+        for old, new in DEADLOCK_MUTATION:
+            if old not in text:
+                failures.append("the deadlock mutation target is missing: %r"
+                                % old[:60])
+                continue
+            text = text.replace(old, new, 1)
+        path.write_text(text, encoding="utf-8")
+
+        code, out = run_checker(root)
+        if code == 0:
+            failures.append(
+                "a Gate A item scheduled after the tag must make the checker "
+                "fail, but it passed:\n%s" % out)
+        elif "deadlock" not in out:
+            failures.append(
+                "a Gate A item scheduled after the tag must be reported as a "
+                "deadlock:\n%s" % out)
 
     if failures:
         print("FAIL -- the mutation test caught a gap:")

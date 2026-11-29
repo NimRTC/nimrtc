@@ -294,6 +294,93 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Three plan documents scheduled the same work three incompatible ways,
+  and the result was a deadlock nobody could walk out of (2026-11-29,
+  slice `v1-plan-line-reconciliation`).**
+  `docs/plan/v1.4-plan.md` §11.4.1, the plan that used to be
+  `docs/plan/v1.5-plan.md`, and `docs/plan/post-v1.4-gap-inventory.md`
+  all allocated **the same** set of work items, and each had been edited
+  separately between 2026-11-26 and 2026-11-28.  Three contradictions
+  resulted.
+
+  **The A-numbers collided.**  `v1.4-plan.md` §11.4.1 said A2 =
+  `AudioPipeline` and A3 = `RtcpProcessor`; the other plan said the
+  opposite.  The same slice id
+  (`v1-audio-pipeline-collaborator`) hung on **different** A-numbers in
+  two **live** documents.  The withdrawal `v1.4-plan.md` §11.4.1 had
+  recorded on 2026-11-26 — "the inventory called A1–A4 'v1.5
+  candidates'; that label is withdrawn" — was never carried downstream to
+  the document written a day *later*.
+
+  **The release deadlocked.**  `docs/plan/release-status-v1.4.md` Gate A
+  said *"Gate A is cleared when A1–A8 are signed and merged"*, so
+  **`v1.4.0` could not be tagged**.  The other plan's opening said *"this
+  plan does not start until `v1.4.0` is published"* and put A1 / A2 on
+  its own milestone — so **A1–A4 could not start**.  Both sentences came
+  from the owner, each was true of its own document, and together they
+  meant the line could never advance.  A deadlock is not a stale prose
+  claim: it is a release that simply stops.
+
+  **The next version line had two answers.**  `v1.4-plan.md` §8 and
+  §11.6 said FEC / simulcast *"are carried on the same `1.4.x` line after
+  the release, not on a new line"*; the other plan scheduled R1–R7 into
+  **`1.5.0`**.  The gap inventory contradicted *itself*: §0 deferred
+  scheduling to the v1.5 plan's §8, while §5.2 and §10 assigned the same
+  items to the `1.4` line.
+
+  **Neither drift detector could see any of it.**
+  `tools/check_v14_plan_status.py` and the v1.5 checker each probe the
+  **tree**; the contradictions were not in the tree, they were **between
+  documents** — which is exactly the class of defect a single-document
+  checker cannot have.
+
+  **The owner's ruling (2026-11-29)** settles the allocation: `v1.4-plan.md`
+  §11.4.1 is the **single source** of the A-numbers (A1 = `VideoPipeline`,
+  A2 = `AudioPipeline`, A3 = `RtcpProcessor`, A4 = `TransportManager`,
+  A5–A8 = the national-crypto SRTP items), all eight are Gate A and land
+  **before** the `v1.4.0` tag, and **there is no `1.5` line** — the next
+  line is **`1.4.x`**, carrying FEC / RED / simulcast / SVC (R1–R7) and
+  the three incremental faces (V2–V4).
+
+  What changed in the tree:
+
+  - `docs/plan/v1.5-plan.md` → **`docs/plan/v1.4x-loss-layers-plan.md`**,
+    retitled *v1.4.x Plan — Loss and Layers (Track R)*.  Its Track A rows
+    (the four collaborators) were removed — they belong to A1–A4 — and its
+    V1 (national-crypto SRTP) was removed — it belongs to A5–A8.  The
+    file is **not** deleted: R1–R7's mechanisms, decisions and acceptance
+    criteria are real and are cited by the gap inventory.
+  - `tools/check_v15_plan_status.py` → **`tools/check_v14x_plan_status.py`**,
+    following the document (17/17 rows still green).
+  - `docs/plan/v1.4-plan.md` §8, §11.4.1, §11.6,
+    `docs/plan/post-v1.4-gap-inventory.md` §0, §5.2, §10, and
+    `docs/plan/release-status-v1.4.md` now say one thing about
+    allocation, and `v1.4-plan.md` §11.4.1 is stated as the authoritative
+    source of the A-numbers.
+
+  **The new guard.**  `tools/check_plan_line_consistency.py` compares the
+  three documents **against each other**: the same id must mean the same
+  item, the items the tag waits for must not be scheduled after the tag,
+  and no item may have two owners.  It reads only explicitly marked
+  tables (`<!-- plan-table: gate-a -->`, `<!-- plan-table: gap-map -->`),
+  so it checks the allocation tables and not every table in the file.
+
+  Two things make it more than a green light:
+
+  - Its **self-test** runs against **synthetic** corpora with known
+    answers (a swapped A2/A3, a dropped row, a before/after pair, a
+    double-owned item).  A checker that is green because the tree is
+    green is not a checker.
+  - `tools/check_plan_line_consistency_mutation.py` **re-introduces the
+    real 2026-11-28 contradiction** into a scratch copy of the tree and
+    requires the guard to say FAIL.  The mutation is the actual defect,
+    not a synthetic one, so the guard is measured against the thing it
+    is supposed to catch.
+
+  Both run in CI's `windows / msvc` job.  This one **is** a gate: unlike a
+  stale prose claim, a deadlock cannot be resolved by "noting it in the
+  plan" — the release just stops.
+
 - **The release workflow's draft-refresh failure now says what actually
   happened (2026-11-29, issue #176).**
   The publish job's last steps are `Draft GitHub Release` →

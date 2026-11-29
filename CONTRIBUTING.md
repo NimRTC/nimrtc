@@ -151,7 +151,9 @@ same subject that did opposite things: one **deleted** a review
 (`reviews/2026-11-24-nimrtc-feedback.md`, 291 lines, in #174) because
 "it is a document about the process, not part of the machinery"; three
 days later another **added** a 640-line plan derived from a review of
-the same kind (#189, `docs/plan/v1.5-plan.md`).  Neither was wrong on
+the same kind (#189, `docs/plan/v1.5-plan.md` -- since renamed to
+`docs/plan/v1.4x-loss-layers-plan.md`, see the 2026-11-29 owner
+decision in that file's header).  Neither was wrong on
 its own terms.  Without a rule, both could be.
 
 The rule, from 2026-11-27:

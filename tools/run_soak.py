@@ -82,6 +82,7 @@ Exit codes
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import platform
@@ -89,6 +90,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
@@ -329,6 +331,225 @@ def shutil_which(name):
 
 
 # ---------------------------------------------------------------------------
+# The designed-dirty GmSSL submodule
+# ---------------------------------------------------------------------------
+#
+# `src/third_party/gmssl/src` is a git submodule, and NimRTC carries a
+# local patch for it (the RFC 5764 `use_srtp` extension, ADR-081 route
+# A).  The patch cannot live as an edit in this repository -- the parent
+# tree records a gitlink -- so it travels as a versioned patch file in
+# `src/third_party/gmssl/patches/` and is applied **into the submodule's
+# working tree** at build time by `tools/apply_gmssl_patches.py`.
+#
+# The consequence is that `git status` reports `src/third_party/gmssl/src`
+# as dirty **forever**, on every machine that built the GmSSL backend.
+# A soak window that demands a clean tree would therefore never be
+# green -- and "the window is never green" is indistinguishable from
+# "the window is green and the tool cannot see it".
+#
+# So the flag is computed against the tree **minus** the patch set.
+# The exemption is deliberately narrow, and it is *verified* rather
+# than assumed:
+#
+#   * the submodule's own diff must be **exactly** the patch set --
+#     no more, no less.  An extra hand edit in the submodule is a
+#     real change to the program, and it is not excused;
+#   * the patch set itself is versioned in this repository, so what
+#     the exemption forgives is *known* content, not unknown content;
+#   * anything else dirty in the tree -- any other submodule, any
+#     source file -- still makes the day dirty.
+#
+# When the check cannot be made (no git, no submodule, no patch tool),
+# the answer is "dirty", which is the conservative reading: the window
+# may not be credited on the strength of a check that did not run.
+
+# The submodule, and the patch set that is applied into it.
+GMSSL_SUBMODULE = "src/third_party/gmssl/src"
+GMSSL_PATCH_DIR = "src/third_party/gmssl/patches"
+GMSSL_PATCH_TOOL = "tools/apply_gmssl_patches.py"
+
+
+def _git_status_paths(root, paths=None):
+    """The porcelain status lines of `root`, restricted to `paths`."""
+    cmd = ["git", "-C", str(root), "status", "--porcelain"]
+    if paths:
+        cmd += ["--"] + list(paths)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [line for line in decode(proc.stdout).splitlines() if line.strip()]
+
+
+def _trees_equal(left, right):
+    """Whether two directories hold the same files with the same content.
+
+    The comparison is on the **files**, not on git's idea of them: the
+    point is "does the working tree look like the patched tree", and
+    git's index in the scratch says nothing about the working tree in
+    the original.
+    """
+    def snapshot(root):
+        out = {}
+        for path in sorted(Path(root).rglob("*")):
+            if ".git" in path.parts:
+                continue
+            if path.is_file():
+                try:
+                    out[str(path.relative_to(root))] = path.read_bytes()
+                except OSError:
+                    return None
+        return out
+
+    a = snapshot(left)
+    b = snapshot(right)
+    if a is None or b is None:
+        return False
+    return a == b
+
+
+def _gmssl_submodule_is_only_patch_dirty():
+    """Whether the tree's only difference is the designed-dirty submodule.
+
+    Returns True only when **both** hold:
+
+      * every other path in the tree is clean; and
+      * the submodule's own difference is exactly the patch set.
+
+    The second half is checked by **reversing** the patch set in a
+    scratch copy and comparing: if the submodule's diff vanishes when
+    the patches are reversed, then the diff *was* the patches, and
+    nothing else.
+
+    A scratch copy is used because the check must not touch the tree
+    the evidence is about -- the tree is the thing being measured, and
+    a check that modifies it would be measuring something else.
+    """
+    # 1. Everything except the GmSSL submodule must be clean.
+    others = _git_status_paths(REPO_ROOT)
+    if others is None:
+        return False
+    residue = []
+    for line in others:
+        # A porcelain line is "XY <path>"; the path may be quoted.
+        path = line[3:].strip() if len(line) > 3 else ""
+        if path == GMSSL_SUBMODULE:
+            continue
+        residue.append(line)
+    if residue:
+        return False
+
+    # 2. The submodule's difference must be exactly the patch set.
+    sub = REPO_ROOT / GMSSL_SUBMODULE
+    if not sub.is_dir():
+        return False
+    sub_status = _git_status_paths(sub)
+    if not sub_status:
+        # The submodule is clean, so there is nothing to forgive.
+        return True
+
+    patches = sorted((REPO_ROOT / GMSSL_PATCH_DIR).glob("*.patch"))
+    if not patches:
+        return False
+
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp) / "gmssl"
+        # The comparison is made between two trees:
+        #
+        #   * the submodule's **working tree** -- HEAD plus whatever the
+        #     build applied to it; and
+        #   * the submodule's **HEAD** plus the patch set -- what the
+        #     tree is *supposed* to look like once the versioned
+        #     patches are applied.
+        #
+        # They are equal exactly when the submodule's difference is the
+        # patch set and nothing else.
+        #
+        # The second tree is built in a scratch directory, so the check
+        # never touches the tree the evidence is about -- the tree is
+        # the thing being measured, and a check that modified it would
+        # be measuring something else.
+        try:
+            shutil.copytree(sub, scratch, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git"))
+        except (OSError, shutil.Error):
+            return False
+        # The `.git` of a submodule is a **file** that points at the
+        # parent's module directory -- not a directory -- so a copy
+        # that kept it would carry the pointer with it, and every
+        # `git` command in the scratch would resolve to the *original*
+        # submodule.  The pointer is dropped and the scratch gets a
+        # repository of its own.
+        try:
+            subprocess.run(["git", "init", "-q", str(scratch)],
+                           capture_output=True, timeout=60)
+            for cmd in (["config", "user.email", "soak-check@t"],
+                        ["config", "user.name", "soak-check"]):
+                subprocess.run(["git", "-C", str(scratch)] + cmd,
+                               capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+        # The scratch starts as the submodule's **committed** state --
+        # HEAD, without the patches.  `git checkout` in the submodule
+        # gives exactly that tree, and copying it avoids depending on
+        # the submodule's own history being shallow.
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(sub), "archive", "HEAD"],
+                capture_output=True, timeout=300)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if proc.returncode != 0:
+            return False
+        try:
+            with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as archive:
+                archive.extractall(str(scratch))
+        except (tarfile.TarError, OSError):
+            return False
+
+        # Apply the versioned patch set to that pristine tree.
+        for patch in patches:
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", str(scratch), "apply",
+                     str(patch.resolve())],
+                    capture_output=True, timeout=120)
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if proc.returncode != 0:
+                # The patch does not apply to the pristine tree, so the
+                # submodule's difference is not the patch set.
+                return False
+
+        # Compare: the files of the submodule's working tree against
+        # the files of the patched pristine tree.
+        if not _trees_equal(sub, scratch):
+            return False
+        return True
+
+
+def tree_is_dirty_beyond_patches():
+    """Whether the tree carries changes beyond the designed patch set.
+
+    True when the tree is dirty, false when it is clean, and **true**
+    (the conservative answer) when the exemption cannot be verified.
+    """
+    try:
+        if _gmssl_submodule_is_only_patch_dirty():
+            return False
+    except Exception:
+        # A check that failed is not a check that passed.  The window
+        # keeps its conservative reading.
+        return True
+    return True
+
+
+
+# ---------------------------------------------------------------------------
 # Evidence records
 # ---------------------------------------------------------------------------
 
@@ -414,6 +635,13 @@ def git_provenance():
             provenance["git_dirty"] = bool(decode(proc.stdout).strip())
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+    # The GmSSL submodule is **designed** to be dirty, so the flag above
+    # is always true on a tree that built the GmSSL backend -- and the
+    # window would never be green.  See `tree_is_dirty_beyond_patches`
+    # for why that is not a hole in the rule.
+    if provenance["git_dirty"]:
+        provenance["git_dirty"] = tree_is_dirty_beyond_patches()
 
     return provenance
 
@@ -1746,6 +1974,109 @@ def _self_test():
     days, intra = rule_requirements(GATE_RULE)
     check(days == GATE_RULE["days"] and intra == GATE_RULE["intra_day"],
           "the rule reports its own requirements consistently")
+
+    # 35. The GmSSL exemption forgives the designed patch set and
+    #     **nothing else**.  This is the whole point of the exemption:
+    #     a blanket "ignore the submodule" would excuse a hand edit
+    #     in the vendored source, which is a real change to the
+    #     program the window is a statement about.
+    #
+    #     The check is exercised on a scratch repository with a real
+    #     submodule, so the self-test writes nothing into the NimRTC
+    #     working tree.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        probe = root / "tree"
+        probe.mkdir()
+
+        def _git(cwd, *args, check_ok=True):
+            proc = subprocess.run(["git", "-C", str(cwd)] + list(args),
+                                  capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace",
+                                  timeout=120)
+            if check_ok and proc.returncode != 0:
+                return proc
+            return proc
+
+        def _init(cwd):
+            subprocess.run(["git", "init", "-q", str(cwd)], capture_output=True,
+                           timeout=60)
+            for cmd in (["config", "user.email", "t@t"],
+                        ["config", "user.name", "t"],
+                        ["config", "protocol.file.allow", "always"]):
+                subprocess.run(["git", "-C", str(cwd)] + cmd, capture_output=True,
+                               timeout=60)
+
+        # The submodule's own repository, with a file the patch touches.
+        sub_src = root / "gmssl-src"
+        sub_src.mkdir()
+        (sub_src / "f.txt").write_text("base\n", encoding="utf-8")
+        _init(sub_src)
+        _git(sub_src, "add", "-A")
+        _git(sub_src, "commit", "-q", "-m", "base")
+
+        # The parent tree, with the submodule wired in as a gitlink.
+        (probe / "sub.txt").write_text("one\n", encoding="utf-8")
+        (probe / "src" / "third_party" / "gmssl" / "patches").mkdir(parents=True)
+        _init(probe)
+        _git(probe, "add", "-A")
+        _git(probe, "commit", "-q", "-m", "base")
+        _git(probe, "-c", "protocol.file.allow=always", "submodule", "add",
+             "-q", str(sub_src), "src/third_party/gmssl/src")
+        _git(probe, "commit", "-q", "-m", "add the submodule")
+
+        # The patch the build would apply, and its application.
+        patch_file = (probe / "src" / "third_party" / "gmssl" / "patches"
+                      / "0001-test.patch")
+        patch_file.write_text(
+            "diff --git a/f.txt b/f.txt\n"
+            "--- a/f.txt\n"
+            "+++ b/f.txt\n"
+            "@@ -1 +1 @@\n"
+            "-base\n"
+            "+patched\n",
+            encoding="utf-8")
+        sub = probe / "src" / "third_party" / "gmssl" / "src"
+        applied = _git(sub, "apply", str(patch_file.resolve()), check_ok=False)
+        check(applied.returncode == 0,
+              "the scratch patch applies to the scratch submodule")
+
+        # The patch file is **tracked** in the real tree -- it is the
+        # versioned form of the change -- so the fixture tracks it too.
+        # (An untracked patch directory would be a genuine difference
+        # and would rightly make the tree dirty.)
+        _git(probe, "add", "-A")
+        _git(probe, "commit", "-q", "-m", "the patch set")
+
+        # Point the module at the scratch tree.
+        saved_root = REPO_ROOT
+        try:
+            globals()["REPO_ROOT"] = probe
+            parent_status = _git_status_paths(probe) or []
+            check(any("gmssl/src" in line for line in parent_status),
+                  "the scratch tree reports the submodule as dirty "
+                  "(got %r)" % parent_status)
+            check(_gmssl_submodule_is_only_patch_dirty(),
+                  "the designed patch set alone is forgiven")
+            check(tree_is_dirty_beyond_patches() is False,
+                  "a tree dirty only by the patch set reads as clean")
+
+            # An extra hand edit in the submodule is NOT forgiven.
+            (sub / "f.txt").write_text("patched\nhand-edited\n", encoding="utf-8")
+            check(not _gmssl_submodule_is_only_patch_dirty(),
+                  "a hand edit in the submodule is not forgiven")
+            check(tree_is_dirty_beyond_patches() is True,
+                  "a hand edit in the submodule still makes the day dirty")
+            _git(sub, "checkout", "--", "f.txt")
+
+            # A change anywhere else is NOT forgiven.
+            (probe / "sub.txt").write_text("two\n", encoding="utf-8")
+            check(not _gmssl_submodule_is_only_patch_dirty(),
+                  "a change elsewhere in the tree is not forgiven")
+            check(tree_is_dirty_beyond_patches() is True,
+                  "a change elsewhere in the tree still makes the day dirty")
+        finally:
+            globals()["REPO_ROOT"] = saved_root
 
     print()
     print("self-test: %d failure(s)" % failures)

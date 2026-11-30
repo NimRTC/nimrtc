@@ -1034,6 +1034,16 @@ jobs:
       - name: Self-test the engine-layering guard
         run: python tools/check_engine_layering.py --self-test
 
+      # v1.4 plan A3: the `RtcpProcessor` collaborator's acceptance file.
+      # The RTCP plane moved out of four engine TUs into one named
+      # collaborator, and the acceptance file is what pins that shape:
+      # the collaborator exists and does not depend on `NimRTCEngine`,
+      # the moved-away engine code is gone, the public API did not move,
+      # and the guard that keeps the RTCP vocabulary concentrated in one
+      # file can still go red.
+      - name: Run the RTCP-processor acceptance
+        run: node --test tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs
+
       # v1.3 plan Q5: the impaired-soak recorder is the thing that
       # decides whether a 24 h run counts as evidence, so it has to be
       # able to fail.  The self-test pins the three verdicts (PASS /

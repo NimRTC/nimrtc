@@ -181,8 +181,39 @@ EXEMPT_MODULES = frozenset({
 
 # The concrete `rtp::` symbols that may be named in exactly one engine
 # file, and the file that owns them.
+#
+# ADR-025 Decision 4 concentrated the *outbound* RTP packet building in
+# `rtp_packetizer.cpp`.  v1.4 plan A3 (the `RtcpProcessor` collaborator)
+# extends the same shape to the *RTCP* vocabulary: the compound-packet
+# demultiplex, the report builders and the RFC 3611 / RFC 5104 parsers
+# all live in `rtcp_processor.cpp`.
+#
+# The two sides are separate rules on purpose: an include-level rule
+# would forbid the *legal* half of each side.  What the rule really
+# says is "a given piece of the `rtp` module's vocabulary has ONE owner
+# in the engine", and the owner is named here.
 CONCENTRATED_SYMBOLS = {
+    # ---- The send side (ADR-025 Decision 4) ---------------------------
     "rtp::PacketBuilder": "rtp_packetizer.cpp",
+
+    # ---- The RTCP plane (v1.4 plan A3) -------------------------------
+    # The demultiplex of a compound RTCP datagram (RFC 3550 §6.1).
+    "rtp::demux_rtcp": "rtcp_processor.cpp",
+    # The vocabulary of the demultiplexed blocks.
+    "rtp::RtcpBlockKind": "rtcp_processor.cpp",
+    # The two report builders (RFC 3550 §6.4.1 / §6.4.2).
+    "rtp::SrBuilder": "rtcp_processor.cpp",
+    "rtp::RrBuilder": "rtcp_processor.cpp",
+    "rtp::ReportBlock": "rtcp_processor.cpp",
+    # The RFC 3611 extended report: the blocks, the builders and the
+    # parser.
+    "rtp::XrBlock": "rtcp_processor.cpp",
+    "rtp::build_xr": "rtcp_processor.cpp",
+    "rtp::parse_xr_packet": "rtcp_processor.cpp",
+    # The RFC 5104 TMMBR / TMMBN exchange.
+    "rtp::build_tmmbr": "rtcp_processor.cpp",
+    "rtp::build_tmmbn": "rtcp_processor.cpp",
+    "rtp::parse_tmmbr_message": "rtcp_processor.cpp",
 }
 
 # ---------------------------------------------------------------------------
@@ -442,8 +473,8 @@ def report(root: Path, violations, verbose: bool) -> int:
 def report_concentration(root: Path, violations, verbose: bool) -> int:
     """Report the ADR-025 Decision 4 concentration violations."""
     if violations:
-        print("ADR-025 Decision 4 violated: the RTP packet building is not "
-              "concentrated.\n",
+        print("ADR-025 Decision 4 violated: the RTP / RTCP vocabulary is "
+              "not concentrated.\n",
               file=sys.stderr)
         for path, lineno, symbol, allowed in violations:
             print(f"  {_rel(path, root)}:{lineno}: "
@@ -451,19 +482,22 @@ def report_concentration(root: Path, violations, verbose: bool) -> int:
                   file=sys.stderr)
         print(
             "\nThe outbound RTP packet building is concentrated in "
-            "src/engine/src/rtp_packetizer.cpp so that the engine's\n"
-            "exemption from Layout Invariant 4 has a visible boundary, and so "
-            "that a fix\nto the RTP header lands in one place.  Route the packet "
-            "through the\n`detail::RtpPacketizer` collaborator instead of naming "
-            "the concrete builder\nhere.  See docs/adr/ADR-025-sdp-rtp-not-pluggable.md\n"
-            "(Decision 4).",
+            "src/engine/src/rtp_packetizer.cpp, and the RTCP\n"
+            "vocabulary (the demux, the report builders, the RFC 3611 / "
+            "RFC 5104\nparsers) in src/engine/src/rtcp_processor.cpp, so that "
+            "the engine's exemption\nfrom Layout Invariant 4 has a visible "
+            "boundary on both sides.  Route the packet\nthrough the "
+            "`detail::RtpPacketizer` / `detail::RtcpProcessor`\ncollaborators "
+            "instead of naming the concrete types here.  See\n"
+            "docs/adr/ADR-025-sdp-rtp-not-pluggable.md (Decision 4).",
             file=sys.stderr,
         )
         return 1
 
     if verbose:
         print("ADR-025 Decision 4 (rtp:: concentration): OK "
-              "(the RTP packet builder is named in rtp_packetizer.cpp only)")
+              "(the RTP builder is named in rtp_packetizer.cpp only; the "
+              "RTCP vocabulary in rtcp_processor.cpp only)")
     return 0
 
 
@@ -588,6 +622,50 @@ def self_test(root: Path) -> int:
         "engine_impl.hpp",
         "    rtp::PacketBuilder pb;\n", True)
 
+    # ---- The RTCP side (v1.4 plan A3) ---------------------------------
+    #
+    # The RTCP vocabulary has one owner: `rtcp_processor.cpp`.
+    check_concentration_case(
+        "the RTCP processor owns the demux",
+        "rtcp_processor.cpp",
+        "rtp::demux_rtcp(view, blocks);\n", False)
+    check_concentration_case(
+        "the RTCP processor owns the report builders",
+        "rtcp_processor.cpp",
+        "rtp::RrBuilder rr;\nrtp::SrBuilder sr;\n", False)
+    check_concentration_case(
+        "the RTCP processor owns the XR vocabulary",
+        "rtcp_processor.cpp",
+        "rtp::XrBlock block;\nrtp::build_xr(ssrc, blocks);\n", False)
+    check_concentration_case(
+        "the RTCP processor owns the TMMBR vocabulary",
+        "rtcp_processor.cpp",
+        "rtp::build_tmmbr(ssrc, {entry});\nrtp::parse_tmmbr_message(pkt);\n",
+        False)
+
+    # Everywhere else, the RTCP vocabulary is a violation -- even though
+    # the `rtp` module itself is exempt.
+    check_concentration_case(
+        "another engine file naming the RTCP demux",
+        "engine_media.cpp",
+        "rtp::demux_rtcp(compound, out);\n", True)
+    check_concentration_case(
+        "another engine file naming the receiver-report builder",
+        "engine_rtcp.cpp",
+        "rtp::RrBuilder rr;\n", True)
+    check_concentration_case(
+        "another engine file naming the sender-report builder",
+        "engine_timeline.cpp",
+        "rtp::SrBuilder sr;\n", True)
+    check_concentration_case(
+        "an engine header naming the RTCP block vocabulary",
+        "engine_impl.hpp",
+        "    rtp::RtcpBlockKind kind;\n", True)
+    check_concentration_case(
+        "another engine file naming the XR builder",
+        "engine_rtcp_xr.cpp",
+        "rtp::build_xr(ssrc, blocks);\n", True)
+
     # A mention in a *comment* is not a use.  A guard that fires on a
     # mention is a guard people learn to silence with a reworded
     # comment.
@@ -603,16 +681,16 @@ def self_test(root: Path) -> int:
         "a string literal naming the RTP builder",
         "engine_media.cpp",
         'const char* s = "rtp::PacketBuilder";\n', False)
+    check_concentration_case(
+        "a comment naming the RTCP demux",
+        "engine_media.cpp",
+        "// the old code used rtp::demux_rtcp directly\n", False)
 
     # The *receive* side is a different concern and is not covered.
     check_concentration_case(
         "the receive-side parser is not concentrated",
         "engine_media.cpp",
         "rtp::Parser rp;\n", False)
-    check_concentration_case(
-        "the RTCP demux is not concentrated",
-        "engine_media.cpp",
-        "rtp::demux_rtcp(compound, out);\n", False)
 
     # ---- The §4.3 state-header line budget -----------------------------
     def check_budget_case(name: str, body: str, expect_violation: bool,

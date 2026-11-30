@@ -1146,7 +1146,7 @@ int NimRTCEngine::tick() noexcept {
     // more than the peer allows.  The tightest of the two wins.
     if (bwe_ && scheduler_) {
         std::uint32_t target_bps = bwe_->estimate().target_bitrate_bps;
-        const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
+        const std::uint32_t peer_limit = impl_->rtcp.peer_tmmbr_limit_bps();
         if (peer_limit > 0 && (target_bps == 0 || target_bps > peer_limit)) {
             target_bps = peer_limit;
         }
@@ -1176,7 +1176,7 @@ int NimRTCEngine::tick() noexcept {
     // *every* configuration, not only the paced one.
     if (bwe_) {
         std::uint32_t budget = bwe_->estimate().target_bitrate_bps;
-        const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
+        const std::uint32_t peer_limit = impl_->rtcp.peer_tmmbr_limit_bps();
         if (peer_limit > 0 && (budget == 0 || budget > peer_limit)) {
             budget = peer_limit;
         }
@@ -1227,7 +1227,7 @@ int NimRTCEngine::tick() noexcept {
     if (bwe_) {
         const std::uint32_t estimate = bwe_->estimate().target_bitrate_bps;
         if (estimate > 0) {
-            const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
+            const std::uint32_t peer_limit = impl_->rtcp.peer_tmmbr_limit_bps();
             const std::uint32_t budget =
                 (peer_limit > 0 && estimate > peer_limit) ? peer_limit
                                                           : estimate;
@@ -1505,7 +1505,7 @@ void NimRTCEngine::update_pacing_rates() noexcept {
     // knows what it can receive, and the TMMBN we send is a promise
     // that the limit is in force.
     std::uint32_t estimate = bwe_->estimate().target_bitrate_bps;
-    const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
+    const std::uint32_t peer_limit = impl_->rtcp.peer_tmmbr_limit_bps();
     if (peer_limit > 0 && (estimate == 0 || estimate > peer_limit)) {
         estimate = peer_limit;
     }
@@ -1727,7 +1727,7 @@ void NimRTCEngine::compute_video_stream_shares(
     // deficit, and the elastic video stream would be starved by a
     // promise the engine is about to break anyway.
     int audio_cap = audio_ceiling;
-    const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
+    const std::uint32_t peer_limit = impl_->rtcp.peer_tmmbr_limit_bps();
     if (peer_limit > 0) {
         if (audio_floor > static_cast<int>(peer_limit)) {
             audio_floor = static_cast<int>(peer_limit);

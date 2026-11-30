@@ -1300,7 +1300,7 @@ void NimRTCEngine::append_inbound_rtp_stats(
     }
 
     const std::uint32_t video_ssrc = impl_->video_state.remote_video_ssrc_;
-    const std::uint32_t audio_ssrc = impl_->audio_state.audio_rx.ssrc;
+    const std::uint32_t audio_ssrc = impl_->rtcp.inbound_audio_ssrc();
 
     out.reserve(out.size() + sources.size());
     for (const auto& [ssrc, src] : sources) {

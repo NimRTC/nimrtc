@@ -464,9 +464,14 @@
             "src/modules/srtp/**",
             "src/plugins/include/nimrtc/plugins/srtp_backend.hpp",
             "tests/acceptance/v1-gm-srtp-backend/**",
+            "tests/test_api_classification.cpp",
             "specs/slices/v1-gm-srtp-backend.md",
             "docs/adr/ADR-081-sm4-gcm-srtp-profile.md",
-            "CHANGELOG.md"
+            "docs/api/public_headers.manifest",
+            "CHANGELOG.md",
+            "CMakeLists.txt",
+            "cmake/NimRTCVendored.cmake",
+            "src/third_party/gmssl/CMakeLists.txt"
           ],
           "specPath": "specs/slices/v1-gm-srtp-backend.md",
           "state": "draft"

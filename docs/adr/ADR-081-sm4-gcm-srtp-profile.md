@@ -223,6 +223,40 @@ PRF_n(k_master, x) =
     SM4-CTR(k_master, IV=x*2^16) 的前 n 字节
 ```
 
+**「右对齐」是这条公式里唯一容易写错的地方**，必须钉死。
+RFC 3711 §4.3.1 原文：「Let x = key_id XOR master_salt, where key_id and
+master_salt are aligned so that their least significant bits agree
+(right-alignment)」。
+
+两个操作数**都在 128 位块里靠右**：
+
+| salt 长度 | `master_salt` 占据 | `key_id`（7 字节）占据 | label 落在 |
+|---|---|---|---|
+| 12（本 profile） | `x[4..15]` | `x[9..15]` | `x[9]` |
+| 14（RFC 3711 B.3 的 AES-CM 布局） | `x[2..15]` | `x[9..15]` | `x[9]` |
+
+然后 `x * 2^16` 把整块**左移 16 位**（丢高 2 字节、低 16 位补 0）：
+
+| salt 长度 | `master_salt` 落到 | label 落到 | 尾部 |
+|---|---|---|---|
+| 12 | `IV[0..11]` | `IV[5]` | `IV[12..15] = 0` |
+| 14 | `IV[0..13]` | `IV[7]` | `IV[14..15] = 0` |
+
+**RFC 3711 Appendix B.3 印的就是 14 字节那一行**
+（`x = 0EC675AD498AFEEBB6960B3AABE6`，
+`x*2^16 = 0EC675AD498AFEEBB6960B3AABE60000`），
+label 0x02 那一行是 `0EC675AD498AFEE9B6960B3AABE60000` ——
+差的那个字节正是 label 落在 `x[9]` 的证明。
+A7 的 V1 向量直接用这两行做断言，所以**取位规则错一个 bit 就会红**。
+
+> **不要「左对齐」salt**（即 salt 放 `IV[0..11]`、label 放 `IV[5]`）。
+> 那是 libsrtp 对它自己的 AES-GCM profile 的做法 ——
+> 它把 12 字节 salt **右侧补零**到 legacy 的 14 字节 KDF salt 长度
+> 再派生，而这是一个已知的互通隐患（cisco/libsrtp#179 / #184）。
+> 本 profile 是 NimRTC 私有的（ADR-081「Alternatives Considered」C），
+> 没有第三方实现约束我们；我们**按 RFC 的右对齐规则字面实现**，
+> 不继承 libsrtp 的偏差。
+
 标签（`label`）沿用 RFC 3711 §4.3.3：
 
 | 用途 | label |
@@ -315,11 +349,45 @@ AAD 是 RTP 头（含 CSRC 列表），与 RFC 7714 §8.1 一致。
 SRTCP 侧是**另一个**形式（RFC 7714 §9.1）：
 
 ```
-nonce[12] = salt[12] XOR (0x0000 || SSRC[4] || 0x0000 || E_bit || SRTCP_index[31])
+nonce[12] = salt[12] XOR (0x0000 || SSRC[4] || 0x0000 || 0+SRTCP_index[31])
 ```
 
-其中 `E_bit` 是 SRTCP 的加密标志位，**位于第 9 字节的最高位**
-（不是「E || index」这样一个不指定宽度的拼接）。
+即第 6、7 字节恒为 0，第 8..11 字节放**31 位**的 SRTCP index
+（**右对齐在 32 位里**，且**最高位恒为 0**）。
+
+> **修正记录（2026-11-30，A6 实施）**：本节原先写
+> `0x0000 || SSRC[4] || 0x0000 || E_bit || SRTCP_index[31]`，
+> 并说「`E_bit` 位于第 9 字节的最高位」。
+> **那个写法与 RFC 7714 不符**，而且它会让 **E_bit 进入 nonce**。
+>
+> RFC 7714 §9.1 的 nonce 里，第 8 字节的最高位是**固定的 0**，
+> E_bit **不参与 nonce 构造**。E_bit 只出现在两个地方：
+> - **线上**的 ESRTCP trailer 字（4 字节）的最高位；
+> - **AAD** 里那个 4 字节 ESRTCP 字。
+>
+> 实算验证（用 RFC 7714 §17.1 的官方向量）：
+> salt = `517569642070726f2071756f`，SSRC = `0x51616e74`，
+> index = 1 → RFC 印出的 IV 是
+> `51 75 24 05 52 03 72 6f 20 71 70 bb`。
+> **只有**当 nonce 第 8 字节的最高位取 **0** 时才能对上；
+> 取 E_bit 则对不上。
+>
+> **为什么这条值得较真**：如果 E_bit 进入 nonce，
+> 同一个 SRTCP index 的「加密包」与「未加密包」会得到**两个不同的
+> nonce** —— 而 RFC 的设计意图恰恰相反（未加密包用固定 nonce，
+> 让接收侧能区分「明文但带鉴权」）。这是**语义**问题，
+> 不是排版问题。
+
+SRTCP 的**线上布局**（RFC 7714 §9.2）与 **AAD**：
+
+```
+线上：  [ RTCP 头 (8) ][ cipher ][ tag (16) ][ E_bit | SRTCP index (4) ]
+AAD：   [ RTCP 头 (8) ][ E_bit | SRTCP index (4) ]        // 共 12 字节
+```
+
+E_bit 在 trailer 字的最高位（`trailer[0] & 0x80`），
+index 是同余的 31 位。**tag 紧贴 cipher 之后**，index 在最后 ——
+这与 AES-CM 的 SRTCP 布局（index 在前）**不同**。
 
 ### 5. 配置面（A8）与 DTLS 的 profile 协商
 
@@ -794,6 +862,82 @@ ADR-081 §4 与 A6/A7 规格把 SRTCP 那条写成
 「SEQ 不进 nonce」的 GCM 实现 —— 它能通过所有往返测试
 （往返测试用同一个函数加密解密，自洽），
 **但保护强度已经被破坏了**，而且不会有任何测试报错。
+
+### A.9 A6/A7 实施记录（2026-11-30）
+
+A6（后端 + fail-open 消灭）与 A7（向量）已实施。
+实施过程中**核实**并**修正**了本 ADR 的三处表述，
+下面记录改了什么、依据是什么。
+
+#### A.9.1 §4 的 SRTCP nonce 里的 E_bit —— 改：E_bit **不进 nonce**
+
+本 ADR §4 原先写 `0x0000 || SSRC[4] || 0x0000 || E_bit || SRTCP_index[31]`，
+并说「E_bit 位于第 9 字节的最高位」。
+**RFC 7714 §9.1 不是这样**：nonce 的第 8 字节最高位是**固定的 0**，
+E_bit 只出现在**线上 trailer 字**与 **AAD** 里。
+
+**依据（实算，不是推断）**：RFC 7714 §17.1 的官方向量给出
+salt = `517569642070726f2071756f`、SSRC = `0x51616e74`、index = 1
+时的 IV = `51 75 24 05 52 03 72 6f 20 71 70 bb`。
+把 nonce 第 8 字节的最高位取 **0** 才对得上；取 E_bit 则对不上。
+**只有「E_bit 不进 nonce」这一种写法能复现 RFC 印出的 IV。**
+
+#### A.9.2 §4 的 SRTCP 线上布局 —— 补：tag 在 cipher 之后，index 在最后
+
+RFC 7714 §9.2 的 AEAD SRTCP 布局与 AES-CM 的不同：
+
+```
+线上：  [ RTCP 头 (8) ][ cipher ][ tag (16) ][ E_bit | index (4) ]
+AAD：   [ RTCP 头 (8) ][ E_bit | index (4) ]        // 12 字节
+```
+
+A6 按此实现，A7 的 V6 用例钉死了这个布局。
+
+#### A.9.3 §2 的「右对齐」—— 补：两行取位表
+
+本 ADR §2 写了 `x = key_id XOR master_salt`，
+但**没写清右对齐在 12 字节与 14 字节 salt 下的具体落点**，
+实施时容易写成 libsrtp 那种「左对齐 / 右侧补零」。
+§2 已补上取位表，并明确：
+
+- 12 字节 salt → salt 在 `x[4..15]`、label 在 `x[9]`、
+  左移后 salt 在 `IV[0..11]`、label 在 `IV[5]`；
+- 14 字节 salt（RFC 3711 B.3）→ salt 在 `x[2..15]`、label 在 `x[9]`、
+  左移后 salt 在 `IV[0..13]`、label 在 `IV[7]`。
+
+**RFC 3711 Appendix B.3 印的就是 14 字节那一行**，
+A7 的 V1 直接拿它做断言 —— 取位规则错一个 bit 就会红。
+
+#### A.9.4 实施中发现的两个**非语义**问题（记录以免复发）
+
+| 问题 | 现象 | 处置 |
+|---|---|---|
+| `gmssl/mem.h` 没有 `extern "C"` | 从 C++ 翻译单元包含它，`gmssl_secure_clear` 被 mangle，链接报 LNK2019 | 把该头文件包在 `extern "C" { ... }` 里包含。**这不是 GmSSL 的 bug** —— 那个头是纯 C 头，`sm4.h` 反而有 `extern "C"` 保护 |
+| `prf_iv` 的 salt 长度被写死成 12 | V1 向量要用 RFC 3711 B.3 的 **14 字节** salt 来钉取位规则，写死 12 就对不上 | `prf_iv` 改成显式收 salt 长度；后端内部仍传 12 |
+
+#### A.9.5 V1–V8 的锚点与它们各自证明什么
+
+| 向量 | 锚点 | 证明什么 |
+|---|---|---|
+| V1 | RFC 3711 Appendix B.3 的 `x*2^16`（14 字节 salt，label 0x00 与 0x02） | **PRF 的取位规则**（右对齐 + `x*2^16`）。取位错 → 红 |
+| V2 | GmSSL 实跑的 SM4 PRF 输出（session key / session salt） | SM4 侧的派生链 |
+| V3 | `key_derivation_rate = 0` → 连发 8 个包后派生结果不变 | PRF 与包序号**无关**（取代原「计数器回绕」用例） |
+| V4 | protect → unprotect 恒等；篡改 tag / 篡改 payload 均被拒 | 往返 + 拒错 |
+| V5 | RFC 7714 §16.1 的官方向量（同构对照） | **SRTP nonce 构造** |
+| V6 | RFC 7714 §17.1 的官方向量 + 线上布局 | **SRTCP nonce / E 域 / 线上布局** |
+| V7 | `to_libsrtp_profile(Sm4Gcm) == 0xFFFFFFFF` + libsrtp 后端拒绝 id 4 | fail-open 已死 |
+| V8 | 保留值 == `kLibsrtpProfileUnsupported` | 契约一致 |
+
+> **V5/V6 的「同构对照」是什么意思**：RFC 7714 的官方向量是给
+> **AES-GCM** 的。我们不能拿它当 SM4-GCM 的密文向量用
+> （块密码不同），所以它被用来钉**构造规则**：
+> nonce 的**字节布局**与 RFC 印出的 IV 逐字节一致。
+> 这正是「结构对不对」能独立验证的地方。
+>
+> **互通的诚实表述**：V4 证明的是**本实现自洽**（两个 NimRTC 实例之间）。
+> 它**不**证明与第三方国密产品互通 —— ADR-081 §Open questions 第 1 条
+> 已定「互通对象是同样跑 NimRTC 的对端」，所以**不存在**
+> 与外部产品互通的要求。
 
 ### A.7 其它已核实的细节
 

@@ -51,19 +51,26 @@ namespace {
 // `ISrtpSessionBackend` adapter); this file only speaks the seam.  The
 // profile mapping is kept here because `to_libsrtp_profile()` is a
 // public API that callers use to name a profile id.
-srtp_profile_t to_lib_profile(CryptoSuite suite) noexcept {
+//
+// v1.4.0 (ADR-081 §6): a suite that libsrtp **cannot** provide maps to
+// `kLibsrtpProfileUnsupported`, NOT to some real profile id.
+// The previous code returned `srtp_profile_aes128_cm_sha1_80` for
+// `CryptoSuite::Sm4Gcm` — a fail-open: the caller believed it had
+// negotiated SM4-GCM while the stream was protected with AES-128-CM.
+std::uint32_t to_lib_profile(CryptoSuite suite) noexcept {
     switch (suite) {
         case CryptoSuite::Aes128CmSha1_80: return srtp_profile_aes128_cm_sha1_80;
         case CryptoSuite::Aes128CmSha1_32: return srtp_profile_aes128_cm_sha1_32;
         case CryptoSuite::Aes128Gcm_128:   return srtp_profile_aead_aes_128_gcm;
         case CryptoSuite::Aes256CmSha1_80: return srtp_profile_aes256_cm_sha1_80;
-        // SM4-GCM has no libsrtp profile yet: the national-crypto backend
-        // lands in v1-gm-srtp-backend (A6).  The case exists so the switch
-        // stays exhaustive under -Wswitch (which is fatal here) — it does
-        // NOT implement SM4-GCM; the AES-128-CM profile is the fallback.
-        case CryptoSuite::Sm4Gcm:        return srtp_profile_aes128_cm_sha1_80;
+        // SM4-GCM has no libsrtp profile — it is provided by the
+        // national-crypto backend ("gmssl-sm4", ADR-081).  The case
+        // exists so the switch stays exhaustive under -Wswitch (which is
+        // fatal here).  It maps to the reserved value, NOT to an AES
+        // profile.
+        case CryptoSuite::Sm4Gcm:        return kLibsrtpProfileUnsupported;
     }
-    return srtp_profile_aes128_cm_sha1_80;
+    return kLibsrtpProfileUnsupported;
 }
 
 } // anonymous namespace
@@ -72,7 +79,7 @@ srtp_profile_t to_lib_profile(CryptoSuite suite) noexcept {
 // to_libsrtp_profile (kept for public-API compatibility)
 // ---------------------------------------------------------------------------
 std::uint32_t to_libsrtp_profile(CryptoSuite suite) {
-    return static_cast<std::uint32_t>(to_lib_profile(suite));
+    return to_lib_profile(suite);
 }
 
 // ---------------------------------------------------------------------------

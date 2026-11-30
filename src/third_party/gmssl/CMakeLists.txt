@@ -27,7 +27,22 @@
 # supported test for this backend is tests/test_dtls_gmssl_tlcp.
 # =============================================================================
 
-if(NOT NIMRTC_ENABLE_DTLS_GMSSL)
+# v1.4 (ADR-081, A6): the wrapper builds the upstream static library when
+# *either* consumer needs it:
+#
+#   - NIMRTC_ENABLE_DTLS_GMSSL=ON  -> the GmSSL TLCP/DTLS backend;
+#   - NIMRTC_ENABLE_SRTP_SM4_GCM=ON -> the SM4-GCM SRTP backend.
+#
+# The two are independent: the SRTP backend needs GmSSL's SM4/SM4-GCM
+# primitives, the DTLS backend needs GmSSL's TLCP stack.  Before this
+# slice only the DTLS option was consulted, so an SRTP-only build would
+# have linked against the empty INTERFACE stub below and failed to
+# compile with an undefined reference to `sm4_gcm_encrypt`.
+#
+# The upstream static library is the same in both cases — it is the
+# upstream default feature set (SM4 modes / SM9 / CMS / ... all ON), so
+# there is nothing to trim per consumer.
+if(NOT NIMRTC_ENABLE_DTLS_GMSSL AND NOT NIMRTC_ENABLE_SRTP_SM4_GCM)
     if(NOT TARGET nimrtc_vendor_gmssl)
         add_library(nimrtc_vendor_gmssl INTERFACE)
         add_library(nimrtc::vendor::gmssl ALIAS nimrtc_vendor_gmssl)
@@ -38,7 +53,7 @@ endif()
 set(_gmssl_root "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(NOT EXISTS "${_gmssl_root}/CMakeLists.txt")
     message(FATAL_ERROR
-        "NIMRTC_ENABLE_DTLS_GMSSL=ON but src/third_party/gmssl/src is not populated.\n"
+        "NIMRTC_ENABLE_DTLS_GMSSL=ON or NIMRTC_ENABLE_SRTP_SM4_GCM=ON but src/third_party/gmssl/src is not populated.\n"
         "  Run: git submodule update --init src/third_party/gmssl/src")
 endif()
 
@@ -313,9 +328,20 @@ else()
 endif()
 
 # Consumer-facing flags (mirrors nimrtc_link_gmssl vendored branch).
+#
+# v1.4 (ADR-081, A6): `NIMRTC_HAS_DTLS_GMSSL` is NOT unconditional.
+# It means "the GmSSL **DTLS backend** is compiled in" — it gates the
+# DTLS module's factory registration
+# (src/modules/dtls/src/dtls_plugin.cpp).  Setting it here would make
+# an SRTP-only build (NIMRTC_ENABLE_SRTP_SM4_GCM=ON,
+# NIMRTC_ENABLE_DTLS_GMSSL=OFF) register a DTLS factory that was never
+# compiled.  `NIMRTC_USE_GMSSL` (the vendor library is in use) stays
+# unconditional.
 target_compile_definitions(nimrtc_vendor_gmssl PUBLIC
-    NIMRTC_USE_GMSSL=1
-    NIMRTC_HAS_DTLS_GMSSL=1)
+    NIMRTC_USE_GMSSL=1)
+if(NIMRTC_ENABLE_DTLS_GMSSL)
+    target_compile_definitions(nimrtc_vendor_gmssl PUBLIC NIMRTC_HAS_DTLS_GMSSL=1)
+endif()
 
 # `gmssl` CLI (EXCLUDE_FROM_ALL): tests/test_dtls_gmssl_tlcp.cpp shells
 # out to `gmssl sm2keygen` + `gmssl certgen` for SM2 fixtures, so the CLI

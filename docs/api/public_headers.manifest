@@ -9,7 +9,7 @@
 #
 # Regenerate with: python scripts/check_api_manifest.py --write
 #
-# count: 198
+# count: 199
 
 src/core/include/nimrtc/core/api_version.hpp
 src/core/include/nimrtc/core/bytes.hpp
@@ -113,6 +113,7 @@ src/modules/session/include/nimrtc/session/session.hpp
 src/modules/session/include/nimrtc/session/session_model.hpp
 src/modules/session/include/nimrtc/session/track.hpp
 src/modules/srtp/include/nimrtc/srtp/libsrtp_backend.hpp
+src/modules/srtp/include/nimrtc/srtp/sm4gcm_backend.hpp
 src/modules/srtp/include/nimrtc/srtp/srtp.hpp
 src/modules/srtp/include/nimrtc/srtp/srtp_plugin.hpp
 src/modules/transport/include/nimrtc/transport/raw_udp_arq_stack.hpp

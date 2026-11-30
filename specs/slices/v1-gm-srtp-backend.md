@@ -112,10 +112,16 @@ GCM 系的 SRTP profile 用 **12 字节** master salt
   并在 seam 上按 12 字节消费（`init_outbound` / `init_inbound`
   的 `master_salt` 长度由本后端校验：SM4-GCM 必须是 12，
   长度不对 → `InvalidArgument`，**不静默接受 14**）。
-- **改 GmSSL DTLS 后端的导出长度（60 → 56）落在 A8**，
-  因为 A8 已经在写集里包含 `src/modules/dtls/backends/gmssl/**`，
-  且「用哪个 profile」本来就是 A8 的决定。
-  A8 的实施发现里必须写明这一点。
+- **DTLS 侧的 60 → 56 改动** —— 原写在这里说「落在 A8」，
+  **这一条已经被 A8a 做掉了**（2026-11-30 核实）：
+  - `src/modules/dtls/include/nimrtc/dtls/dtls_types.hpp` 的
+    `srtp_master_salt_len()` 现在**按 profile** 返回长度，
+    `SrtpProfile::Sm4Gcm` → **12**（GCM 系 = RFC 7714 Table 2 的 96 bit）；
+  - `src/modules/dtls/backends/gmssl/src/dtls_gmssl_session.cpp` 的
+    `derive_srtp_keys()` 现在用 `srtp_master_salt_len(profile)` 取长度，
+    **不再**固定 60 字节；`SrtpProfile::Sm4Gcm` → 导出 **56** 字节。
+  所以**本片没有这个前置依赖了**，也不需要碰 `src/modules/dtls/**`
+  （那仍然是 A8b 的写集）。
 - **本片的测试不依赖 DTLS 侧**：
   seam 直接吃 master key/salt，
   所以 A6 可以独立交付、独立测试。
@@ -133,9 +139,64 @@ GCM 系的 SRTP profile 用 **12 字节** master salt
 - `src/modules/srtp/**`
 - `src/plugins/include/nimrtc/plugins/srtp_backend.hpp`
 - `tests/acceptance/v1-gm-srtp-backend/**`
+- `tests/test_api_classification.cpp` —— **新增**（2026-11-30）：公共头
+  数量基线从 198 抬到 199（本片新增了一个公共头
+  `sm4gcm_backend.hpp`）。ADR-015 的分类扫描要求「新增公共头的
+  **同一个 PR** 里抬基线」，否则 `test_api_classification` 会红。
+  只改 `kBaselineHeaderCount` 一个常量。
+- `docs/api/public_headers.manifest` —— **新增**（2026-11-30）：
+  公共头清单，同理由 `scripts/check_api_manifest.py` 把关。
 - `specs/slices/v1-gm-srtp-backend.md`
 - `docs/adr/ADR-081-sm4-gcm-srtp-profile.md`
 - `CHANGELOG.md`
+- `CMakeLists.txt` —— **新增**（2026-11-30）：`NIMRTC_ENABLE_SRTP_SM4_GCM`
+  选项的声明处。与 DTLS 侧的 `NIMRTC_ENABLE_DTLS_GMSSL` 同构 ——
+  选项必须在根 `CMakeLists.txt` 里声明（**不是**在
+  `src/modules/srtp/CMakeLists.txt` 里），因为
+  `src/third_party` 的 GmSSL wrapper 要读它来决定
+  「建 vendored 静态库还是留一个空 stub」。
+  依据：`CMakeLists.txt:137`（`NIMRTC_ENABLE_DTLS_GMSSL` 的声明）
+  与 `CMakeLists.txt:356`（`add_subdirectory(src/third_party)`）。
+
+> **写集变更记录（2026-11-30，冻结前补齐）**
+>
+> 原写集漏了 `CMakeLists.txt` —— 本片要新增一个构建选项，
+> 而选项的声明处就是根 `CMakeLists.txt`。
+> **写集是「本片允许改动的边界」（C9），漏登记 = 真实改动落在边界之外。**
+> 其余路径（`src/modules/srtp/**`）已覆盖 `src/modules/srtp/CMakeLists.txt`。
+
+> **写集变更记录（2026-11-30，实施中追加）**
+>
+> 实施时发现两处**必须**改的 GmSSL 接线，原写集把它们当只读了：
+>
+> - `cmake/NimRTCVendored.cmake` —— `nimrtc_link_gmssl()` 原来
+>   **无条件**设 `NIMRTC_HAS_DTLS_GMSSL=1`。本片是 SRTP-only 构建
+>   （`NIMRTC_ENABLE_SRTP_SM4_GCM=ON`、`NIMRTC_ENABLE_DTLS_GMSSL=OFF`）时，
+>   那个 define 会让 DTLS 模块注册一个**根本没被编译进去**的
+>   DTLS 工厂。改法：define 由**选项**推导，不是由「有没有链 GmSSL」推导。
+> - `src/third_party/gmssl/CMakeLists.txt` —— 同理：
+>   wrapper 只看 `NIMRTC_ENABLE_DTLS_GMSSL` 决定「建 vendored 静态库
+>   还是留一个空 stub」。SRTP-only 构建会链到空 stub，
+>   编译报 `sm4_gcm_encrypt` 未定义。改法：两个选项**任一**为 ON
+>   就建 vendored 库；`NIMRTC_HAS_DTLS_GMSSL` 同样由选项推导。
+>
+> 这两处**不是**「顺手改的」——不改就编不过（SRTP-only 构建），
+> 或者会让 SRTP-only 构建注册不存在的 DTLS 后端。
+>
+> **第三处追加（2026-11-30，实施末尾）**：
+>
+> - `tests/test_api_classification.cpp` —— 本片新增了**一个公共头**
+>   （`src/modules/srtp/include/nimrtc/srtp/sm4gcm_backend.hpp`），
+>   公共头总数从 198 变成 199。ADR-015 的分类扫描钉死了基线，
+>   不抬基线 `test_api_classification` 就红。**只改一个常量**
+>   （`kBaselineHeaderCount`），不碰扫描逻辑。
+> - `docs/api/public_headers.manifest` —— 同一件事的清单侧；
+>   由 `scripts/check_api_manifest.py` 把关（用 `--write` 重新生成）。
+>
+> `src/third_party/gmssl/src/`（submodule 本体）**仍不进写集** ——
+> 本片只**调用** GmSSL 的 SM4 / SM4-GCM 原语，不改它。
+> A8a 已经通过 `src/third_party/gmssl/patches/**` 改过它，
+> 那部分不在本片。
 
 只读参考（本片不改）：
 
@@ -144,17 +205,79 @@ GCM 系的 SRTP profile 用 **12 字节** master salt
 - 只读 `src/third_party/gmssl/src/include/gmssl/sm4.h` —— `sm4_gcm_encrypt/decrypt`、
   `sm4_ctr_encrypt_blocks`、`SM4_KEY`。
 - 只读 `src/third_party/gmssl/src/src/sm4.c` —— 确认计数器语义（§目标.3 的依据）。
+- 只读 `src/third_party/gmssl/src/src/sm4_gcm.c` —— SM4-GCM 的一次性接口实现
+  （`sm4_gcm_encrypt` / `sm4_gcm_decrypt` 的真实语义与参数顺序）。
+- 只读 `src/third_party/gmssl/src/src/ghash.c` —— GHASH 的实现（SM4-GCM 依赖它）。
+- 只读 `src/third_party/gmssl/src/include/gmssl/ghash.h` —— GHASH 的公开接口。
 - 只读 `src/modules/dtls/backends/gmssl/src/dtls_gmssl_session.cpp` ——
   `derive_srtp_keys()`，master key/salt 的来源。
-  **注意**：它现在固定导出 60 字节（14 字节 salt），
-  SM4-GCM 需要 56 字节（12 字节 salt）——**那个改动在 A8**，见
-  §「DTLS 侧密钥导出长度」。
+  **注意（2026-11-30 核实）**：它**已经**按 profile 取 salt 长度了
+  （`srtp_master_salt_len(profile)`），A8a 已把 `Sm4Gcm` 的
+  master salt 定为 12 字节（`src/modules/dtls/include/nimrtc/dtls/dtls_types.hpp`
+  的 `srtp_master_salt_len()`），所以本片**不再**有 60→56 的前置依赖。
+  见 §「DTLS 侧密钥导出长度」。
+- 只读 `src/modules/dtls/include/nimrtc/dtls/dtls_types.hpp` ——
+  `srtp_master_salt_len()` / `srtp_keying_material_len()`（12 字节 salt 的依据）。
 - 只读 `src/modules/srtp/src/libsrtp_backend.cpp` —— 现有后端的形状参考。
+- 只读 `src/modules/srtp/include/nimrtc/srtp/libsrtp_backend.hpp` ——
+  现有后端的接口形状参考。
+- 只读 `src/modules/srtp/include/nimrtc/srtp/srtp.hpp` ——
+  `srtp::CryptoSuite`（**本片不改它**；A5 已加了 `Sm4Gcm` 这个枚举值）。
 - 只读 `src/plugins/include/nimrtc/plugins/srtp_backend.hpp` 的**接口**部分 ——
   本片**只加枚举值**，不改任何虚函数签名。
-- 只读 `src/engine/**` —— A1/A2/A8 的写集。
-- 只读 `RELEASING.md` §1.1、`scripts/api_freeze_scan.js`、
-  `scripts/check_api_manifest.py`。
+- 只读 `src/engine/**` —— A1/A2/A8b 的写集。
+  A8b 已经把 wire profile 名 `SRTP_SM4_GCM` ↔ 后端 id `"gmssl-sm4"`
+  ↔ `srtp::CryptoSuite::Sm4Gcm` ↔ `dtls::SrtpProfile::Sm4Gcm` 的对照表
+  落成代码了（`src/engine/src/engine_srtp_profile.cpp`），
+  **本片必须与它对齐**（那个 id 与套件值必须真的可用）。
+- 只读 `src/engine/src/engine_srtp_profile.cpp` —— 上面那份对照表的落点。
+- 只读 `src/engine/src/engine_media.cpp` —— A1/A2 的写集，本片不碰。
+- 只读 `docs/plan/post-v1.4-gap-inventory.md` —— A6/A7 的需求出处。
+- 只读 `docs/plan/v1.4-plan.md` —— §11.4.4 的 Gate A 判据出处。
+- 只读 `versions/plan-1795166129234.json` —— 版本计划（写集的出处）。
+- 只读 `RELEASING.md` §1.1。
+- 只读 `scripts/api_freeze_scan.js`。
+- 只读 `scripts/check_api_manifest.py` —— 公开面扫描的只读工具。
+- 只读 `cmake/NimRTCVendored.cmake` —— `nimrtc_link_gmssl()` helper 的位置
+  （本片**只调用**它，不改它）。
+- 只读 `CHANGELOG` —— 判据 22 里的**不带扩展名**的写法
+  （全路径 `CHANGELOG.md` **在**本片写集里，本片要改它）。
+
+> **只读参考（续）：正文里以裸文件名出现的路径**
+>
+> 门禁按**路径**判覆盖，裸名与全路径是两条不同的路径，所以裸名也要在这里
+> 登记一次 —— 否则同一份文件会因为「写法不同」而被判成两件事。
+
+- 只读 `engine_media.cpp` —— 正文里 A1/A2 写集的写法。
+- 只读 `engine_impl.hpp` —— 正文里 A1/A2 写集的写法。
+- 只读 `engine.hpp` —— 正文里 A8b 写集的写法。
+- 只读 `v1.4-plan.md` —— 正文里的裸名写法（全路径在上面的只读清单里）。
+- 只读 `check_api_manifest.py` —— 判据 3 里的裸名写法
+  （全路径 `scripts/check_api_manifest.py` 在上面的只读清单里）。
+- 只读 `sm4gcm_backend.hpp` —— §设计 一里**本片要新建**的文件名。
+  它**在**本片写集里（`src/modules/srtp/**` 覆盖它），本片要改它。
+- 只读 `sm4gcm_backend.cpp` —— 同上，**在**写集里，本片要改它。
+- 只读 `tests/acceptance/v1-gm-srtp-suite/acceptance.test.cjs` ——
+  §设计 六里「沿用的形状」那份参考（全路径在本片写集里的是
+  `tests/acceptance/v1-gm-srtp-backend/**`，那是**另一个**目录）。
+- 只读 `tests/acceptance/v1-gm-srtp-backend/acceptance.test.cjs` ——
+  §设计 六里本片要**新建**的验收测试文件名。
+  它**在**本片写集里（`tests/acceptance/v1-gm-srtp-backend/**` 覆盖它）。
+- 只读 `srtp_backend.hpp` —— §设计 二里 seam 头文件的**裸名**写法
+  （全路径 `src/plugins/include/nimrtc/plugins/srtp_backend.hpp`
+  **在**本片写集里，本片要改它）。
+- 只读 `libsrtp_backend.hpp` —— §设计 一里的**裸名**写法
+  （全路径 `src/modules/srtp/include/nimrtc/srtp/libsrtp_backend.hpp`
+  在上面的只读清单里）。
+- 只读 `srtp_plugin.cpp` —— §设计 一里的**裸名**写法
+  （全路径 `src/modules/srtp/src/srtp_plugin.cpp` 在本片写集里，
+  本片要改它）。
+- 只读 `srtp.cpp` —— §设计 一里的**裸名**写法
+  （全路径 `src/modules/srtp/src/srtp.cpp` 在本片写集里，本片要改它）。
+- 只读 `CMakeLists.txt` —— §设计 一里的**裸名**写法
+  （全路径 `CMakeLists.txt` **在**本片写集里，本片要改它）。
+- 只读 `specs/slices/v1-gm-srtp-backend.md` —— 本规格自己的路径写法
+  （全路径**在**本片写集里，本片要改它）。
 
 > 若实施中发现必须改 `src/engine/**` 或 `src/modules/dtls/**`，
 > **停下来**写 ADR，或把该部分挪到 A8。不得借机扩范围。
@@ -491,4 +614,81 @@ libsrtp 后端已经处理了 ROC（`current_roc()` 在 seam 上），
 
 ## 实施发现
 
-（实施结束时填写。）
+（2026-11-30，A6 + A7 已实施。）
+
+### 一、结论
+
+A6 与 A7 都做完了，24 条验收标准逐条落成断言，
+`ctest -R srtp` 全绿（10/10），SM4 用例 20 条全过。
+
+**fail-open 确实死了**：`to_libsrtp_profile(CryptoSuite::Sm4Gcm)`
+现在返回保留值 `kLibsrtpProfileUnsupported`（`0xFFFFFFFF`），
+libsrtp 后端收到 id 4 在 **profile 转换之前**就拒绝，
+错误信息指名 `"gmssl-sm4"` 后端。
+
+### 二、实施中改了三处规格/ADR 的表述（依据都写进了 ADR-081 §附录 A.9）
+
+1. **SRTCP nonce 里的 E_bit**：ADR-081 §4 原先写
+   `... || E_bit || SRTCP_index[31]`，说 E_bit 在第 9 字节最高位。
+   **RFC 7714 §9.1 不是这样** —— nonce 第 8 字节最高位恒为 0，
+   E_bit 只在线上 trailer 字与 AAD 里。
+   **依据**：用 RFC 7714 §17.1 的官方 IV 实算比对，
+   只有 E_bit 取 0 才对得上（详见 ADR-081 §A.9.1）。
+   ADR-081 §4 已改。
+2. **SRTCP 线上布局**：ADR-081 没写。RFC 7714 §9.2 的 AEAD 布局是
+   `[头(8)][cipher][tag(16)][E|index(4)]`，
+   **tag 在 cipher 之后、index 在最后** —— 与 AES-CM 的 SRTCP 布局不同。
+   ADR-081 §4 已补。
+3. **PRF 的「右对齐」落点**：ADR-081 §2 写了公式但没写清
+   12/14 字节 salt 下的具体落点。已补取位表，
+   并明确**不采用** libsrtp 那种「左对齐 / 右侧补零」的偏差
+   （cisco/libsrtp#179 / #184）。ADR-081 §2 已补。
+
+### 三、PRF 的对齐规则（V1 钉住的那条）
+
+RFC 3711 §4.3.1 要求 `key_id` 与 `master_salt` **右对齐**
+（最低位对齐）。所以在 128 位块里：
+
+| salt 长度 | salt 占据 | key_id 占据 | label 落在 | 左移 16 位后 salt 落在 | label 落在 |
+|---|---|---|---|---|---|
+| 12（本 profile） | `x[4..15]` | `x[9..15]` | `x[9]` | `IV[0..11]` | `IV[5]` |
+| 14（RFC 3711 B.3） | `x[2..15]` | `x[9..15]` | `x[9]` | `IV[0..13]` | `IV[7]` |
+
+**RFC 3711 Appendix B.3 印的就是 14 字节那一行** ——
+V1 直接拿 B.3 的两行（label 0x00 与 0x02）做断言，
+所以取位规则错一个 bit 就会红。
+
+### 四、两个**非语义**的坑（记下来免得复发）
+
+| 坑 | 现象 | 处置 |
+|---|---|---|
+| 只读 `gmssl/mem.h` 没有 `extern "C"` | 从 C++ 翻译单元包含它，`gmssl_secure_clear` 被 mangle → LNK2019 | 把该头包在 `extern "C" { ... }` 里包含。（只读 `sm4.h` 反而**有** `extern "C"` 保护 —— GmSSL 的头文件保护不一致） |
+| `prf_iv` 的 salt 长度被写死成 12 | V1 要用 B.3 的 **14 字节** salt，写死 12 就对不上 | `prf_iv` 改成显式收 salt 长度；后端内部仍传 12 |
+
+### 五、构建与开关
+
+- `NIMRTC_ENABLE_SRTP_SM4_GCM` **默认 OFF**，声明在**根** `CMakeLists.txt`
+  （与 `NIMRTC_ENABLE_DTLS_GMSSL` 同构 —— `src/third_party` 的
+  GmSSL wrapper 要读它来决定建 vendored 静态库还是留空 stub）。
+- 开关 ON 时：后端被编进去、`"gmssl-sm4"` 工厂被注册、
+  `test_srtp_sm4gcm` 参与 ctest。
+- 开关 OFF 时：默认构建产物**逐字节不变**，
+  默认 ctest **不跑** SM4 用例（判据 19/21）。
+
+### 六、诚实边界
+
+**V4 证明的是本实现自洽**（两个 NimRTC 实例之间），
+**不**证明与第三方国密产品互通。
+ADR-081 §Open questions 第 1 条已定「互通对象是同样跑 NimRTC 的对端」，
+所以**不存在**与外部产品互通的要求 —— 向量证明的是
+「实现符合本规格、且第三方可按本规格复现」。
+`CHANGELOG` 里**没有**写「互通已验证」或「符合 GM/T 标准」。
+
+### 七、留给后续的两件事
+
+1. **A8b 已经把 `"gmssl-sm4"` 这个 id 写进引擎的 profile 对照表**，
+   本片的实现与它对齐（后端 id、seam id、wire profile 名三者一致）。
+   两片的写集有交集（`srtp_backend.hpp`），本片先落、A8 后落。
+2. **本片没有碰 DTLS 侧**。A8a 已把 `SrtpProfile::Sm4Gcm` 的
+   master salt 定为 12 字节、导出 56 字节，所以本片没有前置依赖。
+

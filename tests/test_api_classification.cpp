@@ -692,7 +692,12 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     // and its SDP serialisation, both of which the UDP-only libjuice ICE
     // layer cannot express:
     //   - ice/tcp_candidate.hpp (TcpCandidate + TcpCandidateRole + to_sdp)
-    constexpr std::size_t kBaselineHeaderCount = 198;
+    // v1.4 (ADR-081) bump: +1 public header (198 -> 199) for the SM4-GCM
+    // SRTP backend -- the national-crypto backend implements the
+    // `ISrtpSessionBackend` seam without touching libsrtp:
+    //   - srtp/sm4gcm_backend.hpp (Sm4GcmBackend + Sm4GcmBackendFactory,
+    //     registered under the id "gmssl-sm4")
+    constexpr std::size_t kBaselineHeaderCount = 199;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

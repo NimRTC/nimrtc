@@ -66,7 +66,31 @@ enum class NIMRTC_API_STABLE CryptoSuite {
     Sm4Gcm,            // SM4-GCM, AEAD (national-crypto); backend in v1-gm-srtp-backend
 };
 
+/**
+ * @brief The reserved value `to_libsrtp_profile()` returns for a suite
+ *        that libsrtp **cannot** provide.
+ *
+ * v1.4.0 (ADR-081 §6, option 3): `to_libsrtp_profile()` returns a plain
+ * `std::uint32_t` with no failure channel.  Rather than change its
+ * signature (which would be a `MAJOR` break), a suite with no libsrtp
+ * profile returns this reserved value, and the caller checks for it.
+ *
+ * The alternative — returning some real libsrtp profile id for a suite
+ * libsrtp does not implement — is a **fail-open**: the caller believes
+ * it negotiated SM4-GCM while the stream is actually protected with
+ * AES-128-CM.  A silently wrong crypto profile is worse than a refused
+ * session.
+ *
+ * @note `SM4-GCM` is the only suite that currently hits this.  It is
+ *       provided by the `"gmssl-sm4"` backend, not by libsrtp.
+ */
+NIMRTC_API_STABLE constexpr std::uint32_t kLibsrtpProfileUnsupported = 0xFFFFFFFFu;
+
 // Convert suite to libsrtp profile id
+//
+// Returns `kLibsrtpProfileUnsupported` for suites that have no libsrtp
+// profile (currently `CryptoSuite::Sm4Gcm`).  Callers MUST check for
+// that value rather than using the result as a libsrtp profile id.
 NIMRTC_API_STABLE std::uint32_t to_libsrtp_profile(CryptoSuite suite);
 
 // -----------------------------------------------------------------------------

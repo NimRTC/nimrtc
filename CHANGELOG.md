@@ -21,6 +21,37 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **新增 SM4-GCM SRTP 后端（自有 profile `SRTP_SM4_GCM`，见 ADR-081）**
+  （v1-gm-srtp-backend，A6/A7）。
+  新增 `srtp::Sm4GcmBackend` / `srtp::Sm4GcmBackendFactory`，
+  实现 `plugins::ISrtpSessionBackend` 这个 seam，
+  后端 id = **`"gmssl-sm4"`**，注册 id **默认不出现**——
+  它只在 `NIMRTC_ENABLE_SRTP_SM4_GCM=ON` 时被编进去。
+  > **构建开关默认 OFF。** 默认构建产物**逐字节不变**，
+  > 默认 `ctest` 不跑 SM4 的用例（与 ADR-013 对 GmSSL DTLS 后端的
+  > 同一条纪律）。
+  密码学语义按 ADR-081 §2 / §4：
+  - **PRF**：RFC 3711 §4.3.3 的 AES-CM PRF 结构，块密码换成 SM4。
+    `x = key_id XOR master_salt`（**右对齐**，两个操作数都在 128 位
+    块里靠右），`IV = x * 2^16`（低 16 位恒为 0），
+    然后按 128 位递增连续取块。
+    PRF 的初始 counter 是**自己填的**，不是把 GmSSL 的
+    `sm4_ctr_encrypt_blocks` 当 PRF 用（它接受任意初始 ctr）。
+  - **包保护**：RFC 7714 §8.1 / §9.1 的 GCM 形态。
+    SRTP nonce = `salt[12] XOR (0x0000‖SSRC‖ROC‖SEQ)`，
+    SRTCP nonce = `salt[12] XOR (0x0000‖SSRC‖0x0000‖0+index[31])`；
+    AAD 是 RTP 头（RTCP 侧是 8 字节 RTCP 头 + 4 字节 ESRTCP 字）；
+    tag 128 bit。
+  - **master salt 是 12 字节**（GCM 系的 `cipher_salt_length` = 96 bit，
+    RFC 7714 Table 2），长度不对直接 `InvalidArgument`，
+    **不**静默接受 14 字节。
+  > **互通范围：NimRTC ↔ NimRTC。** 本条**只**说明
+  > 「新增了 SM4-GCM SRTP 后端」。**不**声称与第三方国密产品互通，
+  > **不**声称符合任何 GM/T 标准 —— SM4-GCM 在 IANA 的 SRTP
+  > Protection Profile 注册表里**没有 id**，且 ADR-081 §Open questions
+  > 第 1 条已定「互通对象是同样跑 NimRTC 的对端」。
+  > A7 的向量证明的是**本实现自洽且可复现**，
+  > **不是**与外部产品的互通证明。
 - **`EngineConfig::srtp_profile` —— SRTP 保护 profile 的公开配置面**
   （v1-gm-srtp-profile，A8b；ADR-081 §5）。
   新增一个 `std::string` 字段，默认 `"SRTP_AES128_CM_SHA1_80"`
@@ -164,6 +195,22 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   公共头 `engine.hpp` 零改动。
 
 ### Fixed
+
+- **`to_libsrtp_profile(CryptoSuite::Sm4Gcm)` returned
+  `srtp_profile_aes128_cm_sha1_80` — a fail-open**
+  （v1-gm-srtp-backend，A6/A7；ADR-081 §3 / §6）。
+  `CryptoSuite::Sm4Gcm` 这个枚举值在 A5 就存在，但**树里没有任何
+  SM4-GCM 行为** —— 这个公共 API 把 SM4-GCM 映射到 AES-128-CM，
+  于是调用方以为「协商了国密」，实际保护用的是 AES。
+  现在它返回**保留值** `kLibsrtpProfileUnsupported`（`0xFFFFFFFF`，
+  签名不变 —— 改签名就是 MAJOR），调用方可以检查它。
+  libsrtp 后端收到 `suite_id == 4` 也**失败得更准**：
+  错误信息区分「不是 seam id」与「是 seam id 但本后端装不了」
+  （后者指名 `"gmssl-sm4"` 后端），且拒绝发生在
+  **profile 转换之前**，保留值不会漏进 `to_lib_profile` 的
+  `default:` 分支。
+  > 这条不是「顺手改的」：**「声明用了国密、实际保护是 AES」
+  > 是 fail-open，比直接失败严重得多。
 
 - **The wolfSSL DTLS backend read past the end of the exported keying
   material whenever the negotiated SRTP profile was an AEAD one**

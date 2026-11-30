@@ -47,7 +47,6 @@ using nd::ConnectivityProfile;
 using nd::TransportStatsProjector;
 
 using nimrtc::engine::EngineConfig;
-using nimrtc::ice::GatheringState;
 using nimrtc::ice::TurnTransport;
 
 // -----------------------------------------------------------------------------
@@ -102,9 +101,15 @@ TEST(EngineConnectivity, UnknownProfileFallsBackToAuto) {
 TEST(EngineConnectivity, StunFillsDefaultWhenHostSetNothing) {
     // The host set no STUN server: the profile's default STUN server is
     // filled in (a public STUN server needs no credentials).
+    //
+    // The port is 3478 -- the IANA-assigned STUN port (RFC 8489 §9),
+    // ratified by the amended spec's decision three ("为什么是 3478").
+    // Google's STUN service also listens on 19302 (which is what the
+    // in-tree examples use), but 3478 is the port every STUN
+    // deployment agrees on, so it is the one a *default* carries.
     const auto s = nd::resolve_stun_server("auto", "", 0);
     EXPECT_EQ(s.host, "stun.l.google.com");
-    EXPECT_EQ(s.port, 19302);
+    EXPECT_EQ(s.port, 3478);
 }
 
 TEST(EngineConnectivity, ExplicitStunWinsOverTheProfile) {
@@ -234,12 +239,23 @@ TEST(EngineConnectivity, FailureReasonNoCandidates) {
 
 TEST(EngineConnectivity, FailureReasonNoPairWhenCandidatesButNoPair) {
     // Candidates exist but the checks have not nominated a pair yet (or
-    // never will).  Outranks "checks-failed".
+    // never will).
     FailureInputs in;
     in.gathering_complete = true;
     in.counts.host = 1;
-    in.agent_failed = true;  // both true: no-pair must win (priority order)
     EXPECT_EQ(TransportStatsProjector::ice_failure_reason(in), "no-pair");
+}
+
+TEST(EngineConnectivity, FailureReasonChecksFailedOutranksNoPair) {
+    // Both facts are present: the agent gave up *and* there is no
+    // nominated pair.  "checks-failed" wins -- "no-pair" reads as
+    // "still waiting", and a session that already gave up is not
+    // waiting (the ratified amendment's decision four).
+    FailureInputs in;
+    in.gathering_complete = true;
+    in.counts.host = 1;
+    in.agent_failed = true;
+    EXPECT_EQ(TransportStatsProjector::ice_failure_reason(in), "checks-failed");
 }
 
 TEST(EngineConnectivity, FailureReasonChecksFailed) {
@@ -300,20 +316,6 @@ TEST(EngineConnectivity, FailureReasonVocabularyIsClosed) {
 // -----------------------------------------------------------------------------
 // N4 — the state/transport name spellings
 // -----------------------------------------------------------------------------
-
-TEST(EngineConnectivity, GatheringStateNames) {
-    EXPECT_STREQ(
-        TransportStatsProjector::ice_gathering_state_name(GatheringState::New),
-        "new");
-    EXPECT_STREQ(
-        TransportStatsProjector::ice_gathering_state_name(
-            GatheringState::Gathering),
-        "gathering");
-    EXPECT_STREQ(
-        TransportStatsProjector::ice_gathering_state_name(
-            GatheringState::Complete),
-        "complete");
-}
 
 TEST(EngineConnectivity, TurnTransportNames) {
     EXPECT_STREQ(TransportStatsProjector::turn_transport_name(

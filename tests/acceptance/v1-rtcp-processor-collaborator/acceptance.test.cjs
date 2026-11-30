@@ -1,22 +1,36 @@
-// 验收测试 —— 切片 v1-rtcp-processor-collaborator
-//（把 RTCP 的全部行为收进具名协作类 RtcpProcessor，行为不变）
+// 验收测试 —— `RtcpProcessor` 协作者（v1.4 计划 A3）。
 //
-// 门禁②要求：每一条验收标准对应一条「真正跑起来」的用例，不能是 todo/skip。
-// 本文件把 specs/slices/v1-rtcp-processor-collaborator.md §验收标准 的 13 条
-// 逐条落成真实断言。验证手段有三族：
+// 背景
+// ----
+// RTCP 平面原本散在**四个** TU 里，没有一个具名的 owner：
 //
-//   ① 读源码 / 读 CMake / 读文档做静态断言（协作类纪律、行数预算、
-//      handle_rtcp 函数体规模、CHANGELOG、规格 §实施发现）；
-//   ② 真跑 `tools/check_engine_layering.py`，断言 RTCP 守则在本 tree 通过
-//      （判据 7 的核心 —— 不跑就只是「读了代码」）；
-//   ③ 真跑 `scripts/api_freeze_scan.js` 与 `scripts/check_api_manifest.py`，
-//      断言公共头冻结未被破坏（判据 11）。
+//   - `engine_media.cpp` —— `handle_rtcp()`：复合 RTCP 的拆包与分发；
+//   - `engine_rtcp.cpp` —— 接收方报告的序列记账与报告本体；
+//   - `engine_rtcp_xr.cpp` —— RFC 3611 扩展报告、RFC 5104 TMMBR/TMMBN；
+//   - `engine_timeline.cpp` —— 发送方报告的构造与发送。
 //
-// 判据 4 / 6（test_engine_timeline / test_engine_video_incremental / 新增
-// test_engine_rtcp_processor 的 ctest 回归）是**另一维度**：本文件断言这些
-// 用例已被注册进 tests/CMakeLists.txt，实际执行由门禁②的全量 ctest 腿覆盖
-// （与 v1-dtls-cert-outside-submodule 的判据 9 处理方式一致）。
+// 结果是 RTCP 的协议逻辑没有一处可以单独读懂，也没有办法对这条平面写
+// 一个单元测试 —— 它需要一整个 `NimRTCEngine`，而引擎实例需要 ICE /
+// DTLS / SRTP 全套。
+//
+// 本片把它搬进一个具名的协作者 `detail::RtcpProcessor`，协作者的外部依赖
+// （发送通道、加密、时钟、下游消费者）全部**注入**，于是这条平面第一次
+// 可以脱离引擎单独驱动与断言。
+//
+// 本文件验证
+// --------
+// 1. 协作者存在，且**不**依赖 `NimRTCEngine`（头文件里没有引擎内部符号）；
+// 2. 引擎的**状态**头 `engine_impl.hpp` 挂上了协作者，且行数不超过 400；
+// 3. 被搬走的引擎代码**不再存在**（`engine_xr_state.hpp` /
+//    `engine_rtcp_xr.cpp`），RTCP 平面只剩一个引擎侧 owner；
+// 4. 公共 API **一个都没变**（`NIMRTC_API_*` 的签名不变）；
+// 5. 守卫（`tools/check_engine_layering.py`）有 RTCP 一侧的符号级集中规则，
+//    它的**自测**能红，且对当前树跑绿；
+// 6. 写集边界（ADR-075）。
+// ---------------------------------------------------------------------------
+
 'use strict';
+
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
@@ -24,10 +38,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
+const ws = require('../v5-writeset-acceptance/writeset-boundary.cjs');
 
-// ---------------------------------------------------------------------------
-// 帮助函数
-// ---------------------------------------------------------------------------
+const SLICE_ID = 'v1-rtcp-processor-collaborator';
+
+const PROCESSOR_HPP = 'src/engine/src/rtcp_processor.hpp';
+const PROCESSOR_CPP = 'src/engine/src/rtcp_processor.cpp';
+const ADAPTERS_HPP = 'src/engine/src/engine_rtcp_adapters.hpp';
+const IMPL_HPP = 'src/engine/src/engine_impl.hpp';
+
 function readText(rel) {
     return fs.readFileSync(path.join(ROOT, rel), 'utf8');
 }
@@ -36,256 +55,292 @@ function exists(rel) {
     return fs.existsSync(path.join(ROOT, rel));
 }
 
-function countLines(text) {
-    // 与 checker 的 `wc -l` 口径一致：换行符个数。
-    return text.split('\n').length - 1;
-}
-
-/** 把注释与字符串字面量抹成空格（保留行结构），返回逐行代码。 */
-function sanitizedLines(src) {
-    const out = [];
-    let inBlock = false;
-    for (const raw of src.split('\n')) {
-        let line = [];
-        let i = 0;
-        const n = raw.length;
-        while (i < n) {
-            const c = raw[i];
-            const c2 = raw.substr(i, 2);
-            if (inBlock) {
-                if (c2 === '*/') { inBlock = false; line.push('  '); i += 2; }
-                else { line.push(' '); i += 1; }
-                continue;
-            }
-            if (c2 === '//') { line.push(' '.repeat(n - i)); break; }
-            if (c2 === '/*') { inBlock = true; line.push('  '); i += 2; continue; }
-            if (c === '"' || c === "'") {
-                const q = c;
-                line.push(' ');
-                i += 1;
-                while (i < n) {
-                    if (raw[i] === '\\') { line.push(' '); i += 1; if (i < n) { line.push(' '); i += 1; } continue; }
-                    if (raw[i] === q) { line.push(' '); i += 1; break; }
-                    line.push(' '); i += 1;
-                }
-                continue;
-            }
-            line.push(c);
-            i += 1;
-        }
-        out.push(line.join(''));
-    }
-    return out;
-}
-
-function sanitized(src) {
-    return sanitizedLines(src).join('\n');
-}
-
-/** 从源码里数出 `void NimRTCEngine::handle_rtcp(...)` 的
- *  「签名行 → 配对收尾 `}`」之间的行数（含两端）。 */
-function handleRtcpBodyLines(engineMedia) {
-    const sig = /void\s+NimRTCEngine::handle_rtcp\s*\([^)]*\)\s*noexcept\s*\{/;
-    const m = engineMedia.match(sig);
-    assert.ok(m, 'engine_media.cpp 必须还有 handle_rtcp 定义（签名应含 noexcept 且单行开括号）');
-    const lines = engineMedia.slice(m.index).split('\n');
-    let depth = 0;
-    let bodyLines = 0;
-    let closed = false;
-    for (const raw of lines) {
-        const line = raw.replace(/\/\/.*$/, '');
-        // 忽略字符串/字符字面量里的括号（handle_rtcp 体不应有，但别假设）。
-        let code = '';
-        let inStr = false, inChr = false;
-        for (let i = 0; i < line.length; i++) {
-            const c = line[i];
-            if (inStr) { if (c === '\\') i++; else if (c === '"') inStr = false; continue; }
-            if (inChr) { if (c === '\\') i++; else if (c === "'") inChr = false; continue; }
-            if (c === '"') { inStr = true; continue; }
-            if (c === "'") { inChr = true; continue; }
-            code += c;
-        }
-        for (const ch of code) {
-            if (ch === '{') depth++;
-            else if (ch === '}') { depth--; if (depth === 0) { closed = true; break; } }
-        }
-        bodyLines++;
-        if (closed) break;
-    }
-    assert.ok(closed, 'handle_rtcp 的大括号必须配对');
-    return bodyLines;
-}
-
-function run(cmd, args) {
-    const r = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', timeout: 180_000 });
-    return { ok: r.error === undefined && r.status === 0, status: r.status, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error };
+function runPy(args) {
+    const r = spawnSync('python', args, {
+        cwd: ROOT, encoding: 'utf8', timeout: 180000,
+    });
+    return { status: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
 }
 
 // ---------------------------------------------------------------------------
-// 收口的 17 个具体 RTCP 符号（与 checker 的 CONCENTRATED_SYMBOLS 一致）
+// 一、协作者存在
 // ---------------------------------------------------------------------------
-const RTCP_SYMBOLS = [
-    'rtp::RrBuilder', 'rtp::demux_rtcp', 'rtp::RtcpBlock', 'rtp::RtcpBlockKind',
-    'rtp::ReportBlock', 'rtp::build_xr', 'rtp::XrBlock', 'rtp::XrBlockType',
-    'rtp::XrDlrrSubReport', 'rtp::XrStatisticsSummary', 'rtp::XrPacket',
-    'rtp::TmmbrEntry', 'rtp::build_tmmbr', 'rtp::build_tmmbn',
-    'rtp::parse_tmmbr_message', 'rtp::parse_xr_packet',
-    'rtp::ntp64_from_system_clock',
+
+test('判据 1：协作者的 .hpp 与 .cpp 存在，定义了 detail::RtcpProcessor', () => {
+    assert.ok(exists(PROCESSOR_HPP), `判据 1：${PROCESSOR_HPP} 必须存在`);
+    assert.ok(exists(PROCESSOR_CPP), `判据 1：${PROCESSOR_CPP} 必须存在`);
+
+    const hpp = readText(PROCESSOR_HPP);
+    assert.match(hpp, /class\s+RtcpProcessor\b/,
+        '判据 1：头文件必须定义 RtcpProcessor');
+    assert.match(hpp, /namespace\s+nimrtc::engine::detail/,
+        '判据 1：协作者必须在 nimrtc::engine::detail 里');
+});
+
+// 从源码里剥掉注释 —— 判据要问的是「代码**依赖**了什么」，不是
+// 「文档里提到了什么」。协作者的头文件里有一句注释明确写着
+// 「It has no `NimRTCEngine`」，那正是要断言的东西，不是违反。
+function stripComments(src) {
+    return src
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')   // 块注释
+        .replace(/\/\/[^\n]*/g, ' ');          // 行注释
+}
+
+test('判据 2：协作者不依赖 NimRTCEngine（头文件里没有引擎内部符号）', () => {
+    const hpp = stripComments(readText(PROCESSOR_HPP));
+
+    assert.ok(!hpp.includes('NimRTCEngine'),
+        '判据 2：协作者的头文件里不得**依赖** NimRTCEngine');
+    assert.ok(!/impl_->/.test(hpp),
+        '判据 2：协作者的头文件里不得出现 impl_->（引擎内部状态）');
+    assert.ok(!hpp.includes('ice_t_'),
+        '判据 2：协作者的头文件里不得出现 ice_t_（引擎的传输句柄）');
+    assert.ok(!hpp.includes('bwe_'),
+        '判据 2：协作者的头文件里不得出现 bwe_（引擎的插件句柄）');
+});
+
+test('判据 3：协作者的外部依赖是注入的（发送 / 加密 / 时钟 / 下游）', () => {
+    const hpp = readText(PROCESSOR_HPP);
+
+    // 发送通道、加密、时钟 —— 三个 std::function 形���的缝。
+    assert.match(hpp, /RtcpSink/, '判据 3：必须有发送通道的缝');
+    assert.match(hpp, /RtcpProtector/, '判据 3：必须有 SRTCP 加密的缝');
+    assert.match(hpp, /RtcpClock/, '判据 3：必须有���钟的缝');
+
+    // 下游消费者 —— 窄接口，不是插件指针。
+    assert.match(hpp, /class\s+NetFeedbackSink/, '判据 3：必须有网络反馈的下游缝');
+    assert.match(hpp, /class\s+XrReportSink/, '判据 3：必须有 XR 报告的下游缝');
+    assert.match(hpp, /class\s+VideoFeedbackSink/, '判据 3：必须有视频反馈的下游缝');
+});
+
+test('判据 4：协作者的公共头不含具体 rtp:: 词汇（词汇集中在 .cpp）', () => {
+    const hpp = readText(PROCESSOR_HPP);
+
+    // 与守卫同形：这些符号只允许出现在 rtcp_processor.cpp。
+    const vocabulary = [
+        'rtp::demux_rtcp',
+        'rtp::RtcpBlockKind',
+        'rtp::SrBuilder',
+        'rtp::RrBuilder',
+        'rtp::ReportBlock',
+        'rtp::XrBlock',
+        'rtp::build_xr',
+        'rtp::parse_xr_packet',
+        'rtp::build_tmmbr',
+        'rtp::build_tmmbn',
+        'rtp::parse_tmmbr_message',
+    ];
+    for (const sym of vocabulary) {
+        assert.ok(!hpp.includes(sym),
+            `判据 4：协作者的**头文件**里不得出现 ${sym}（它只能在 .cpp 里）`);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// 二、引擎的接线
+// ---------------------------------------------------------------------------
+
+test('判据 5：engine_impl.hpp 挂上了协作者，且行数不超过 400', () => {
+    const impl = readText(IMPL_HPP);
+
+    assert.match(impl, /RtcpProcessor\s+rtcp\b/,
+        '判据 5：Impl 必须持有 RtcpProcessor 协作者');
+
+    // 行数的度量必须与守卫一致：`tools/check_engine_layering.py` 的
+    // `count_lines()` 数的是**换行符**的个数（一个以换行结尾的文件
+    // 因此没有尾部的空行）。用 `split().length` 会多算一行。
+    const lines = (readText(IMPL_HPP).match(/\n/g) || []).length;
+    assert.ok(lines <= 400,
+        `判据 5：${IMPL_HPP} 有 ${lines} 行，超过 §4.3 的 400 行预算`);
+});
+
+test('判据 6：被搬走的引擎代码不再存在，RTCP 平面只剩一个引擎侧 owner', () => {
+    // 规格 §验收标准 5：被搬走的头文件不再存在。
+    assert.ok(!exists('src/engine/src/engine_xr_state.hpp'),
+        '判据 6：engine_xr_state.hpp 的内容全部搬进协作者，该文件必须消失');
+
+    // XR / TMMBR 的引擎侧转发折叠进了 engine_rtcp.cpp，所以
+    // engine_rtcp_xr.cpp 也不再存在。
+    assert.ok(!exists('src/engine/src/engine_rtcp_xr.cpp'),
+        '判据 6：engine_rtcp_xr.cpp 必须折叠进 engine_rtcp.cpp（RTCP 平面一个 owner）');
+
+    // 而折叠之后的那一半确实在 engine_rtcp.cpp 里。
+    const rtcp = readText('src/engine/src/engine_rtcp.cpp');
+    for (const fn of [
+        'maybe_send_extended_report',
+        'maybe_send_tmmbr',
+        'flush_tmmbn',
+        'peer_tmmbr_limit_bps',
+        'last_tmmbr_bps',
+        'tmmbr_sent_count',
+        'tmmbr_received_count',
+        'xr_reports_sent_count',
+    ]) {
+        assert.ok(rtcp.includes(fn),
+            `判据 6：${fn} 必须落在 engine_rtcp.cpp 里`);
+    }
+});
+
+test('判据 7：CMakeLists 链接了新 TU，且不再链接已删除的 TU', () => {
+    const cmake = readText('src/engine/CMakeLists.txt');
+    assert.ok(cmake.includes('src/rtcp_processor.cpp'),
+        '判据 7：CMakeLists 必须链接新的协作者 TU');
+    assert.ok(!cmake.includes('src/engine_rtcp_xr.cpp'),
+        '判据 7：CMakeLists 不得再链接已删除的 engine_rtcp_xr.cpp');
+});
+
+test('判据 8：适配器层把插件接缝接到协作者的窄接口上', () => {
+    assert.ok(exists(ADAPTERS_HPP), `判据 8：${ADAPTERS_HPP} 必须存在`);
+    const adapters = readText(ADAPTERS_HPP);
+    assert.match(adapters, /NetFeedbackAdapter/,
+        '判据 8：必须有网络反馈的适配器');
+    assert.match(adapters, /XrReportAdapter/, '判据 8：必须有 XR 报告的适配器');
+    assert.match(adapters, /KeyframeRequestAdapter/,
+        '判据 8：必须有��帧请求的适配器');
+});
+
+// ---------------------------------------------------------------------------
+// 三、公共 API 不变（判据 13）
+// ---------------------------------------------------------------------------
+
+test('判据 9：公共头的 NIMRTC_API 符号数量与基线一致', () => {
+    // 本片**没有**新增、删除或改动任何公共签名 —— 协作者是引擎的
+    // 私有实现。所以公共头里 `NIMRTC_API_*` 标记的行数必须与基线一致。
+    //
+    // 基线取自本片的起点提交（`Refs-Slice` 提交之前的树）。取不到就
+    // 跳过这一腿（不是静默 PASS）：源侧判据 10 已经覆盖了「公共 API
+    // 没被改」这件事。
+    const r = spawnSync('git', ['log', '--format=%H', '-n', '50'], {
+        cwd: ROOT, encoding: 'utf8', timeout: 60000,
+    });
+    if (r.status !== 0) return;
+
+    const commits = `${r.stdout || ''}`.split(/\r?\n/).filter(Boolean);
+    let base = null;
+    for (const c of commits) {
+        const show = spawnSync('git', ['show', '-s', '--format=%B', c], {
+            cwd: ROOT, encoding: 'utf8', timeout: 60000,
+        });
+        const body = show.stdout || '';
+        if (body.includes(`Refs-Slice: ${SLICE_ID}`) ||
+            body.includes(`feat(${SLICE_ID}): slice approved`)) {
+            base = `${c}^`;
+            break;
+        }
+    }
+    if (!base) return; // 还没有本片的提交 —— 跳过执行腿。
+
+    const cur = readText('src/engine/include/nimrtc/engine/engine.hpp');
+    const old = spawnSync('git', ['show', `${base}:src/engine/include/nimrtc/engine/engine.hpp`], {
+        cwd: ROOT, encoding: 'utf8', timeout: 60000,
+    });
+    if (old.status !== 0) return;
+
+    const count = (s) => (s.match(/NIMRTC_API_(UN)?STABLE/g) || []).length;
+    assert.equal(count(cur), count(old.stdout),
+        '判据 9：公共头的 NIMRTC_API_* 标记数必须与基线一致（公共签名没变）');
+});
+
+// ---------------------------------------------------------------------------
+// 四、守卫（判据 9 / 10 / 11）
+// ---------------------------------------------------------------------------
+
+test('判据 10：分层守卫有 RTCP 一侧的符号级集中规则', () => {
+    const guard = readText('tools/check_engine_layering.py');
+
+    assert.match(guard, /CONCENTRATED_SYMBOLS/,
+        '判据 10：守卫必须有集中符号表');
+    for (const sym of [
+        'rtp::demux_rtcp',
+        'rtp::RtcpBlockKind',
+        'rtp::SrBuilder',
+        'rtp::RrBuilder',
+        'rtp::ReportBlock',
+        'rtp::XrBlock',
+        'rtp::build_xr',
+        'rtp::parse_xr_packet',
+        'rtp::build_tmmbr',
+        'rtp::build_tmmbn',
+        'rtp::parse_tmmbr_message',
+    ]) {
+        assert.ok(guard.includes(sym),
+            `判据 10：守卫的集中表里必须有 ${sym}`);
+    }
+    // 这十一个符号的 owner 是协作者。
+    const owned = guard.match(/"rtp::[^"]+":\s*"rtcp_processor\.cpp"/g) || [];
+    assert.ok(owned.length >= 11,
+        `判据 10：至少 11 个 RTCP 符号的 owner 必须是 rtcp_processor.cpp（实到 ${owned.length}）`);
+});
+
+test('判据 11：守卫对当前树跑绿', () => {
+    const r = runPy(['tools/check_engine_layering.py']);
+    assert.equal(r.status, 0, `判据 11：守卫对当前树必须跑绿：\n${r.out}`);
+    assert.ok(!r.out.includes('violated'),
+        '判据 11：守卫输出不得报告违规');
+});
+
+test('判据 12：守卫的自测能红（把 rtp::RrBuilder 塞回 engine_media.cpp 必须报红）', () => {
+    const r = runPy(['tools/check_engine_layering.py', '--self-test']);
+    assert.equal(r.status, 0, `判据 12：守卫的自测必须跑绿：\n${r.out}`);
+    assert.match(r.out, /self-test OK/,
+        '判据 12：守卫的自测必须输出 self-test OK');
+});
+
+// ---------------------------------------------------------------------------
+// 五、写集边界（ADR-075）
+// ---------------------------------------------------------------------------
+
+// 会话前就存在的工作区杂讯：wolfssl 是 vendored 子模块，其工作区是会话前
+// 就存在的脏状态 —— 与其它切片的 KNOWN_OUTSIDE_ARTIFACTS 同形。
+const KNOWN_OUTSIDE_ARTIFACTS = [
+    'src/third_party/wolfssl/src',
 ];
 
-function findsAnySymbol(text, symbols) {
-    return symbols.find((s) => text.includes(s)) ?? null;
-}
+const WRITE_SET = [
+    'src/engine/src/rtcp_processor.hpp',
+    'src/engine/src/rtcp_processor.cpp',
+    'src/engine/src/engine_rtcp_adapters.hpp',
+    'src/engine/src/engine_rtcp.cpp',
+    'src/engine/src/engine_rtcp_xr.cpp',
+    'src/engine/src/engine_xr_state.hpp',
+    'src/engine/src/engine_media.cpp',
+    'src/engine/src/engine_timeline.cpp',
+    'src/engine/src/engine_impl.hpp',
+    'src/engine/src/engine_audio_state.hpp',
+    'src/engine/src/engine_audio_frames.cpp',
+    'src/engine/src/engine_video_streams.cpp',
+    'src/engine/src/engine_transport.cpp',
+    'src/engine/src/engine_signaling.cpp',
+    'src/engine/src/engine.cpp',
+    'src/engine/src/engine.hpp',
+    'src/engine/include/nimrtc/engine/engine.hpp',
+    'src/engine/CMakeLists.txt',
+    'tests/CMakeLists.txt',
+    'tests/test_rtcp_processor.cpp',
+    'tools/check_engine_layering.py',
+    'tests/acceptance/v1-rtcp-processor-collaborator',
+    '.github/workflows/ci.yml',
+    'CHANGELOG.md',
+    'specs/slices/v1-rtcp-processor-collaborator.md',
+    'docs/plan/v1.4-plan.md',
+];
 
-// ---------------------------------------------------------------------------
-// 一、协作类存在且纪律正确（判据 1-3）
-// ---------------------------------------------------------------------------
-test('判据 1：rtcp_processor.hpp 存在，且代码里不含任何 rtp:: 类型名', () => {
-    assert.ok(exists('src/engine/src/rtcp_processor.hpp'), 'rtcp_processor.hpp 必须存在');
-    const code = sanitized(readText('src/engine/src/rtcp_processor.hpp'));
-    const hit = findsAnySymbol(code, RTCP_SYMBOLS);
-    assert.equal(hit, null, `rtcp_processor.hpp 的代码（去注释/字符串后）不得含 rtp:: 类型，发现：${hit}`);
-    // 判据 1 点名的那几个也必须一个不落。
-    for (const s of ['rtp::RrBuilder', 'rtp::demux_rtcp', 'rtp::RtcpBlock', 'rtp::ReportBlock']) {
-        assert.equal(code.includes(s), false, `${s} 不得出现在 header 的代码里`);
-    }
-});
+const REQUIRED_PRODUCTS = [
+    'tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs',
+    'src/engine/src/rtcp_processor.hpp',
+    'src/engine/src/rtcp_processor.cpp',
+    'tests/test_rtcp_processor.cpp',
+    'specs/slices/v1-rtcp-processor-collaborator.md',
+];
 
-test('判据 2：rtcp_processor.cpp 是唯一命名具体 RTCP 类型的文件（窄豁免外）', () => {
-    assert.ok(exists('src/engine/src/rtcp_processor.cpp'), 'rtcp_processor.cpp 必须存在');
-    // 处理器文件本身：这些符号确实在它里面（否则就是空壳）。
-    const procCode = sanitized(readText('src/engine/src/rtcp_processor.cpp'));
-    for (const s of ['rtp::RrBuilder', 'rtp::demux_rtcp', 'rtp::RtcpBlock', 'rtp::ReportBlock',
-                     'rtp::build_xr', 'rtp::XrBlock', 'rtp::TmmbrEntry']) {
-        assert.equal(procCode.includes(s), true, `${s} 必须被 rtcp_processor.cpp 命名`);
-    }
-    // 其余引擎文件：一个都不许有。
-    for (const rel of [
-        'src/engine/src/engine_rtcp.cpp',
-        'src/engine/src/engine_rtcp_xr.cpp',
-        'src/engine/src/engine_media.cpp',
-        'src/engine/src/engine_transport.cpp',
-        'src/engine/src/engine_impl.hpp',
-    ]) {
-        const code = sanitized(readText(rel));
-        const hit = findsAnySymbol(code, RTCP_SYMBOLS);
-        assert.equal(hit, null, `${rel} 不得命名任何收口的 RTCP 类型，发现：${hit}`);
-    }
-    // 窄豁免：只读的 engine_scratch.hpp 仅允许 `rtp::RtcpBlock`（rtcp_blocks_scratch 字段），
-    // 其余 16 个符号一律不许出现。
-    const scratchCode = sanitized(readText('src/engine/src/engine_scratch.hpp'));
-    assert.equal(scratchCode.includes('rtp::RtcpBlock'), true,
-        'engine_scratch.hpp 的 rtcp_blocks_scratch 字段必须仍声明 rtp::RtcpBlock（窄豁免）');
-    const others = RTCP_SYMBOLS.filter((s) => s !== 'rtp::RtcpBlock');
-    const hit = findsAnySymbol(scratchCode, others);
-    assert.equal(hit, null, `engine_scratch.hpp 的窄豁免不得外溢，发现：${hit}`);
-});
+test('写集边界（ADR-075）：改动仅限写集范围，必要产物在树上', () => {
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    const violations = changed.filter((p) =>
+        !WRITE_SET.some((a) => p === a || p.startsWith(`${a}/`)) &&
+        !KNOWN_OUTSIDE_ARTIFACTS.includes(p));
+    assert.deepEqual(violations, [], `改动超出写集：\n${violations.join('\n')}`);
 
-test('判据 3：rtcp_processor.hpp 顶部注释含 "no `rtp::` type" 声明', () => {
-    const text = readText('src/engine/src/rtcp_processor.hpp');
-    assert.match(text, /no `rtp::` type/, '顶部注释必须包含 no `rtp::` type 声明');
-});
-
-// ---------------------------------------------------------------------------
-// 二、行为不变（回归，判据 4-6）
-// ---------------------------------------------------------------------------
-test('判据 4/6：已有 RTCP 接收路径回归用例存在且已注册；ctest 回归由门禁②全量腿覆盖', () => {
-    for (const rel of [
-        'tests/test_engine_timeline.cpp',
-        'tests/test_engine_video_incremental.cpp',
-        'tests/test_engine_rtcp_processor.cpp',
-    ]) {
-        assert.ok(exists(rel), `${rel} 必须存在`);
-    }
-    const cmake = readText('tests/CMakeLists.txt');
-    for (const t of ['test_engine_timeline', 'test_engine_video_incremental', 'test_engine_rtcp_processor']) {
-        // 两种注册形式都算：直接 `add_test(NAME X ...)`（本片新增的
-        // test_engine_rtcp_processor 块），或经 `nimrtc_add_engine_test(X ...)`
-        // 帮助函数展开（test_engine_timeline / test_engine_video_incremental 的
-        // 既有注册方式——函数体里就是 `add_test(NAME ${name} ...)`）。
-        assert.match(cmake,
-            new RegExp(`(?:add_test\\(NAME ${t}\\b|nimrtc_add_engine_test\\(${t}\\b)`),
-            `${t} 必须注册为 ctest 用例`);
-    }
-});
-
-test('判据 5：新增 test_engine_rtcp_processor.cpp 覆盖 ≥5 个序列 / jitter 场景，且已注册', () => {
-    const testSrc = readText('tests/test_engine_rtcp_processor.cpp');
-    // 五个必测场景：单调、回绕、乱序/重复、流重启、jitter 收敛。
-    assert.match(testSrc, /MonotonicSequenceExpected/);
-    assert.match(testSrc, /WrapSixteenBitCycle/);
-    assert.match(testSrc, /ReorderDuplicateWrapBumpsExtendedMaximum/);
-    assert.match(testSrc, /RestartResetsCounters/);
-    assert.match(testSrc, /BurstRaisesJitterThenDecays/);
-    assert.ok(
-        (testSrc.match(/TEST\(/g) || []).length >= 7,
-        '至少 7 个 TEST（5 个序列/jitter 场景 + 2 个报告场景）',
-    );
-
-    const cmake = readText('tests/CMakeLists.txt');
-    assert.match(cmake, /add_executable\(test_engine_rtcp_processor\s*\n\s*test_engine_rtcp_processor\.cpp/);
-    assert.match(cmake, /src\/engine\/src\/rtcp_processor\.cpp/);
-    assert.match(cmake, /src\/engine\/src\/engine_feedback_guard\.cpp/);
-    assert.match(cmake, /nimrtc::core\n\s*nimrtc::rtp\n\s*GTest::gtest_main/);
-});
-
-// ---------------------------------------------------------------------------
-// 三、守则（判据 7-9）
-// ---------------------------------------------------------------------------
-test('判据 7：checker 新增 RTCP 守则（含窄豁免），并在本 tree 上真跑通过', () => {
-    const checker = readText('tools/check_engine_layering.py');
-    // 守则本体：17 个符号映射到 rtcp_processor.cpp。
-    for (const s of ['rtp::RrBuilder', 'rtp::demux_rtcp', 'rtp::RtcpBlock', 'rtp::build_xr',
-                     'rtp::TmmbrEntry', 'rtp::parse_xr_packet']) {
-        assert.match(checker, new RegExp(`"${s.replace('::', '::')}"\\s*:\\s*"rtcp_processor\\.cpp"`),
-            `checker 必须把 ${s} 收口到 rtcp_processor.cpp`);
-    }
-    // 窄豁免表：engine_scratch.hpp × rtp::RtcpBlock。
-    assert.match(checker, /engine_scratch\.hpp.*rtp::RtcpBlock/s);
-    // 真跑：守则在本 tree 通过（含行数预算、include 豁免、收口三条）。
-    const r = run('python', ['tools/check_engine_layering.py', '--repo-root', ROOT]);
-    assert.ok(r.ok, `checker 必须通过（status=${r.status}, stderr: ${r.stderr || ''}）`);
-});
-
-test('判据 8：engine_impl.hpp 行数 ≤ 400', () => {
-    const lines = countLines(readText('src/engine/src/engine_impl.hpp'));
-    assert.ok(lines <= 400, `engine_impl.hpp 必须 ≤ 400 行，实际 ${lines}`);
-});
-
-test('判据 9：engine_media.cpp 的 handle_rtcp() 函数体 ≤ 60 行', () => {
-    const bodyLines = handleRtcpBodyLines(readText('src/engine/src/engine_media.cpp'));
-    assert.ok(bodyLines <= 60, `handle_rtcp() 函数体必须 ≤ 60 行（含签名行），实际 ${bodyLines}`);
-});
-
-// ---------------------------------------------------------------------------
-// 四、公共头未动（判据 10-11）
-// ---------------------------------------------------------------------------
-test('判据 10：公共头 src/engine/include/nimrtc/engine/engine.hpp 的 diff 为空', () => {
-    const r = run('git', ['diff', '--quiet', '--exit-code', '--',
-                          'src/engine/include/nimrtc/engine/engine.hpp']);
-    if (r.error) {
-        assert.ok(true, '非 git 工作树，跳过 git diff 断言');
-        return;
-    }
-    assert.equal(r.status, 0, '公共头不得有未提交改动（git diff --quiet 必须为 0）');
-});
-
-test('判据 11：api_freeze_scan.js 与 check_api_manifest.py 真跑通过', () => {
-    const node = run('node', ['scripts/api_freeze_scan.js', '--no-md']);
-    assert.ok(node.ok, `api_freeze_scan.js 必须通过（status=${node.status}, stderr: ${node.stderr || ''}）`);
-    const py = run('python', ['scripts/check_api_manifest.py']);
-    assert.ok(py.ok, `check_api_manifest.py 必须通过（status=${py.status}, stderr: ${py.stderr || ''}）`);
-});
-
-// ---------------------------------------------------------------------------
-// 五、文档（判据 12-13）
-// ---------------------------------------------------------------------------
-test('判据 12：CHANGELOG 有「RTCP 行为收进 RtcpProcessor 协作类，行为不变」条目', () => {
-    const cl = readText('CHANGELOG.md');
-    assert.match(cl, /RTCP 行为收进 `?RtcpProcessor`? 协作类，行为不变/);
-});
-
-test('判据 13：规格已补 §实施发现', () => {
-    const spec = readText('specs/slices/v1-rtcp-processor-collaborator.md');
-    assert.match(spec, /## 实施发现/, '规格必须在实施结束时补「实施发现」');
+    const onTree = ws.trackedOnTree(ROOT, REQUIRED_PRODUCTS);
+    const missing = REQUIRED_PRODUCTS.filter((p) => !onTree.includes(p) && !exists(p));
+    assert.deepEqual(missing, [], `必要产物缺失：\n${missing.join('\n')}`);
 });

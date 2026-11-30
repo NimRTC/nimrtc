@@ -231,6 +231,811 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SrtpKeyingMaterial` gained a `master_salt_len` field so the SRTP
   layer knows how many bytes of the fixed-size salt array are meaningful.
 
+
+- **The engine now runs the audio device layer (v1.4 D1, ADR-029).**
+  The audio device module was complete, buildable and tested — but the
+  **engine never touched it**: there was no `IAudioSource` / `IAudioSink`
+  anywhere in `src/engine/`, no `EngineConfig` key naming a device, and
+  no registry slot to resolve one through.  A host therefore had to open
+  its own sound card and hand-feed PCM, which is exactly the "the host
+  writes a pipeline, not an application" gap the v1.4 release exists to
+  close.
+
+  What landed:
+
+  - **A registry slot per audio device seam.**  `core::PluginRegistry`
+    gained `kAudioSource` / `kAudioSink` with
+    `register_audio_source` / `get_audio_source` and
+    `register_audio_sink` / `get_audio_sink`, plus the
+    `NIMRTC_REGISTER_AUDIO_SOURCE` / `NIMRTC_REGISTER_AUDIO_SINK`
+    macros.  The `audio_device` module now registers its factories
+    through them (`register_default_plugins()`), so the engine resolves
+    a backend **by name** without naming a concrete module — the same
+    shape as every other seam (ADR-025's Layout Invariant 4).
+
+  - **Four configuration keys.**  `EngineConfig::audio_source_name` /
+    `audio_sink_name` (default `"portaudio"`) name the backends, and
+    `audio_source_config` / `audio_sink_config` carry the device
+    request.  An **empty** name means "the default device" (the backend
+    picks its own default input / output) and **`"none"`** is the
+    explicit opt-out, so a host that feeds PCM by hand through
+    `send_audio()` keeps working unchanged.  This is deliberately
+    *different* from `audio_decoder_name`, where an empty string means
+    "no audio track": a device can only be defaulted or explicitly
+    declined, never silently switched off.
+
+  - **Two pump switches.**  `audio_source_pump` / `audio_sink_pump`
+    (default `true`) turn the automatic paths off for a host that wants
+    the explicit manual path.
+
+  - **The engine's audio device pump** (`src/engine/src/engine_audio_pump.cpp`),
+    the audio counterpart of `engine_video_pump.cpp`.  The capture pump
+    reads the device's bounded queue on the engine's tick thread and
+    hands the frames to `send_audio()` — so the 3A's
+    `process_capture()`, the encoder, the RTP packetiser and the send
+    gate are reused **verbatim**.  There is no second implementation of
+    the outbound path to drift.  The playback path writes the decoded
+    PCM to the sink and reports the sink's *consumed* sample count to
+    the 3A's render reference.
+
+  - **The AEC reference now follows the loudspeaker.**  Before this,
+    the engine reported `set_render_delivered(the frame's sample
+    count)` — that is, "the samples were handed to the host", which is
+    *not* "the loudspeaker played them": the device's buffer and driver
+    latency sit between the two.  With a playback device present the
+    engine reports the device's cumulative played-out count (as a
+    **delta**, so the reference does not grow quadratically).  This is
+    the remote-desktop plan's F3 / F4 alignment, wired by the engine
+    rather than by the host.
+
+  - **The statistics.**  `Stats` gained `audio_capture_frames`,
+    `audio_capture_frames_sent`, `audio_capture_dropped`,
+    `audio_capture_device_errors`, `audio_capture_restarts`,
+    `audio_playback_frames_written`, `audio_playback_frames_dropped`,
+    `audio_playback_samples_played`, and the two **identity** fields
+    `audio_source_device_id` / `audio_sink_device_id`.  The counters
+    say "how much"; the identity fields say "which device" — and they
+    are what makes the plan's "both devices in the stats" a fact rather
+    than a claim.
+
+  - **The public surface.**  `audio_source()` / `audio_sink()` return
+    the device the engine holds, and `audio_capture_devices()` /
+    `audio_playback_devices()` enumerate what it can see (an empty list
+    is a legitimate answer — a CI machine with no sound card — not an
+    error).
+
+  **A device that will not open is not a session failure.**  A machine
+  with no sound card, or a revoked microphone permission, must not take
+  down a video call: the engine logs a **warning** and carries on, and
+  the host can still feed PCM by hand.  (The same `Warn` policy the
+  video sink uses.)
+
+  **The host's callbacks are untouched.**  `set_on_audio_frame()` /
+  `set_on_audio_frame_info()` are `NIMRTC_API_STABLE` and keep firing.
+  The device path is *appended* to them, not substituted for them: a
+  host that installs the callback keeps receiving the decoded PCM, and
+  the PCM also goes to the loudspeaker.
+
+  The old free functions (`available_source_backends` /
+  `available_sink_backends` / `source_factory` / `sink_factory`) are
+  **deprecated** and now forward to the registry, so the two entry
+  points cannot give two different answers.
+
+- **A device that disappears mid-call is reopened (v1.4 D1).**
+  The capture pump watches the device's error counter, and a device
+  that reports an error is closed and opened again — the count of
+  restarts is in `Stats::audio_capture_restarts`.  A lost device is
+  torn down and built up again rather than "re-opened" in place: most
+  backends treat `open()` on an already-open device as a no-op, so an
+  in-place reopen would silently do nothing.
+
+  The device's **dropped** frames are counted too, and the counters are
+  read *after* the read rather than before it — the drops are counted
+  by the *producer* thread, so a delta taken before the read would miss
+  everything that happened between the previous tick and this one.
+
+- **The engine now says *why* a session did not connect (v1.4 N4).**
+  A host that could not reach its peer had one number and no answer:
+  `TransportStats` reported the ICE state, the candidate count and the
+  bytes on the wire, but nothing that named a *cause*.  "gathering" and
+  "failed" look identical whether the TURN server rejected the
+  credentials, the network blocked the transport, or the checks simply
+  never succeeded — and each of those calls for a different action
+  (refresh the credential, fix the configuration, try another path).
+
+  What landed:
+
+  - **A closed failure-reason vocabulary.**
+    `TransportStats::ice_failure_reason` is one of six values and no
+    others: `"none"`, `"no-candidates"`, `"no-pair"`,
+    `"checks-failed"`, `"credentials-rejected"`,
+    `"transport-unsupported"`.  The value is chosen by a **fixed
+    priority order** (first match wins):
+    `transport-unsupported` -> `credentials-rejected` ->
+    `no-candidates` -> `checks-failed` -> `no-pair` -> `none`.  The
+    earlier entries are the more specific and more actionable ones; a
+    session whose TURN transport this build cannot speak would also
+    report "no candidates", but the first is the cause and the second
+    is a symptom.
+
+    A **closed vocabulary and not a free-form string**, because the
+    point of the field is that a host can *act* on the answer.
+
+  - **The gathering action, which is not the ICE state.**
+    `TransportStats::ice_gathering_state` is `"new"`, `"gathering"` or
+    `"complete"` (RFC 8445 §5.1.1) and is **independent** of
+    `ice_state`.  `ice_state == "connected"` with
+    `ice_gathering_state == "gathering"` is a **normal** state — a
+    server-reflexive candidate may arrive after the path is already up.
+
+  - **The candidate census.**
+    `ice_host_candidates`, `ice_srflx_candidates` and
+    `ice_relay_candidates` say how many of each kind were gathered.
+    Zero server-reflexive candidates is the answer to "the peer cannot
+    see my address" behind a NAT; zero relay candidates is the answer to
+    "the peer cannot reach me at all".
+
+  - **The TURN transport, which catches a silent downgrade.**
+    `TransportStats::turn_transport_used` is `"udp"`, `"tcp"` or
+    `"tls"`.  A session configured for TURN over TLS that ends up on
+    plain UDP is a different (and much weaker) session, and the host
+    has no other way to learn that the transport was not the one it
+    asked for (RFC 6062 §3.2, RFC 8656 §12).
+
+  - **The seam.**  `plugins::IICETransport` gained two **additive**
+    methods, `gathering_state()` and `turn_failure_reason()`; the ICE
+    module implements them and the engine reads them.  The TURN failure
+    category comes from a vendored libjuice patch
+    (`src/third_party/libjuice/patches/0003-turn-allocation-failure-reason.patch`)
+    that exports `juice_turn_failure_t` and `juice_get_turn_failure()`:
+    upstream libjuice consumes the Allocate error code inside the agent
+    and only logs it, so a host **cannot** tell a refused credential
+    from an unreachable server.  The patch records the *category* — not
+    the raw STUN code — because the raw code table is libjuice's
+    business and the host wants "was it the credentials".
+
+- **The engine now has a connectivity profile (v1.4 D6).**
+  A host that wants "a conference call" or "a remote desktop session"
+  had to spell out the traversal policy itself: which STUN server,
+  whether TURN/TLS, whether to fall back to TCP.  `EngineConfig`
+  gained `connectivity_profile` (default `"auto"`), and the engine
+  fills in the keys the host left alone.
+
+  **The host's explicit settings always win** — the profile fills in
+  what the host did not set, and never overrides a key the host set.  A
+  host that names its own STUN server keeps it; a host that calls
+  `add_turn_server()` keeps its TURN servers.
+
+  An **unknown profile name is not an error**: the engine falls back
+  to `"auto"` and says so in the log.  A profile is a convenience, not
+  a contract, and a typo should not stop a session from starting.
+
+  The profile table lives in
+  `profiles/connectivity/connectivity-profiles.json` and ships three
+  defaults: `"auto"`, `"conference"` and `"remote-desktop"`.  The
+  built-in STUN fallback is `stun.l.google.com:3478`; a missing STUN
+  server is a *reported fact*, not a failure — the session simply has
+  no server-reflexive candidate and N4's `ice_failure_reason` says so.
+
+### Changed
+
+- **The RTCP plane now has one named owner (v1.4 plan A3, ADR-025
+  Decision 4).**
+  RTCP was spread across **four** engine translation units — the
+  compound-packet demultiplex in `engine_media.cpp`, the receiver
+  report in `engine_rtcp.cpp`, the RFC 3611 extended report and the
+  RFC 5104 TMMBR / TMMBN exchange in `engine_rtcp_xr.cpp`, and the
+  sender report in `engine_timeline.cpp` — with **no** single place
+  where the plane's behaviour could be read, and no way to test it
+  without standing up a whole `NimRTCEngine` (which needs ICE, DTLS
+  and SRTP).
+
+  What landed:
+
+  - **`nimrtc::engine::detail::RtcpProcessor`** — a private
+    collaborator that owns the RTCP *behaviour* and the state it
+    needs: the RFC 3550 Appendix A.1 sequence bookkeeping, the Sender
+    Report (RFC 3550 §6.4.1), the Receiver Report (§6.4.2), the RFC
+    3611 extended report, and the RFC 5104 TMMBR / TMMBN exchange.
+    Its external dependencies — the outbound sink, the SRTCP
+    protector, the clock and the downstream consumers — are
+    **injected**, so the plane can be driven without an engine.
+
+  - **The engine kept only what only it knows**: the feature gates
+    (`rtcp_xr_enabled` / `tmmbr_enabled` / `disable_tmmbr`), the
+    ICE-connected gate, the bandwidth estimate the TMMBR reports, and
+    the observability accessors.  Those now live in
+    `engine_rtcp.cpp`, which absorbed `engine_rtcp_xr.cpp` — the RTCP
+    plane has **one** engine-side owner rather than two.
+    `engine_xr_state.hpp` is gone; its state moved into the
+    collaborator.
+
+  - **A symbol-level guard**, mirroring ADR-025 Decision 4's shape for
+    the outbound RTP side.  The concrete `rtp::` RTCP vocabulary —
+    `demux_rtcp`, `RtcpBlockKind`, `SrBuilder`, `RrBuilder`,
+    `ReportBlock`, `XrBlock`, `build_xr`, `parse_xr_packet`,
+    `build_tmmbr`, `build_tmmbn`, `parse_tmmbr_message` — may now be
+    named in `rtcp_processor.cpp` and nowhere else in the engine.
+    The guard's self-test proves it can still go red.
+
+  **No public API changed.**  The collaborator is private; every
+  `NIMRTC_API_*` signature is exactly as it was.
+
+  See `specs/slices/v1-rtcp-processor-collaborator.md`.
+
+### Fixed
+
+- **The engine's outbound RTCP could put the wrong bytes on the wire,
+  and the symptom was a rare, timing-dependent TMMBN that never
+  arrived (2026-11-30, slice `v1-rtcp-processor-collaborator`).**
+  `RtcpProcessor::send_rtcp_packet()` protected the packet into a
+  local buffer **scoped inside** the `if (protector_)` block, then
+  pointed a non-owning `core::ByteSpan` at it and used that span
+  **after** the block closed — so the span dangled into freed memory
+  by the time the transport copied the bytes out.
+
+  The corruption only showed when the allocator happened to reuse the
+  freed block, which is why it was rare and timing-dependent: in the
+  reproduction, roughly one run in eight put an SRTP-protected video
+  RTP packet on the wire where a TMMBN (RFC 5104 §4.2.2) belonged, so
+  the peer's acknowledgement never arrived and the RFC 5104
+  `AnInboundTmmbrIsAnsweredWithATmmbn` / `TheTmmbnGoesOutAsImmediateFeedback`
+  tests failed intermittently.
+
+  The buffer now lives for the whole call.  The same pattern in
+  `engine_media.cpp`'s video-feedback path was already correct and is
+  unchanged.
+
+### Changed
+
+  and a permanent false alarm is how a checker teaches people to ignore
+  it (2026-11-26).**
+  `tools/check_v14_plan_status.py` executes the v1.4 plan's §10
+  verification table against the tree.  Each row asserts either the
+  **absence** of a thing ("the engine never opens an audio device") or
+  its **presence** ("the ICE module carries a TURN/TLS client") — and
+  a row's expectation has to *flip* when its item lands.
+
+  **N1, N5 and D2 had all landed by 2026-11-24**, but only N1's row had
+  been flipped.  N5's ("there is no TURN server in the tree") and D2's
+  ("the renderer is the host's job") still asserted the absence of
+  things that now exist, so the report carried two permanent `STALE`
+  rows — and `docs/plan/post-v1.4-gap-inventory.md` cited those two
+  rows as *evidence*.  The rows are flipped to `present` now, and the
+  report is clean: **20 of 20 `ok`, no STALE.**
+
+  **D1 joined them on 2026-11-27** — the engine now runs the audio
+  device layer, so its three rows ("the engine never opens an audio
+  device" / "the engine has no audio-source config key" / "…no
+  audio-sink config key") were flipped to `present` on the same
+  principle.  The v1.4 plan's §1.2 row and §10 table are marked
+  SUPERSEDED in place, and §0a carries the D1 entry.
+
+  The self-test is what makes the flip stick, and it was rewritten to
+  stop pinning the *wrong* thing.  It used to assert "the D2 row must
+  be reported as stale" — a check that passes only while D2 is
+  unfinished, and that would have started failing the moment D2
+  landed.  A self-test that fails when the tree improves is a
+  self-test that trains people to ignore it.  It now pins:
+
+  - the **verdict machinery**, all four cases of (expectation × found),
+    each written out by hand — so the checker is still known to be
+    able to report `STALE`;
+  - the **table's agreement with the plan**: every item the plan marks
+    `CLOSED` must have its row expecting `present`.  This is the
+    mechanical form of "a row flips when its item lands", and it is
+    what catches a permanent false alarm the next time one is about to
+    be created.
+
+  The second check is read out of `docs/plan/v1.4-plan.md` §0a, so it
+  has no hardcoded item list to go stale.
+
+- **The v1.4 plan's §0a and the gap inventory quoted a report that no
+  longer exists.**
+  Both documents quoted the two `STALE` rows as current output.  They
+  now quote the clean report, and say *why* it is clean — a row's
+  expectation flips when its item lands, and a row left asserting the
+  absence of something that now exists reports `STALE` forever.
+
+### Changed
+
+- **`hw_composite_codec.hpp` moved from `nimrtc/nvcodec/` to
+  `nimrtc/plugins/`, and the move was not in the changelog (2026-11-27,
+  backfilled for #181).**
+  The header declares `plugins::IHardwareCompositeCodec` (P010 NV12 +
+  BGRA -> NV12 composition for the remote-desktop path), which is a
+  plugin **interface** -- the rule that interfaces live in
+  `src/plugins/` and nothing else does is `AGENTS.md` L2.  It lived in
+  the NVENC module's include tree, so a host that wanted the interface
+  had to depend on the NVIDIA backend, and the header count under
+  `src/*/include/nimrtc/` went from 196 to 197 with no note anywhere.
+
+  **Migration:** `#include <nimrtc/nvcodec/hw_composite_codec.hpp>`
+  becomes `#include <nimrtc/plugins/hw_composite_codec.hpp>`.  The
+  namespace and every symbol are unchanged (`plugins::IHardwareCompositeCodec`,
+  `plugins::HardwareFrame`), so the only edit is the include path.
+  There is no compatibility shim: the old path is gone, because a shim
+  in `nvcodec/` would re-create exactly the dependency the move removes.
+  A host that does not use the interface is unaffected -- the
+  `nimrtc::nvcodec` link target no longer drags the header in.
+
+- **The tree now has a rule for review documents, because it had two
+  opposite precedents and no rule (2026-11-27).**
+  #174 deleted a review document as "about the process, not the
+  machinery"; #189 added a 640-line plan derived from a review of the
+  same kind.  Both were defensible; together they left the next author
+  with no way to know which theirs was.  `CONTRIBUTING.md` now says:
+  a plan (`docs/plan/`) and an ADR stay, a finding becomes the fix plus
+  its changelog entry, and a review of a plan or a PR lives outside the
+  repository.  The test is whether the tree's code or plans need to
+  cite the file.  Existing documents under `docs/plan/` are kept --
+  they are cited, so they pass the test.
+
+### Fixed
+
+- **Three plan documents scheduled the same work three incompatible ways,
+  and the result was a deadlock nobody could walk out of (2026-11-29,
+  slice `v1-plan-line-reconciliation`).**
+  `docs/plan/v1.4-plan.md` §11.4.1, the plan that used to be
+  `docs/plan/v1.5-plan.md`, and `docs/plan/post-v1.4-gap-inventory.md`
+  all allocated **the same** set of work items, and each had been edited
+  separately between 2026-11-26 and 2026-11-28.  Three contradictions
+  resulted.
+
+  **The A-numbers collided.**  `v1.4-plan.md` §11.4.1 said A2 =
+  `AudioPipeline` and A3 = `RtcpProcessor`; the other plan said the
+  opposite.  The same slice id
+  (`v1-audio-pipeline-collaborator`) hung on **different** A-numbers in
+  two **live** documents.  The withdrawal `v1.4-plan.md` §11.4.1 had
+  recorded on 2026-11-26 — "the inventory called A1–A4 'v1.5
+  candidates'; that label is withdrawn" — was never carried downstream to
+  the document written a day *later*.
+
+  **The release deadlocked.**  `docs/plan/release-status-v1.4.md` Gate A
+  said *"Gate A is cleared when A1–A8 are signed and merged"*, so
+  **`v1.4.0` could not be tagged**.  The other plan's opening said *"this
+  plan does not start until `v1.4.0` is published"* and put A1 / A2 on
+  its own milestone — so **A1–A4 could not start**.  Both sentences came
+  from the owner, each was true of its own document, and together they
+  meant the line could never advance.  A deadlock is not a stale prose
+  claim: it is a release that simply stops.
+
+  **The next version line had two answers.**  `v1.4-plan.md` §8 and
+  §11.6 said FEC / simulcast *"are carried on the same `1.4.x` line after
+  the release, not on a new line"*; the other plan scheduled R1–R7 into
+  **`1.5.0`**.  The gap inventory contradicted *itself*: §0 deferred
+  scheduling to the v1.5 plan's §8, while §5.2 and §10 assigned the same
+  items to the `1.4` line.
+
+  **Neither drift detector could see any of it.**
+  `tools/check_v14_plan_status.py` and the v1.5 checker each probe the
+  **tree**; the contradictions were not in the tree, they were **between
+  documents** — which is exactly the class of defect a single-document
+  checker cannot have.
+
+  **The owner's ruling (2026-11-29)** settles the allocation: `v1.4-plan.md`
+  §11.4.1 is the **single source** of the A-numbers (A1 = `VideoPipeline`,
+  A2 = `AudioPipeline`, A3 = `RtcpProcessor`, A4 = `TransportManager`,
+  A5–A8 = the national-crypto SRTP items), all eight are Gate A and land
+  **before** the `v1.4.0` tag, and **there is no `1.5` line** — the next
+  line is **`1.4.x`**, carrying FEC / RED / simulcast / SVC (R1–R7) and
+  the three incremental faces (V2–V4).
+
+  What changed in the tree:
+
+  - `docs/plan/v1.5-plan.md` → **`docs/plan/v1.4x-loss-layers-plan.md`**,
+    retitled *v1.4.x Plan — Loss and Layers (Track R)*.  Its Track A rows
+    (the four collaborators) were removed — they belong to A1–A4 — and its
+    V1 (national-crypto SRTP) was removed — it belongs to A5–A8.  The
+    file is **not** deleted: R1–R7's mechanisms, decisions and acceptance
+    criteria are real and are cited by the gap inventory.
+  - `tools/check_v15_plan_status.py` → **`tools/check_v14x_plan_status.py`**,
+    following the document (17/17 rows still green).
+  - `docs/plan/v1.4-plan.md` §8, §11.4.1, §11.6,
+    `docs/plan/post-v1.4-gap-inventory.md` §0, §5.2, §10, and
+    `docs/plan/release-status-v1.4.md` now say one thing about
+    allocation, and `v1.4-plan.md` §11.4.1 is stated as the authoritative
+    source of the A-numbers.
+
+  **The new guard.**  `tools/check_plan_line_consistency.py` compares the
+  three documents **against each other**: the same id must mean the same
+  item, the items the tag waits for must not be scheduled after the tag,
+  and no item may have two owners.  It reads only explicitly marked
+  tables (`<!-- plan-table: gate-a -->`, `<!-- plan-table: gap-map -->`),
+  so it checks the allocation tables and not every table in the file.
+
+  Two things make it more than a green light:
+
+  - Its **self-test** runs against **synthetic** corpora with known
+    answers (a swapped A2/A3, a dropped row, a before/after pair, a
+    double-owned item).  A checker that is green because the tree is
+    green is not a checker.
+  - `tools/check_plan_line_consistency_mutation.py` **re-introduces the
+    real 2026-11-28 contradiction** into a scratch copy of the tree and
+    requires the guard to say FAIL.  The mutation is the actual defect,
+    not a synthetic one, so the guard is measured against the thing it
+    is supposed to catch.
+
+  Both run in CI's `windows / msvc` job.  This one **is** a gate: unlike a
+  stale prose claim, a deadlock cannot be resolved by "noting it in the
+  plan" — the release just stops.
+
+- **The release workflow's draft-refresh failure now says what actually
+  happened (2026-11-29, issue #176).**
+  The publish job's last steps are `Draft GitHub Release` →
+  `Refresh the draft release body` → `Surface attestation in Step
+  Summary`, and the middle one is the awkward one: the softprops action's
+  behaviour is **always** to create a *fresh* draft and then delete the
+  duplicate, keeping the older one — so a re-run leaves two different
+  objects for the same tag, and the refresh step's PATCH is what makes
+  the surviving draft's body match what the run generated.
+
+  That step fails **after** the assets are uploaded and after the draft
+  exists, so the release **survives** — but the person reading the red
+  run had to infer three separate things from the log: what happened to
+  the body, which release object is live, and whether the assets are
+  complete.  At the `v1.3.0` cut (run `45123680856`) the publish job
+  went red with `no draft release found for v1.3.0` while the release
+  was published with all fourteen assets attached, and the record's
+  `published_at` (`2026-11-23T05:56:20Z`) was **earlier** than its
+  `created_at` (`2026-11-23T06:21:54Z`) — the record had been deleted
+  and recreated — and nothing in the log said so.
+
+  The step now prints the diagnosis on **both** paths: the release
+  objects carrying the tag (id, draft flag, created/published times,
+  asset count), which of them is the **published** one, that object's
+  full asset list, and the size of the body this run generated.  The
+  failure annotations say explicitly that the **release survived** and
+  that **only the body** did not refresh — so a red job no longer means
+  "the release is broken", and the log says which of the two it is.
+
+  `tools/check_release_draft_refresh.py` pins the promise the step
+  makes: its failure path must **print** those three things (matched on
+  `echo` statements, because a token inside a `gh api` URL is the
+  script *using* it, not *reporting* it), and the step must not
+  `continue-on-error` — "diagnosable" must not degrade into
+  "invisible".  Its pinned self-test proves it can fail; the tool's own
+  self-test caught two real defects in the checker while it was being
+  written (a token-matching rule that passed a step reporting nothing,
+  and an ordering rule that compared indices from two different lists).
+
+  **This is only the uncontroversial half of issue #176.**  Whether a
+  refresh failure should *block* the release (with asset rollback) is
+  still an open owner decision; the workflow's behaviour there is
+  unchanged.
+
+- **Both plan drift detectors could not see a CLOSED item whose id cell
+  carried prose, or two ids in one cell (2026-11-28).**
+  The two checkers (`tools/check_v14_plan_status.py` and
+  `tools/check_v15_plan_status.py`) each carry a self-test clause that
+  reads the plan's own tables and requires **every item the plan marks
+  CLOSED to have its rows expecting "present"**.  That clause is the
+  thing that keeps a landed item's row from asserting the *absence* of
+  the feature that closed it — a row left at "absent" reports STALE
+  forever, and a permanent false alarm is how a checker teaches people
+  to ignore it.
+
+  Both clauses extracted the closed ids with a regex that only matched
+  a **bare** id cell.  Neither plan writes its rows that way:
+
+  - The v1.4 plan closes two items in one row —
+    `| **D3 + D4** default device policy, camera + hot-plug | … |
+    **CLOSED.** … |`.  The regex matched `**D3**` or `**D4**` but
+    never `**D3 + D4**`, so **neither D3 nor D4 was seen as closed** —
+    and the clause that is supposed to protect their rows went blind on
+    exactly the two items that share a slice.
+  - The v1.5 plan writes prose after the id (`**R1** (RED + the
+    redundancy seam)`) and puts two ids in one cell
+    (`**R5** (the multi-encoding ladder split) · **R6** (the second
+    receive)`).  The old regex matched **2 of the 5** shapes that plan
+    actually uses.
+
+  The v1.5 clause was vacuous until this fix — nothing in that plan is
+  closed yet, so it was silently protecting nothing, and it would have
+  started misfiring the day its first item landed.
+
+  The extraction now reads the id cell up to its closing pipe and takes
+  the **bold** ids inside it (the plan bolds the ids and not the prose,
+  which is what keeps `RED` in `**R1** (RED + the redundancy seam)` from
+  being read as an id).  A cell that carries two ids yields both, so a
+  slice that closes two items protects both of their rows.
+
+  The behaviour is pinned against a **synthetic** plan rather than
+  against either real one — the real plans' wording will change, and a
+  guard pinned to today's wording would rot the day it does.  The
+  synthetic case covers the grouped cell, the prose-after-id cell, the
+  two-ids-in-one cell and the bare cell; reverting the grouped-id
+  handling makes the v1.4 self-test fail.
+
+- **The v1.4 plan's drift detector was reading D3 and D4's *old*
+  claims, and the plan's own prose contradicted its own script
+  (2026-11-28).**
+  `tools/check_v14_plan_status.py` executes the v1.4 plan's §10
+  verification table against the tree.  Each row asserts either the
+  **absence** of a thing or its **presence**, and a row's expectation
+  has to *flip* when its item lands — otherwise it reports STALE
+  forever, and a permanent false alarm is how a checker teaches people
+  to ignore it.
+
+  Slice `v1-device-policy` closed **D3** (the per-platform default
+  capture table moves out of the remote-desktop example and into the
+  engine) and **D4** (the engine watches the capture device list and
+  re-opens a device that went away).  Their rows were never flipped.
+  D3's row still probed `examples/remote-desktop` for the literal
+  backend ids — which the example still *prints* in its `--help` text,
+  so the row kept reporting `ok` **for the wrong reason** — and D4's
+  row still asserted that `src/modules/video_capture` contains no
+  hot-plug at all, which is true but is not what D4 was about: the
+  hot-plug story lives in the *engine*, and the optional capability
+  seam lives in `src/plugins/`.
+
+  Both rows now ask for the thing that replaced the claim, and the
+  report is clean: **26 of 26 `ok`, no STALE** (it was 23 rows before,
+  and D3 / D4 contributed three more).
+
+  The plan's §0a and §10 prose said **"all 22 rows"** while the script
+  said 23 — the prose had been left behind by the N4 / D6 flip and
+  nobody reconciled the two.  Both now say 26, and the D3 / D4 rows
+  in §10's table carry the commands the probes actually run.  The gap
+  inventory's two references to the report's size are updated with
+  them.
+
+  What this changes: **nothing in the tree's behaviour.**  The
+  per-platform default table, the resolution rule that reads it, the
+  device-change poll, the re-open, and the `ICaptureDeviceEventSource`
+  seam were all already in the tree — D3 and D4 landed in slice
+  `v1-device-policy` (`db2dc0de`) and the rows were the only thing
+  that never caught up.
+
+- **The macOS CI leg could not prove its own export path: it configured
+  without `NIMRTC_INSTALL=ON` (2026-11-28).**
+  The macOS leg gained an "Install + downstream proof" step — install
+  the tree into a staging dir, then build a minimal
+  `find_package(NimRTC)` consumer against it — but its **configure** step
+  never passed `-DNIMRTC_INSTALL=ON`.  The install rules live in
+  `cmake/NimRTCInstall.cmake`, which is guarded by exactly that flag
+  (`if(NOT NIMRTC_INSTALL) return()`), so the configure generated **no
+  install rules at all**: `cmake --install` installed only the vendored
+  dependencies, `NimRTCConfig.cmake` was never written, and the
+  consumer's `find_package(NimRTC 1.0 REQUIRED)` failed with *"Could
+  not find a package configuration file provided by NimRTC"*.
+
+  The Windows and Linux legs already passed the flag for the same
+  reason; the macOS leg was the one that did not.  It now passes it
+  too, with a comment that says why — the flag is not optional
+  bookkeeping for this leg, it is what makes the step it runs
+  meaningful.
+
+- **The convergence merge broke the GCC/Clang build in four places
+  (2026-11-28).**
+  Merging `origin/version/v4` into `main` produced a tree that MSVC
+  compiled cleanly but GCC and Clang rejected.  Every one of the four
+  is a defect the merge introduced, and every one of them is now fixed:
+
+  - **`-Werror=overloaded-virtual` in `src/modules/ice/`** (the hard
+    one: it stopped the Linux legs from *compiling* at all).
+    `plugins::IICETransport` declares **two** overloads of
+    `add_turn_server_with_transport`: the 5-argument one and the
+    7-argument one that carries the TURN/TLS trust policy
+    (ADR-037).  A derived class that overrides the 5-argument form
+    therefore *hides* the 7-argument one, which GCC reports as
+    `-Woverloaded-virtual` — and the Linux legs build with
+    `-Werror`.  The header's own comment already warned about exactly
+    this hazard for a *different* reason (an overload would break
+    out-of-tree implementers); the fix is the standard remedy: a
+    `using plugins::IICETransport::add_turn_server_with_transport;`
+    in each derived class, so neither overload is hidden.
+
+  - **`'/*' within block comment` in `src/engine/include/nimrtc/engine/engine.hpp`.**
+    The merge left an **orphaned doc comment** behind: the
+    `/** Pop one captured audio frame ... */` block that documents
+    `pump_audio_capture()` was truncated mid-sentence (at "…and
+    handed"), so its closing `*/` never arrived and the following
+    `/**` opened a *nested* comment.  The whole region was silently
+    swallowed: `pump_audio_capture()` still had its own (correct)
+    declaration further down, so nothing was missing at link time —
+    only the documentation of the method had eaten its neighbours.
+    The orphan is removed and the section comment now points at the
+    declaration.
+
+  - **`default member initializer for 'grace_us' needed within definition
+    of enclosing class` in `src/engine/src/engine_ice_recovery.hpp`.**
+    Clang rejects `explicit IceRecovery(Config config = {}) noexcept;`
+    as a default argument *inside* the class body, because `Config`'s
+    default member initializers are not yet complete there.  The
+    constructor is split into a default-constructing overload and a
+    `Config`-taking one; the call sites (`IceRecovery rec;` /
+    `IceRecovery rec{cfg};`) are unchanged.
+
+  - **`unused variable 'profile'` in `src/engine/src/engine_transport.cpp`.**
+    The merge brought in `resolve_stun_server()` (which resolves the
+    profile's STUN default *and* the host's explicit key in one step)
+    alongside the older `resolve_connectivity_profile()` call, and the
+    latter's result became dead.  The dead local is removed; the
+    behaviour is unchanged.
+
+  Two **documentation** defects the same merge introduced are fixed in
+  the same pass: `docs/api/stats_field_reference.md` was stale against
+  the merged `Engine::Stats` (the CI gate `dump_stats_fields.py
+  --check` caught it, and the file is regenerated), and the merge had
+  replaced two per-field Doxygen comments on
+  `audio_source_device_id` / `audio_sink_device_id` with a shared
+  section comment, which silently degraded their descriptions in the
+  regenerated reference — the per-field comments are restored.
+
+- **The merge-gate guard could not see the ruleset it was guarding
+  (2026-11-27).**
+  `tools/check_ci_ruleset.py` compares `.github/rulesets/protect-main.json`
+  with the checks the workflows produce, and it needs no network.  That is
+  also its blind spot: **the mirror is a file, and a file can disagree
+  with the ruleset GitHub actually applies.**  #181 added
+  `windows / dxva` to the mirror; the live ruleset stayed at thirteen
+  required checks for a day; the guard reported `14/14` the whole time --
+  and the DXVA leg ran and went green without participating in a single
+  merge decision.  A gate that cannot see the gate is not a gate.
+
+  The other half now runs in CI, on the `docs / markdown links` leg:
+  `tools/apply_ci_ruleset.py --check` reads the live rulesets over the
+  API and compares them with the mirrors, field by field.  A FAIL there
+  is fixed with `--apply` from a machine with write access -- **never by
+  editing the mirror to match a mistake.**  The script reports "could
+  not look" as a failure rather than a skip: a missing `gh` on PATH is
+  an ERROR now, and the read call gets `stdin=DEVNULL` instead of
+  inheriting the caller's stdin.
+
+  One detail decides whether the step can run in CI at all.  GitHub
+  withholds `bypass_actors` from a caller that has no **write** access
+  to the ruleset ("to prevent leaking sensitive information, the
+  bypass_actors property is only returned if the user making the API
+  request has write access"), and the repository's default workflow
+  permissions are `read` -- so the CI job's `GITHUB_TOKEN` sees the
+  field *absent*, while the mirror records it as `[]`.  Comparing them
+  directly would report a difference on every push, for a field the
+  caller was never allowed to see.  The script now compares the fields
+  the token could read and names the ones it could not: **an unseen
+  field is not a difference.**  `--self-test` pins that rule, because a
+  regression there would turn the step red on every push -- and a
+  permanently red step gets deleted, taking the guard with it.
+
+- **The v1.4.0 final-tag preflight was red by construction: it read the
+  hardware evidence from a directory the evidence is never in
+  (2026-11-27).**
+  `scripts/check-release-freeze.sh`'s `hardware` check read
+  `build/hardware/*.jsonl` and nothing else.  Those files are written
+  by `hardware.yml` on a **self-hosted GPU runner**; a release is cut
+  from a checkout on another machine, where the directory simply does
+  not exist.  So `--final-tag` failed at the tag cut no matter how many
+  green hardware runs there were -- a gate that can only say no is not
+  a gate.
+
+  The record now has a source that is readable from anywhere.
+  `tools/run_hardware_job.py` already published it twice, into the run's
+  step summary and into the job outputs -- and both live in the job
+  log, whose download endpoint answers a bare **404** to a token
+  without `actions:read` (indistinguishable from "the log expired";
+  verified against run 45474878131).  It now also emits the record as a
+  **check-run annotation** (the workflow-file `::error::` format),
+  which `GET /actions/runs/{id}/jobs` serves under the same
+  `actions:read` scope an ordinary repository token holds.
+
+  `tools/read_hardware_evidence.py` reads, in order, `build/hardware/`
+  in the checkout and the annotations of the newest successful
+  `hardware.yml` run (the one on the commit being tagged first).  The
+  freeze check's rules are unchanged -- a PASS on a dirty tree, or on
+  another commit, still does not count, and a missing record is still
+  a SKIP outside a final tag and a FAIL under it -- only the *source*
+  moved.  `--no-network` keeps the local-only behaviour.  Runs made
+  before this change carry no annotation, so the first release after
+  it needs one `hardware.yml` run (or the raw file copied into
+  `build/hardware/`).
+
+- **The DTLS test certificate was written into the wolfSSL submodule, and
+  it left the submodule permanently dirty (2026-11-26).**
+  `scripts/build_dtls_cert.py` generated the Chrome-friendly ECC pair
+  and then *mirrored* it into `src/third_party/wolfssl/src/certs/`,
+  because that is where CMake's `copy_if_different` rule used to read
+  it from.  But `certs/server-ecc.pem` is **tracked** inside that
+  submodule, so every run of the generator overwrote a tracked file of
+  a vendored dependency and left the submodule reporting `-dirty` --
+  and the main repository reporting `m src/third_party/wolfssl/src`
+  forever after.  A build artefact has no business dirtying a vendored
+  dependency's tracked files.
+
+  The pair now lives only in `tests/wolfssl_dtls/certs/`, which is
+  gitignored (`.gitignore:227`), and CMake sources it from there
+  (`cmake/NimRTCRuntime.cmake`, `cmake/NimRTCTest.cmake`,
+  `src/modules/dtls/CMakeLists.txt`).  The wolfSSL cert tree was also
+  **removed from the certificate lookup candidates** in
+  `dtls_wolfssl_session.cpp`, which was actively harmful rather than
+  merely untidy: the upstream copy is the SAN-less
+  `CN=www.wolfssl.com` certificate, so in any working directory where
+  it resolved it would *win* over the generated one, and Chrome would
+  reject the handshake with alert 46 ("certificate_unknown").
+
+  Because the pair is now purely a build artefact, it is **not** in a
+  fresh checkout, and CMake's copy rule runs unconditionally -- so a
+  build without it fails with
+
+  ```text
+  error MSB3073: "cmake.exe" -E copy_if_different
+      .../tests/wolfssl_dtls/certs/ecc-key.pem .../certs/
+  ```
+
+  The generation step therefore had to move into CI, in **every** job
+  whose build reaches that rule.  It was present in six jobs and
+  missing from nine, so the legs that build the test tree on Linux,
+  macOS, aarch64 and the sanitizer/fuzz legs would all have gone red
+  for a reason that has nothing to do with the tree.  The step is now
+  driven by `scripts/generate_dtls_certs_ci.py`, which knows each
+  platform's interpreter name and pip invocation (`python` vs
+  `python3`, and `--user` for the externally-managed PEP 668 Pythons on
+  the Linux and macOS runners).  It was written in **fifteen job
+  steps** across five workflows (`ci.yml` 9, `soak.yml` 2,
+  `interop.yml` 2, `ci-fast.yml` 1, `hardware.yml` 1), and in none of
+  the four release jobs, which build neither the test tree nor the
+  examples.  (The thirteen counted in the first version of this entry
+  was the number of *jobs* the helper covered when the legs that
+  generate the pair themselves -- the gmssl leg's inline pip, the
+  hardware job's own copy -- were left out of the tally; the
+  *steps* in the tree were fifteen, and one of them, the hardware
+  job's, was written differently from the other fourteen.)
+
+- **The DTLS test certificate is generated by the build, and the
+  fifteen hand-written CI steps are a single guard (2026-11-27).**
+  Fifteen copies of a step are fifteen chances to drift, and the copy
+  that drifts is not visible until it runs -- which, for the hardware
+  job, had never happened: its step installed `cryptography` with an
+  inline pip and called `scripts/build_dtls_cert.py` directly, and it
+  was the one copy no other job proved.
+
+  `nimrtc_generate_dtls_certs()` (`cmake/NimRTCRuntime.cmake`) now
+  declares a single `nimrtc_dtls_certs` target, and both staging
+  helpers -- `nimrtc_copy_wolfssl_certs()` (26 test targets) and
+  `nimrtc_stage_dtls_certs()` -- only *depend* on it.  One target,
+  not one custom command per consumer: 26 generators racing on the
+  same `cryptography` install is a third failure mode, not a fix.
+  `cryptography` availability is probed once at configure time, with
+  the interpreter CMake found, so a host without it gets a warning and
+  an instruction instead of a configure error at a path that happens
+  to contain a space.
+
+  In the workflows, each of the fifteen steps became
+  `Check the DTLS test certificate pair`: no pip, no network.  It asks
+  the *build's* interpreter whether the pair is current (the same
+  `verify_pair()` the generator uses), so a job that is about to fail
+  names the file in seconds instead of dying at CMake's copy rule
+  halfway through a build -- and the step's exit code is deliberately
+  dropped, because a tree without the pair is not an error: the build
+  generates it.
+
+  The guard never installs, so **one** step per workflow file
+  (`Prepare the DTLS test certificate pair`, `if: always()`,
+  `continue-on-error`) runs `generate_dtls_certs_ci.py` before the
+  first configure and installs `cryptography` only if the pair is
+  missing or unreadable.  That is one network step per workflow, not
+  fifteen per tree, and the jobs that never need it never pay for it.
+  CMake's own probe is a hint, not a gate: when it cannot see the
+  package, the `nimrtc_dtls_certs` target defers to the same helper on
+  PATH, so the build generates the pair regardless of when the package
+  was installed.
+
+  Two defects in `scripts/build_dtls_cert.py` came out of writing the
+  judge: `verify_pair()` compared `str(x509.IPAddress(...))` -- which
+  renders `IPAddress(value=10.0.0.1)` -- against the collected
+  addresses, so **every** host read as stale and the pair was
+  regenerated on every invocation; the check now reads `n.value`.  And
+  a stale pair regenerates at most once a day, because the
+  deliberately generous staleness rule (any missing local interface
+  regenerates) would otherwise rewrite the pair before every build.  A
+  certificate with no SAN is always regenerated; a missing one,
+  always.
+
+  `scripts/generate_dtls_certs_ci.py --check-only` is the guard's
+  entry point.  It no longer runs `pip install` to answer a question
+  the answer is already known to: it asks the build's interpreter
+  first, and installs only when the pair is actually missing or
+  unreadable.
+
 - **The build wrote its DTLS test certificate into a vendored submodule,
   leaving `src/third_party/wolfssl/src` permanently `-dirty` (2026-11-22,
   landed on `version/v3` 2026-11-25).**
@@ -252,6 +1057,7 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   job that runs DTLS now generates the pair explicitly (`cryptography<42`:
   42+ ships a Rust-backed Windows wheel without `cryptography_rust.dll`, so
   `import cryptography` fails with "DLL load failed while importing _rust").
+
 
 - **A transient `503` from GitHub's artifact store made the soak
   window read "incomplete", and the whole soak leg red for a reason
@@ -370,6 +1176,52 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   self-test pins the shape — the `name<<delimiter` prefix, the
   delimiter alone on its closing line, and the delimiter absent from
   the value.
+
+- **The v1.4 plan said libjuice is not patched, and the tree carries a
+  patch (2026-11-26).**
+  `docs/plan/v1.4-plan.md`'s §5 **N1-2** and §7's decision row both
+  said "libjuice is pinned (L5) and a vendor patch needs its own PR +
+  ADR amendment" — as a *default*, for a decision that had in fact
+  been taken and recorded.  **ADR-027** decides it (**Option A**), the
+  patch is in the tree
+  (`src/third_party/libjuice/patches/0002-turn-tls-transport.patch`),
+  and `src/third_party/vendor.json`'s libjuice note records where it
+  came from and how to regenerate it.  The plan was the one thing
+  still saying otherwise.
+
+  The default was not merely out of date; it was **not implementable**.
+  Upstream libjuice *has* the `JUICE_TURN_TRANSPORT_TLS` enum value,
+  but its handling of it is a **downgrade**:
+
+  ```c
+  if (turn_server->transport == JUICE_TURN_TRANSPORT_TLS) {
+      JLOG_WARN("TURN over TLS is not supported, falling back to TCP");
+      entry->turn->transport = JUICE_TURN_TRANSPORT_TCP;
+  }
+  ```
+
+  So "no patch" could only have meant "no real TLS": a client that
+  wanted TURN-over-TLS would have had to reimplement the TURN
+  protocol itself, next to libjuice's — a second TURN stack, a second
+  set of credential handling, a second set of refresh timers.
+
+  The patch is a **seam**, which is the answer to L5: libjuice still
+  owns the TURN protocol and its RFC 8656 §12.4/§12.5 framing, still
+  carries **no TLS stack**, and still does not know what a certificate
+  is.  The host hands it five function pointers (`connect` /
+  `handshake` / `read` / `write` / `close`) over a byte-oriented
+  stream, and the framing never has to understand a TURN message.
+
+  **The seam removes the downgrade, and that is why it exists.**  A
+  `JUICE_TURN_TRANSPORT_TLS` server with no usable TLS client now
+  **fails the allocation** instead of quietly opening a plain TCP
+  control connection and sending the TURN long-term credential in the
+  clear.  The observable outcome is "no relay candidate", never "a
+  relay candidate obtained over an unencrypted control connection".
+
+  The plan's §5 and §7 now record the decision and its reasoning, and
+  §5 carries a dated note saying which part changed and why.
+
 
 ### Added
 
@@ -1066,7 +1918,7 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   swap chain is created and the viewport really does show the picture.
 
 - **The install tree's link closure is now a verified fact (`slice
-  v1-install-tree-module-closure`, ADR-039).**  The staged bundle used to
+  v1-install-tree-module-closure`, ADR-041).**  The staged bundle used to
   drift between what it *installs* (`_nimrtc_install_shorts`) and what the
   installed config *chains* onto `nimrtc::engine` (`_nimrtc_module_shorts`);
   N6's execution leg surfaced the cost: 14 unresolved externals — 9 module
@@ -1087,6 +1939,48 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mfreadwrite` / `mfuuid` / `windowsapp`, for `video_capture`) and `ole32`
   (for `audio_device`) alongside the existing `d3d11`/`dxgi` — without them
   the "the staged bundle always links" promise was false.
+
+- **The install tree ships the PortAudio archive too.**  The audio-device
+  module links the vendored PortAudio target **PRIVATE**, and the wrapper in
+  `src/third_party/portaudio/CMakeLists.txt` compiles upstream's sources
+  directly — so, unlike libsrtp / libjuice / wolfSSL / msquic, it has no
+  upstream `install()` rules of its own.  The staged bundle therefore shipped
+  `nimrtc_audio_device.lib` with no `Pa_*` symbols behind it: a downstream
+  host linking `nimrtc::engine` failed with 14 unresolved externals
+  (`Pa_GetHostApiCount`, `Pa_OpenStream`, `Pa_StartStream`, ...).  The
+  archive is now installed alongside `opus` and chained by the installed
+  config, and the Windows system-lib list gains `dsound` and `uuid` — the
+  DirectSound backend and the COM GUIDs the WASAPI / MME glue read.
+
+- **The install tree ships the *other* vendored archives too (slice
+  `v1-install-tree-vendor-closure`).**  The module-closure slice
+  (ADR-041) made the **module** archives a verified fact, and its
+  changelog entry already said the quiet part out loud: "the closure is
+  not only module archives — a closure module's own *private* libraries
+  are lost the same way."  That sentence named the **system** libraries
+  (the Media Foundation group, `ole32`, `d3d11` / `dxgi`), but the
+  **third-party vendored** half was lost the same way — and **nothing
+  checked it**, because `check_install_tree_module_closure.py`
+  deliberately excludes the `vendor` namespace (it is not a module
+  archive).  Three vendored archives were therefore neither installed
+  nor chained: `nimrtc_vendor_dav1d` (the av1 module links it PRIVATE),
+  `nimrtc_vendor_libsamplerate` (the audio-device module links it
+  PRIVATE) and `yuv` — upstream libyuv's *own* archive name, which the
+  wrapper reaches through an INTERFACE target and whose upstream
+  `install()` rules the wrapper suppresses.  The staged bundle shipped
+  `nimrtc_av1.lib`, `nimrtc_audio_device.lib` and `nimrtc_video_frame.lib`
+  with 14 symbols dangling behind them (8 × `dav1d_*`, 5 × `src_*`,
+  `I420Scale`), so a downstream host linking `nimrtc::engine` failed with
+  LNK2019 — the binaries were there, the symbols were not.  The archives
+  are now installed alongside `opus` and chained by the installed config,
+  and `SvtAv1Enc` (upstream SVT-AV1's own archive, which upstream
+  installs itself) is chained too.  `tools/check_install_tree_vendor_closure.py`
+  computes the vendored closure from the repo tree alone — reading the
+  `nimrtc_link_*` helper calls, which is the only place a module's
+  vendored dependency is written down — and fails the CI when an archive
+  is installed but not chained, or chained but not installed; its pinned
+  self-test proves it can fail, not just pass.  A vendor whose submodule
+  is absent contributes no archive and is not a false alarm.
 
 - **The install tree now links a video host (`slice v1-install-tree-video-deps`,
   ADR-038).**  The staged bundle (installed by `cmake --install` and consumed
@@ -1113,7 +2007,7 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   220 hard limit) is re-measured on every CI run by
   `tools/check_sample_line_budget.py` (with a pinned self-test) and
   cross-checked by the acceptance test's own JS counter — a limit that drifts
-  is a claim that drifted (ADR-036).  The sample consumes only the install
+  is a claim that drifted (ADR-041).  The sample consumes only the install
   tree via `find_package(NimRTC REQUIRED CONFIG)` + `nimrtc::engine`.
 
 - **ICE-over-TCP (RFC 6544) — the TCP candidate shape (`slice v2-ice`).**

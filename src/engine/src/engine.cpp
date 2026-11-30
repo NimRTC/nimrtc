@@ -73,6 +73,11 @@ NimRTCEngine::NimRTCEngine(EngineConfig config)
     impl_->audio_state.audio_ssrc = config_.audio_ssrc != 0
                             ? config_.audio_ssrc
                             : next_random_audio_ssrc();
+    // v1.4 plan A3: the RTCP plane needs to know our own outbound
+    // media SSRC — an inbound TMMBR's tuple names the media source it
+    // applies to (RFC 5104 §4.2.1.2), and a tuple about a source we do
+    // not send is somebody else's problem.
+    impl_->rtcp.set_outbound_media_ssrc(impl_->audio_state.audio_ssrc);
     // Phase 3: the ref-frame registry is a fixed-size open-addressed
     // table.  It is sized once (in the table's own constructor) so that
     // recording a frame never allocates (the old `std::map` +
@@ -179,6 +184,11 @@ uint32_t NimRTCEngine::init_modules_once() noexcept {
     if (const uint32_t rc = init_transport_strategy();   rc != 0) return rc;
     if (const uint32_t rc = init_transport_session();    rc != 0) return rc;
     init_bwe_scheduler();
+    // v1.4 plan A3: the RTCP plane's seams (the outbound sink, the SRTCP
+    // protector, the clock and the downstream consumers) are installed
+    // here, because the net-feedback collector and the XR consumer are
+    // resolved by `init_bwe_scheduler()` just above.
+    install_rtcp_plane();
     init_audio_modules();
     // v1.2.0 (session capability plan D1): the RFC 4733 codec.
     // Resolution is not fatal — a missing codec only disables the DTMF
@@ -344,15 +354,24 @@ uint32_t NimRTCEngine::open() noexcept {
         return video_rc;
     }
 
-    // ---- Audio devices (remote-desktop plan D1) --------------------------
+    // ---- The audio devices (v1.4 D1, ADR-040) --------------------------
     //
-    // The audio capture / playback devices are opened after the video
-    // plugins.  An "auto" device that cannot open degrades to "no device"
-    // with a warn and does not fail the session; an explicit id that
-    // cannot open is a hard error, exactly like the video side (spec §五).
-    if (const uint32_t audio_rc = init_audio_devices(); audio_rc != 0) {
+    // The capture device (microphone) and the playback device
+    // (loudspeaker) are resolved through the registry's audio-source /
+    // audio-sink slots, so the engine never names a concrete module
+    // (Layout Invariant 4).
+    //
+    // A device that cannot be opened is **not** fatal when the host asked
+    // for "auto": a machine with no sound card, or a revoked microphone
+    // permission, must not take down a video call.  An *explicit* backend
+    // id is a promise, so it is a hard error and `open()` fails
+    // (ADR-029 §2.4).  Either way the host can still feed PCM by hand
+    // through `send_audio()` or attach a device later.
+    if (const uint32_t audio_rc = init_audio_devices();
+        audio_rc != plugins::kOk) {
         return audio_rc;
     }
+
 
     // ---- Session base state (v1.2.0, session capability plan N1) --------
     //
@@ -445,6 +464,10 @@ void NimRTCEngine::close() noexcept {
     if (audio3a_plugin_) audio3a_plugin_->close();
     if (codec_plugin_) codec_plugin_->close();
     shutdown_video_plugins();
+    // The audio devices (v1.4 D1): the capture and playback devices own
+    // OS resources (a PortAudio stream, a WASAPI capture), so they are
+    // closed explicitly rather than merely dropped.
+    shutdown_audio_devices();
     shutdown_bwe_scheduler();
     // ---- Tear down the TransportSession (Slice 7.6 PR3) ----------------
     //
@@ -472,9 +495,6 @@ void NimRTCEngine::close() noexcept {
         audio_receiver_->close();
         audio_receiver_.reset();
     }
-    // Remote-desktop plan D1: the audio devices are closed with the
-    // session, after the plugins that consume their PCM.
-    close_audio_devices();
     audio3a_plugin_.reset();
     impl_->audio3a_concrete.reset();
     codec_plugin_.reset();
@@ -915,6 +935,9 @@ int NimRTCEngine::add_turn_server(std::string_view host, std::uint16_t port,
     // has been added.
     impl_->session_state.has_static_turn_server = true;
     ice_t_->add_turn_server(host, port, username, password);
+    // The plain overload reaches the server over TURN/UDP (RFC 5766),
+    // which is what the seam does with it.
+    note_turn_transport(plugins::TurnTransport::Udp);
     return 0;
 }
 
@@ -929,7 +952,39 @@ int NimRTCEngine::add_turn_server(std::string_view host, std::uint16_t port,
     }
     impl_->session_state.has_static_turn_server = true;
     ice_t_->add_turn_server_with_transport(host, port, username, password, transport);
+    note_turn_transport(transport);
     return 0;
+}
+
+void NimRTCEngine::note_turn_transport(plugins::TurnTransport transport) noexcept {
+    // The transport this session uses is read from the engine's own
+    // record of what it configured — the same list it handed to the
+    // seam.  The first transport wins: a session that configures
+    // several TURN servers uses one of them, and reporting the last
+    // one added would make the field depend on call order.
+    if (turn_configured_) return;
+    turn_configured_ = true;
+    turn_transport_ = transport;
+    turn_transport_name_ = turn_transport_name_of(transport);
+}
+
+std::string_view NimRTCEngine::turn_transport_name_of(
+    plugins::TurnTransport transport) noexcept {
+    // The same three spellings the ICE module uses, so the field reads
+    // the same way in a log line as it does in a stats snapshot.
+    switch (transport) {
+        case plugins::TurnTransport::Udp: return "udp";
+        case plugins::TurnTransport::Tcp: return "tcp";
+        case plugins::TurnTransport::Tls: return "tls";
+    }
+    return {};
+}
+
+bool NimRTCEngine::turn_transport_unsupported() const noexcept {
+    // A session that never configured a TURN server supports every
+    // transport by definition.
+    if (!turn_configured_ || ice_t_ == nullptr) return false;
+    return !ice_t_->turn_transport_supported(turn_transport_);
 }
 
 

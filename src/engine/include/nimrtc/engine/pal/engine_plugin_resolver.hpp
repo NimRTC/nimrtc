@@ -27,12 +27,12 @@
 #include <nimrtc/plugins/audio3a.hpp>
 #include <nimrtc/plugins/audio_decoder.hpp>
 #include <nimrtc/plugins/audio_receiver.hpp>
-// v1.4 (remote-desktop plan D1): the audio *device* seams.  Kept
-// separate from the audio decoder / receiver seams above: a device
-// enumerates and negotiates a format, while a decoder turns packets
-// into PCM.
-#include <nimrtc/plugins/audio_source.hpp>
+// v1.4 D1 (ADR-040): the two audio-device seams — the capture device
+// (microphone) and the playback device (loudspeaker).  The engine
+// resolves them through the registry and never includes the
+// `audio_device` module's headers (Layout Invariant 4).
 #include <nimrtc/plugins/audio_sink.hpp>
+#include <nimrtc/plugins/audio_source.hpp>
 #include <nimrtc/plugins/bwe.hpp>
 #include <nimrtc/plugins/codec.hpp>
 #include <nimrtc/plugins/datachannel.hpp>
@@ -160,6 +160,24 @@ resolve_xr_report(std::string_view id) noexcept {
 [[nodiscard]] inline const plugins::IVideoCodecFactory*
 resolve_video_codec(std::string_view id) noexcept {
     return nimrtc::core::PluginRegistry::instance().get_video_codec(id);
+}
+
+/** Resolve an `IVideoEncoderFactory` by plugin id. Returns nullptr if not
+ *  registered.
+ *
+ *  The split codec seam (remote-desktop plan B1): the engine resolves
+ *  the *encode* half on its own, so a plugin that only implements one
+ *  direction is a legal answer for the other. */
+[[nodiscard]] inline const plugins::IVideoEncoderFactory*
+resolve_video_encoder(std::string_view id) noexcept {
+    return nimrtc::core::PluginRegistry::instance().get_video_encoder(id);
+}
+
+/** Resolve an `IVideoDecoderFactory` by plugin id. Returns nullptr if not
+ *  registered.  See `resolve_video_encoder`. */
+[[nodiscard]] inline const plugins::IVideoDecoderFactory*
+resolve_video_decoder(std::string_view id) noexcept {
+    return nimrtc::core::PluginRegistry::instance().get_video_decoder(id);
 }
 
 /** Resolve an `IVideoSinkFactory` by plugin id. Returns nullptr if not registered. */

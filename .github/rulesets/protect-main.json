@@ -17,6 +17,26 @@
     "runner time and catches nothing.  That is why the check compares",
     "the two sets for equality rather than for containment.",
     "",
+    "That check (`check_ci_ruleset.py`) compares this file with the",
+    "workflows and never asks the API anything -- so it cannot see the",
+    "case where this file and the *applied* ruleset disagree.  #181",
+    "added `windows / dxva` here; the live ruleset stayed at thirteen",
+    "checks for a day; `check_ci_ruleset.py` reported 14/14 the whole",
+    "time, and the DXVA leg ran green without participating in a single",
+    "merge decision.  The other half of the guard is",
+    "`tools/apply_ci_ruleset.py --check`, which CI runs on the",
+    "`docs / markdown links` leg: it reads the live rulesets and",
+    "compares them with these mirrors field by field.  A FAIL there is",
+    "fixed with `--apply`, from a machine with write access -- changing",
+    "the file alone changes nothing about a merge.",
+    "",
+    "One caveat on the CI half: GitHub withholds `bypass_actors` from",
+    "a caller without write access to the ruleset, and the CI job's",
+    "`GITHUB_TOKEN` is read-only.  The check therefore compares the",
+    "fields the token could read and names the ones it could not --",
+    "an unseen field is not a difference.  The `bypass_actors` of this",
+    "ruleset is checked by a machine with write access.",
+    "",
     "The Ruleset id is 27017055 and it is named",
     "`protect-main-and-releases` in the repository settings; the name is",
     "historical -- the ruleset now covers `main` only.  See the note on",
@@ -106,7 +126,7 @@
           "and it is recorded here so nobody later believes the gate",
           "reviewed the code when it only wrapped it in a PR.  What",
           "actually stands between a careless merge and `main` is the",
-          "twelve required checks plus `strict_required_status_checks_policy`",
+          "required checks listed below plus `strict_required_status_checks_policy`",
           "-- not a human reviewer.  The review-history gap (18 PRs",
           "merged on 11-18 with 0 review comments) is a process fact,",
           "not a ruleset one; the fix is a second account that can",
@@ -152,6 +172,9 @@
             "context": "gmssl-vendored / msvc"
           },
           {
+            "context": "windows / dxva"
+          },
+          {
             "context": "linux-apm / real 3A"
           },
           {
@@ -162,7 +185,7 @@
           }
         ],
         "_comment": [
-          "The thirteen checks the CI matrix produces on `main` and on",
+          "The fourteen checks the CI matrix produces on `main` and on",
           "every pull request into `main`.",
           "",
           "Strict mode is on: the pull request head has to be up to date",
@@ -192,7 +215,24 @@
           "something that is not TLS.  This leg starts a real coturn",
           "and asserts the behaviour: a TLS handshake that verifies, a",
           "real TURN allocation over that TLS session, and the negative",
-          "control on the *same* port that gets no allocation."
+          "control on the *same* port that gets no allocation.",
+          "",
+          "`windows / dxva` compiles the Windows Media Foundation",
+          "hardware H.264 decoder.  `NIMRTC_PLUGINS_DXVA` is OFF by",
+          "default, and no other leg turned it on, so",
+          "`src/modules/h264/src/dxva_decoder.cpp` was never compiled",
+          "by CI at all -- which is how a file could sit in the tree",
+          "targeting the *deleted* pre-split codec seam (`VideoFrameType`,",
+          "`EncodedImage`, `VideoEncoderConfig`, `VideoCodecOptions`,",
+          "`decode(const uint8_t*, int, ...)`) and leave the whole",
+          "matrix green.  A Windows host that asked for the hardware",
+          "backend got a build failure, not a degraded picture.  The",
+          "leg needs no GPU: the DXVA backend compiles against",
+          "`d3d11.h` from the Windows SDK, and the decode tests",
+          "`GTEST_SKIP()` on a host with no Media Foundation H.264",
+          "decoder (correctly -- a host without the capability is not a",
+          "bug).  Correctness on real hardware is `hardware.yml`'s job,",
+          "on the self-hosted GPU runner."
         ]
       }
     }

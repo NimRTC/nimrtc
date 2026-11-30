@@ -40,10 +40,14 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include <nimrtc/core/time.hpp>
+
+#include <nimrtc/plugins/audio_sink.hpp>
+#include <nimrtc/plugins/audio_source.hpp>
 
 #include "audio_routing.hpp"
 #include "engine_audio_stream_state.hpp"
@@ -52,74 +56,6 @@ namespace nimrtc::engine::detail {
 
 /** The audio plane's per-engine state. */
 struct AudioState {
-    // ---- Inbound audio tracking (v1.2.0, audio pipeline WP-8) ---------
-    //
-    // The RTCP receiver report (RFC 3550 §6.4.2) needs the *sequence*
-    // bookkeeping of the inbound audio stream: the extended highest
-    // sequence number, the cumulative packet loss and the interarrival
-    // jitter.  The receive pipeline does not track those — it counts
-    // packets and plays out frames — so the engine keeps the numbers
-    // here, next to the statistics it publishes (spec B-12 / B-13).
-    //
-    // The state follows RFC 3550 Appendix A.1: a *source* (SSRC) has
-    // one sequence space, and a stream that restarts (a new SSRC, or a
-    // large backward jump) resets it.
-    struct AudioRxState {
-        /** The SSRC of the inbound audio stream; 0 = nothing seen yet. */
-        std::uint32_t ssrc = 0;
-
-        /** The first sequence number of the current sequence space
-         *  (RFC 3550's `base_seq`). */
-        std::uint16_t base_seq = 0;
-
-        /** The extended highest sequence number received
-         *  (RFC 3550's `max_seq`): cycles in the high 16 bits. */
-        std::uint32_t max_seq = 0;
-
-        /** Number of packets received in the current sequence space. */
-        std::uint64_t received = 0;
-
-        /** The `expected` / `received` counters as of the last report
-         *  (RFC 3550 A.3) — the fraction-lost computation is a
-         *  *difference* between two intervals, so the previous values
-         *  have to be remembered. */
-        std::uint64_t expected_prior = 0;
-        std::uint64_t received_prior = 0;
-
-        /** Interarrival jitter, in RTP timestamp units
-         *  (RFC 3550 §6.4.1). */
-        std::uint32_t jitter = 0;
-
-        /** The transit time (arrival − RTP timestamp) the last packet
-         *  produced.  The jitter estimate is the EWMA of the
-         *  *differences* of the transit times.
-         *
-         *  The value is a *signed* 32-bit number because the transit
-         *  time is modular over 2^32 (RFC 3550 A.1): the difference
-         *  between two transit times has to be taken modulo 2^32 as
-         *  well, or a wrap of the RTP timestamp would look like a
-         *  multi-second arrival gap. */
-        std::int32_t  last_transit = 0;
-        bool          have_transit = false;
-
-        /** The middle 32 bits of the NTP timestamp of the last Sender
-         *  Report received for this SSRC (the RR's LSR field), and
-         *  the instant we received it (the DLSR field). */
-        std::uint32_t last_sr_lsr = 0;
-        std::int64_t  last_sr_recv_us = 0;
-    } audio_rx;
-
-    /** Our own SSRC as the sender of the RTCP reports (RFC 3550 §6.1).
-     *
-     *  The receiver report is sent by *us* as the receiver of the
-     *  media, so it needs an SSRC of its own — distinct from the media
-     *  SSRCs, which identify the streams rather than the reporter.
-     *  0 until the first report is built. */
-    std::uint32_t rtcp_sender_ssrc_ = 0;
-
-    /** When the last receiver report went out (steady clock). */
-    std::chrono::steady_clock::time_point rr_last_sent{};
-
     // ---- Negotiated payload-type routing (B-4) --------------------------
     //
     // The table below is the *negotiated* routing: the payload types
@@ -364,41 +300,122 @@ struct AudioState {
     // See `engine_audio_stream_state.hpp`.
     AudioStreamState audio_streams;
 
-    // ---- Audio device layer (remote-desktop plan D1) ---------------------
+    // ---- The audio devices (v1.4 D1, ADR-040) ------------------------
     //
-    // The engine's audio *device* half: the negotiated device ids and
-    // backends that `Stats` reports, and the playback-consumption
-    // baseline the 3A reference uses when a sink drives the loudspeaker.
+    // The capture device (microphone) and the playback device
+    // (loudspeaker) the engine resolved and opened.  They live here
+    // rather than as members of `Impl` because they belong to the audio
+    // plane — and because `engine_impl.hpp` has no room left (the
+    // §4.3 split's 400-line budget is at 399).
     //
-    // The device ids are the **actually negotiated** ones (read back
-    // from `IAudioSource::config()` / `IAudioSink::config()` after
-    // open()), not the ids the host requested — a device may fall back
-    // to a different format or device.
-    /** The negotiated audio capture device id ("" = no device). */
+    // Null when the corresponding `EngineConfig` name is "none" (the
+    // explicit opt-out) or when the device could not be opened.  The
+    // engine keeps going in both cases: a machine with no sound card
+    // must not take down a video call.
+    std::unique_ptr<plugins::IAudioSource> audio_source;
+    std::unique_ptr<plugins::IAudioSink>   audio_sink;
+
+    /** The id of the capture device the engine opened ("" = none). */
     std::string audio_source_device_id;
-    /** The resolved audio capture backend id ("" = none). */
-    std::string audio_source_backend;
-    /** The negotiated audio playback device id ("" = no device). */
+
+    /** The id of the playback device the engine opened ("" = none). */
     std::string audio_sink_device_id;
+
+    /** The capture request as the device *negotiated* it.
+     *
+     *  The configuration handed to the factory is a *request*; after
+     *  `open()` succeeds the device reports what it actually got, and
+     *  the engine reads it back rather than assuming the request was
+     *  granted (a device may have to fall back to a different rate or
+     *  channel count). */
+    plugins::AudioSourceConfig audio_source_negotiated;
+
+    /** The playback request as the device *negotiated* it. */
+    plugins::AudioSinkConfig audio_sink_negotiated;
+
+    /** True once the device plane has been brought up.
+     *
+     *  It distinguishes "the host asked for no device" (the "none"
+     *  opt-out) from "the device plane has not run yet", so a second
+     *  `open()` does not retry a resolution the host declined. */
+    bool audio_devices_initialized = false;
+
+    /** The buffer the capture pump reads the device's frames into.
+     *
+     *  It is the engine's own buffer rather than the send path's
+     *  scratch (`scratch.audio_pcm_buf`), because `send_audio()` owns
+     *  that one for the duration of its call. */
+    std::vector<float> audio_capture_scratch;
+
+    /** The device's drop counter as the pump last accounted for it. */
+    std::uint64_t audio_capture_seen_dropped = 0;
+
+    /** The device's own "frames produced" counter as the pump last saw it.
+     *
+     *  It is the *baseline* for the device's own accounting: the device
+     *  restarts its counter when it is reopened, so the baseline has to
+     *  follow or the next delta would be a huge underflowed number. */
+    std::uint64_t audio_capture_seen_frames = 0;
+
+    /** The device's error counter as the pump last accounted for it. */
+    std::uint64_t audio_capture_seen_device_errors = 0;
+
+    /** The sink's drop counter as the engine last accounted for it. */
+    std::uint64_t audio_playback_seen_dropped = 0;
+
+    // ---- The audio device counters (v1.4 D1) -------------------------
+    //
+    // The capture half mirrors the video capture device's counters
+    // (`engine_video_state.hpp`), so a host reads the two device kinds
+    // the same way.
+    std::uint64_t audio_capture_frames        = 0;  // frames pulled from the device
+    std::uint64_t audio_capture_frames_sent   = 0;  // frames handed to the encoder
+    std::uint64_t audio_capture_dropped       = 0;  // queue-overflow drops
+    std::uint64_t audio_capture_device_errors = 0;  // device-lost / read errors
+    std::uint64_t audio_capture_restarts      = 0;  // times the device was reopened
+
+    /** Frames handed to the playback device. */
+    std::uint64_t audio_playback_frames_written = 0;
+
+    /** Frames the playback device dropped (its queue overflowed). */
+    std::uint64_t audio_playback_frames_dropped = 0;
+
+    /** The number of times the playback device refused a block.
+     *
+     *  A device that refuses a block is a *device* problem: the stream
+     *  keeps flowing and the host's own callback still gets the PCM. */
+    std::uint64_t audio_playback_write_errors = 0;
+
+    /** Samples the playback device actually consumed.
+     *
+     *  This is the number the AEC reference must track: "the samples
+     *  the loudspeaker played" is not "the samples the engine
+     *  handed over" (remote-desktop plans F3 / F4). */
+    std::uint64_t audio_playback_samples_played = 0;
+
+    /** The last played-out sample count the engine reported to the 3A.
+     *
+     *  The 3A's render reference is a *cumulative* count, so the
+     *  engine reports the device's cumulative figure rather than a
+     *  per-frame delta.  This member remembers what was last reported
+     *  so a device whose counter went backwards (a re-opened device
+     *  restarts at zero) does not make the reference run backwards. */
+    std::uint64_t audio_render_delivered_reported = 0;
+
+    /** The resolved audio capture backend id ("" = none).
+     *
+     *  The *backend* (the module that opened the device) is not the
+     *  same fact as the device id: a host may ask for a device by name
+     *  and the backend may answer with a different one. */
+    std::string audio_source_backend;
+
     /** The resolved audio playback backend id ("" = none). */
     std::string audio_sink_backend;
 
-    /** `played_samples()` as of the last decoded frame.
-     *
-     *  `IAudioSink::played_samples()` is a cumulative, monotonic count
-     *  of the samples the device actually consumed.  The AEC reference
-     *  must see the *delivered* signal, so when a sink is present the
-     *  engine reports the delta since the last frame rather than the
-     *  frame's own sample count — the frame just written sits in the
-     *  sink's queue and has not reached the speaker yet. */
-    std::uint64_t audio_sink_played_baseline = 0;
-
-    /** The pump's counters, symmetric to the video side's
-     *  `video_capture_pumped_frames` / `video_capture_pump_errors`
-     *  (spec §六). */
     /** Frames the engine pulled from the capture device and ran through
      *  the outbound path (cumulative). */
     std::uint64_t audio_device_pumped_frames = 0;
+
     /** Pump errors: a failed `read_samples()` (other than an empty
      *  queue) or a failed `send_audio()` (cumulative). */
     std::uint64_t audio_device_pump_errors = 0;

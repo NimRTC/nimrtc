@@ -102,11 +102,13 @@
 #include <nimrtc/plugins/audio3a.hpp>
 #include <nimrtc/plugins/audio_decoder.hpp>
 #include <nimrtc/plugins/audio_receiver.hpp>
-// v1.4 (remote-desktop plan D1): the audio *device* seams.  The engine
-// resolves an `IAudioSourceFactory` / `IAudioSinkFactory` through the
-// registry and pumps / sinks the device's PCM on its tick thread.
-#include <nimrtc/plugins/audio_source.hpp>
+// v1.4 D1 (ADR-040): the two audio-device seams — the capture device
+// (microphone) and the playback device (loudspeaker).  The engine
+// resolves both through the registry's typed slots and pumps the frames
+// itself; it never includes the `audio_device` module's headers
+// (Layout Invariant 4).
 #include <nimrtc/plugins/audio_sink.hpp>
+#include <nimrtc/plugins/audio_source.hpp>
 #include <nimrtc/plugins/codec.hpp>
 #include <nimrtc/plugins/dtmf.hpp>          // v1.2.0 (session plan D1/D2) — RFC 4733 seam
 #include <nimrtc/plugins/net_feedback.hpp>   // v1.2.0 M1 (F2) — feedback collector seam
@@ -121,6 +123,10 @@
 #include <nimrtc/plugins/video_bitrate_controller.hpp>
 #include <nimrtc/plugins/video_pipeline.hpp>
 #include <nimrtc/plugins/video_codec.hpp>
+// The borrowed combined view over the split codec seam — it is what the
+// deprecated `video_codec()` accessor hands out (remote-desktop plan B1 /
+// ADR-015 Decision 3).
+#include <nimrtc/plugins/video_codec_view.hpp>
 // Remote-desktop plan A10: the capture-*device* seam.  The engine
 // resolves an `IVideoCaptureFactory` through the registry and pumps the
 // device's frames into the encoder on its tick thread.
@@ -609,22 +615,32 @@ struct NIMRTC_API_STABLE EngineConfig {
     std::string stun_server_host;
     std::uint16_t stun_server_port = 3478;
 
-    /** The connectivity profile: a named set of policy defaults for
-     *  STUN / TURN / TCP fallback (v1.4 plan Track D / D6).
+    /** The connectivity profile: which traversal the engine reaches for.
      *
-     *  Default "auto" — which is *on* (D6-1): STUN gathering is enabled,
-     *  TURN/TLS is preferred when credentials are available, and TCP
-     *  fallback runs after UDP fails.  Recognized names: "auto",
-     *  "conference", "remote-desktop".  An unknown name falls back to
-     *  "auto" — the policy is never the reason a session fails.
+     *  A **profile** is a named set of connectivity defaults — STUN on or
+     *  off, whether TURN/TLS is used when credentials are available,
+     *  whether TCP is tried after UDP fails.  The point is that a host
+     *  says *what kind of session* it wants ("a conference call", "a
+     *  remote desktop session") rather than spelling out the traversal
+     *  policy itself.
      *
-     *  The profile carries **policy defaults, not seam values**: a key
-     *  the host sets explicitly — the STUN server above, the TURN servers
-     *  added through `add_turn_server()` — always wins over the profile.
-     *  The profile only fills in the keys the host left unset.  The
-     *  templates live in `profiles/connectivity/connectivity-profiles.json` (a
-     *  documentation artifact, **not** on the engine's profile loading
-     *  path and not managed by `profiles/schema/`). */
+     *  The default, `"auto"`, means **on** (plan D6-1):
+     *
+     *    - STUN is configured (RFC 8489) — unless this field's profile
+     *      says otherwise or the host set `stun_server_host` itself;
+     *    - TURN/TLS is used when credentials are available (RFC 6062);
+     *    - TCP is tried after UDP fails (RFC 6544, RFC 8656 §12);
+     *    - the reconnection policy (plan N3) stands by.
+     *
+     *  **The host's explicit settings always win.**  The profile fills
+     *  in the keys the host left alone; it never overrides a key the
+     *  host set.  A host that sets `stun_server_host` keeps its server,
+     *  and a host that calls `add_turn_server()` keeps its TURN servers.
+     *
+     *  An unknown profile name is **not** an error: the engine falls
+     *  back to `"auto"` and says so in the log.  A profile is a
+     *  convenience, not a contract, and a typo should not stop a
+     *  session from starting. */
     std::string connectivity_profile = "auto";
 
     /** Reconnection policy (v1.4 N3).
@@ -1633,6 +1649,33 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  reported: the host asked for it). */
     std::string audio_receiver_name = "nimrtc_audio_rx";
 
+    /** Drive the encoder from the capture device automatically (v1.4 D1).
+     *
+     *  When true (the default) *and* a capture device was resolved, the
+     *  engine pops frames from the device's bounded queue **on the tick
+     *  thread** and feeds them to `send_audio()` — so the 3A, the
+     *  encoder, the RTP packetiser and the send gate are all reused
+     *  exactly as they are for a host-driven capture.
+     *
+     *  Set it to false to keep the explicit manual path: the host pulls
+     *  the frames itself and pushes them through `send_audio()`.
+     *  `send_audio()` stays available either way — the pump is an
+     *  *additional* source, not a replacement. */
+    bool audio_source_pump = true;
+
+    /** Play the decoded audio through the sink automatically (v1.4 D1).
+     *
+     *  When true (the default) *and* a playback device was resolved, the
+     *  engine writes the decoded PCM to the device and reports the
+     *  device's played-out sample count to the 3A's render reference
+     *  (the alignment F3/F4 built, now wired by the engine rather than
+     *  by the host).
+     *
+     *  Set it to false to keep the explicit manual path: the host
+     *  receives the frames through `set_on_audio_frame()` and plays
+     *  them itself. */
+    bool audio_sink_pump = true;
+
     // ---- Audio pipeline behaviour (v1.2.0, audio pipeline WP-10) -------
     //
     // The five fields below are appended at the **end** of the struct, so
@@ -2461,50 +2504,6 @@ struct NIMRTC_API_STABLE TransportStats {
      *  a different failure mode than a direct one. */
     bool relayed = false;
 
-    // ---- Connectivity diagnostics (v1.4 plan Track N / N4) ----------------
-
-    /** The phase of the local candidate gathering, lower-cased: "new",
-     *  "gathering" or "complete".
-     *
-     *  This is the state of the *gathering action* alone and is
-     *  deliberately independent of `ice_state` (the agent's state
-     *  machine): an agent can be "connected" while gathering is still
-     *  running (a late server-reflexive candidate is still being sought),
-     *  and "gathering" here does not mean the agent is in its Gathering
-     *  state.  Empty before the engine has a transport. */
-    std::string ice_gathering_state;
-
-    /** The local host candidates gathered (RFC 8445 §5.1.1.1).
-     *
-     *  Includes TCP candidates (a TCP host candidate is still a host
-     *  candidate, just over a different transport). */
-    std::uint32_t ice_host_candidates = 0;
-
-    /** The local server-reflexive candidates gathered
-     *  (RFC 8445 §5.1.1.2). */
-    std::uint32_t ice_srflx_candidates = 0;
-
-    /** The local relayed candidates gathered (RFC 8445 §5.1.1.3). */
-    std::uint32_t ice_relay_candidates = 0;
-
-    /** Why the session is not connected, from a closed vocabulary:
-     *  "none" / "no-candidates" / "no-pair" / "checks-failed" /
-     *  "credentials-rejected" / "transport-unsupported".
-     *
-     *  The priority order (first match reports first):
-     *  transport-unsupported > credentials-rejected > no-candidates >
-     *  no-pair > checks-failed > none.  "none" means no failure has been
-     *  established — a healthy session is never assigned a fabricated
-     *  reason.  Empty before the engine has a transport. */
-    std::string ice_failure_reason;
-
-    /** The transport the session's TURN relay path uses: "udp", "tcp" or
-     *  "tls".
-     *
-     *  Empty when no relay candidate was gathered (the session is not
-     *  relayed). */
-    std::string turn_transport_used;
-
     /** The round-trip time, in milliseconds, as measured by the peer's
      *  Receiver Reports.
      *
@@ -2520,6 +2519,100 @@ struct NIMRTC_API_STABLE TransportStats {
      *  fast" from "the RTT is 0 because nothing was ever measured" --
      *  a distinction a host cannot make from the number alone. */
     bool has_rtt = false;
+
+    // ---- The gathering action (RFC 8445 5.1.1) ----------------------------
+
+    /** The candidate *gathering* action's state: "new", "gathering" or
+     *  "complete".
+     *
+     *  This is **not** `ice_state`.  `ice_state` is the agent's state
+     *  machine (RFC 8445 §6) — it says whether the *session* has a path.
+     *  This says whether the *collection* of candidates has finished —
+     *  the action of RFC 8445 §5.1.1.  The two are independent, and a
+     *  host that conflates them gets the wrong answer to "why is there
+     *  no server-reflexive candidate yet":
+     *
+     *    - `ice_state == "connected"` with `ice_gathering_state ==
+     *      "gathering"` is a **normal** state — a server-reflexive
+     *      candidate may arrive after the path is already up
+     *      (RFC 8445 §5.1.1.5);
+     *    - `ice_state == "gathering"` with `ice_gathering_state ==
+     *      "complete"` means the collection finished but the checks have
+     *      not nominated anything yet.
+     *
+     *  "new" means the collection has not started. */
+    std::string ice_gathering_state;
+
+    /** The number of **host** candidates gathered (RFC 8445 §5.1.1.1).
+     *
+     *  Host candidates are the local interfaces; they are always
+     *  gathered and need no server. */
+    std::uint32_t ice_host_candidates = 0;
+
+    /** The number of **server-reflexive** candidates gathered
+     *  (RFC 8445 §5.1.1.2).
+     *
+     *  Zero when no STUN server was reachable — which is the answer to
+     *  "the peer cannot see my address" on a network behind a NAT. */
+    std::uint32_t ice_srflx_candidates = 0;
+
+    /** The number of **relayed** candidates gathered (RFC 8445 §5.1.1.3).
+     *
+     *  Zero when no TURN allocation succeeded — which is the answer to
+     *  "the peer cannot reach me at all". */
+    std::uint32_t ice_relay_candidates = 0;
+
+    /** Why this session failed to connect, if it did.
+     *
+     *  A **closed vocabulary** (six values, and no others):
+     *
+     *    - `"none"` -- nothing has failed;
+     *    - `"no-candidates"` -- gathering finished and produced no
+     *      candidates at all;
+     *    - `"no-pair"` -- there are candidates, but no pair was ever
+     *      nominated (RFC 8445 §5.1.2) — the session is **waiting** for
+     *      one;
+     *    - `"checks-failed"` -- the connectivity checks failed and the
+     *      agent gave up (RFC 8445 §7.2.1);
+     *    - `"credentials-rejected"` -- the TURN server refused the
+     *      credentials;
+     *    - `"transport-unsupported"` -- the TURN transport this build
+     *      cannot speak.
+     *
+     *  The value is chosen by a **fixed priority order**, first match
+     *  wins: `transport-unsupported` → `credentials-rejected` →
+     *  `no-candidates` → `checks-failed` → `no-pair` → `none`.
+     *
+     *  **Why a closed vocabulary and not a free-form string.**  The
+     *  point of this field is that a host can *act* on the answer: a
+     *  refused credential means refresh the credential, a failed check
+     *  means try another path, an unsupported transport means fix the
+     *  configuration.  A free-form string would give the host a sentence
+     *  to log and nothing to branch on.
+     *
+     *  **Why the priority order.**  The earlier entries are more
+     *  specific and more actionable: a session whose TURN transport this
+     *  build cannot speak would also report "no candidates", but the
+     *  first is the true cause and the second is a symptom.
+     *
+     *  **Why `checks-failed` sits above `no-pair`.**  A session whose
+     *  agent gave up has candidates *and* no nominated pair, so both
+     *  facts are present.  But "no pair" reads as "still waiting for
+     *  one", and a session that already gave up is not waiting — so
+     *  "no-pair" is the waiting answer and the least severe of the
+     *  five. */
+    std::string ice_failure_reason;
+
+    /** The TURN transport this session uses: "udp", "tcp" or "tls".
+     *
+     *  Empty when the session configures no TURN server.
+     *
+     *  This is the field that catches a **silent downgrade**: a session
+     *  configured for TURN over TLS that ends up on plain UDP is a
+     *  different (and much weaker) session, and "the transport was not
+     *  the one you asked for" is a fact a host has no other way to
+     *  learn (RFC 6062 §3.2, RFC 8656 §12). */
+    std::string turn_transport_used;
 
     // ---- DTLS (RFC 6347) ---------------------------------------------------
 
@@ -4298,8 +4391,8 @@ public:
      *
      *  UNSTABLE: plugin-seam handle; the audio-device ABI is still
      *  evolving as the backend surface lands (remote-desktop plan M1-c). */
-    NIMRTC_API_UNSTABLE plugins::IAudioSource* audio_source() noexcept { return audio_source_.get(); }
-    NIMRTC_API_UNSTABLE const plugins::IAudioSource* audio_source() const noexcept { return audio_source_.get(); }
+    NIMRTC_API_UNSTABLE plugins::IAudioSource* audio_source() noexcept;
+    NIMRTC_API_UNSTABLE const plugins::IAudioSource* audio_source() const noexcept;
 
     /** The audio *playback* device plugin (remote-desktop plan D1).
      *
@@ -4310,8 +4403,8 @@ public:
      *
      *  UNSTABLE: plugin-seam handle; the audio-device ABI is still
      *  evolving as the backend surface lands (remote-desktop plan M1-c). */
-    NIMRTC_API_UNSTABLE plugins::IAudioSink* audio_sink() noexcept { return audio_sink_.get(); }
-    NIMRTC_API_UNSTABLE const plugins::IAudioSink* audio_sink() const noexcept { return audio_sink_.get(); }
+    NIMRTC_API_UNSTABLE plugins::IAudioSink* audio_sink() noexcept;
+    NIMRTC_API_UNSTABLE const plugins::IAudioSink* audio_sink() const noexcept;
 
     /** Replace the video sink at runtime (e.g. swap "headless" for an SDL
      *  renderer). Closes the previous sink and transfers ownership of @p sink.
@@ -4322,6 +4415,25 @@ public:
 
     /** Replace the video source at runtime. Same semantics as set_video_sink. */
     NIMRTC_API_STABLE void set_video_source(std::unique_ptr<plugins::IVideoSource> source) noexcept;
+
+    /** The capture devices the resolved audio source can see.
+     *
+     *  An empty list is a legitimate answer (a CI machine with no
+     *  sound card, or no capture device configured at all) — it is not
+     *  an error.
+     *
+     *  The enumeration is the *instance* method on the device the
+     *  engine holds, so the engine needs no concrete module header to
+     *  answer it (Layout Invariant 4). */
+    NIMRTC_API_STABLE std::vector<plugins::AudioDevice>
+    audio_capture_devices() const noexcept;
+
+    /** The playback devices the resolved audio sink can see.
+     *
+     *  An empty list is a legitimate answer (see
+     *  `audio_capture_devices()`). */
+    NIMRTC_API_STABLE std::vector<plugins::AudioDevice>
+    audio_playback_devices() const noexcept;
 
     // ---- The render / presentation plane (remote-desktop plan E5-E9) ------
     //
@@ -4857,14 +4969,20 @@ public:
 
     // The deprecated compatibility shim, named from inside the library.
     // `plugins::IVideoCodec` is the deprecated shim of the split codec seam
-    // (remote-desktop plan B1 / ADR-015 Decision 3); the engine resolves
-    // the *combined* factory and drives one instance in both directions, so
-    // it has to name the type.  The suppression is scoped to these two
-    // accessors; the deprecation itself is untouched, so a host that
-    // names the shim still gets the warning.
+    // (remote-desktop plan B1 / ADR-015 Decision 3).  The engine itself
+    // drives the *split* halves (`IVideoEncoder` / `IVideoDecoder`); this
+    // accessor hands out a **borrowed view** over the two, so a host that
+    // still speaks the combined vocabulary keeps working for one MINOR
+    // cycle.  The suppression is scoped to these two accessors; the
+    // deprecation itself is untouched, so a host that names the shim
+    // still gets the warning.
     NIMRTC_SUPPRESS_DEPRECATION_BEGIN
-    NIMRTC_API_UNSTABLE plugins::IVideoCodec* video_codec() noexcept { return video_codec_.get(); }
-    NIMRTC_API_UNSTABLE const plugins::IVideoCodec* video_codec() const noexcept { return video_codec_.get(); }
+    NIMRTC_API_UNSTABLE plugins::IVideoCodec* video_codec() noexcept {
+        return video_codec_view_ ? video_codec_view_.get() : nullptr;
+    }
+    NIMRTC_API_UNSTABLE const plugins::IVideoCodec* video_codec() const noexcept {
+        return video_codec_view_ ? video_codec_view_.get() : nullptr;
+    }
     NIMRTC_SUPPRESS_DEPRECATION_END
 
 
@@ -5254,6 +5372,23 @@ public:
         // It equals `Config::audio_bitrate_bps` until the BWE-linked
         // adaptation lowers it (or raises it back towards that ceiling).
         std::uint32_t audio_encoder_bitrate_bps  = 0;
+        // ---- Audio device counters (v1.4 D1, additive) -----------------
+        //
+        // The capture / playback devices' own counters, republished the
+        // same way the video capture device's are: the device owns the
+        // detailed bookkeeping and the engine republishes the numbers a
+        // host watching a live session needs.
+        //
+        // All cumulative since open(); all zero when no device is
+        // configured.
+        std::uint64_t audio_capture_frames         = 0;  // frames pulled from the device
+        std::uint64_t audio_capture_frames_sent    = 0;  // frames handed to the encoder
+        std::uint64_t audio_capture_dropped        = 0;  // queue-overflow drops
+        std::uint64_t audio_capture_device_errors  = 0;  // device-lost / read errors
+        std::uint64_t audio_capture_restarts       = 0;  // times the device was reopened
+        std::uint64_t audio_playback_frames_written= 0;  // frames handed to the sink
+        std::uint64_t audio_playback_frames_dropped= 0;  // sink-queue overflow drops
+        std::uint64_t audio_playback_samples_played= 0;  // samples the device consumed
         // ---- Transport gate (Q5 finding, additive) ----------------------
         /**
          * How many times the engine has stopped sending because the
@@ -5339,10 +5474,18 @@ public:
         // the factory id the engine resolved.  Empty strings mean no
         // device is in use ("none" / "" config, or an "auto" backend
         // that degraded at open time).
-        std::string audio_source_device_id;   // negotiated capture device id
-        std::string audio_source_backend;     // resolved capture backend id
-        std::string audio_sink_device_id;     // negotiated playback device id
-        std::string audio_sink_backend;       // resolved playback backend id
+        /** The id of the capture device the engine negotiated ("" = none).
+         *  The plugin reports what it actually opened after `open()`, so
+         *  this may differ from the host's request. */
+        std::string audio_source_device_id;
+        /** The id of the capture backend the engine resolved ("" = none). */
+        std::string audio_source_backend;
+        /** The id of the playback device the engine negotiated ("" = none).
+         *  The plugin reports what it actually opened after `open()`, so
+         *  this may differ from the host's request. */
+        std::string audio_sink_device_id;
+        /** The id of the playback backend the engine resolved ("" = none). */
+        std::string audio_sink_backend;
         // The pump's own counters — the analog of
         // `video_capture_pumped_frames` / `video_capture_pump_errors`.
         // `audio_device_pumped_frames` moving is the proof that the
@@ -5914,6 +6057,24 @@ private:
     std::unique_ptr<plugins::IAudio3A>          audio3a_plugin_;
     std::unique_ptr<plugins::ICodec>            codec_plugin_;
 
+    // ---- The TURN configuration this session asked for ----
+    //
+    // The engine's own record of the TURN transport it configured, kept
+    // so `TransportStats::turn_transport_used` can report it.  The
+    // engine, not the seam, is the authority here: the engine knows
+    // what it asked for, and "the transport was not the one you asked
+    // for" (the silent downgrade N4 is about) is a fact about the
+    // engine's configuration.
+    //
+    // `turn_configured_` is false until the first `add_turn_server()`
+    // call.  The *transport* is remembered rather than a boolean, so
+    // that whether the seam can speak it can be asked at the moment the
+    // stats are read — "can this build speak TURN over TLS" is a
+    // property of the build, not a snapshot of one moment.
+    bool                    turn_configured_ = false;
+    plugins::TurnTransport  turn_transport_ = plugins::TurnTransport::Udp;
+    std::string             turn_transport_name_;
+
     // ---- Audio receive pipeline (v1.2.0, audio pipeline WP-7) ----
     //
     // The engine drives the receive side of the audio path through this
@@ -5940,8 +6101,6 @@ private:
     // `nullptr` means "no device": either the host did not ask for one
     // (empty name), opted out (`"none"`), or an "auto" backend degraded
     // at open time.
-    std::unique_ptr<plugins::IAudioSource>      audio_source_;
-    std::unique_ptr<plugins::IAudioSink>        audio_sink_;
 
     // ---- Video plugins (resolved from core::PluginRegistry) ----
     std::unique_ptr<plugins::IVideoSource>      video_source_;
@@ -6024,12 +6183,38 @@ private:
     int audio_bitrate_ceiling_bps_ = 0;
     std::chrono::steady_clock::time_point audio_bitrate_last_step_{};
 
-    // ---- Video codec plugin (ADR-001: resolved via PluginRegistry) ----
-    // The deprecated compatibility shim -- see the note on the
-    // `video_codec()` accessors above.
-    NIMRTC_SUPPRESS_DEPRECATION_BEGIN
-    std::unique_ptr<plugins::IVideoCodec> video_codec_;
-    NIMRTC_SUPPRESS_DEPRECATION_END
+    // ---- Video codec plugins (ADR-001: resolved via PluginRegistry) ----
+    //
+    // The codec seam is **split** (remote-desktop plan B1): the engine
+    // holds an *encoder* and a *decoder*, not one combined object.  The
+    // shape matches the hardware reality — NVENC and NVDEC are
+    // different devices — and it lets an asymmetric deployment (a
+    // camera gateway that never decodes, a viewer that never encodes)
+    // instantiate only the half it needs.
+    //
+    // `IVideoCodec` remains as the deprecated combined shim (ADR-015
+    // Decision 3), but the engine itself does not use it for any work:
+    // the two halves are resolved from the *split* registry slots
+    // (`IVideoEncoderFactory` / `IVideoDecoderFactory`).
+    //
+    // The halves are held by `shared_ptr` rather than `unique_ptr` for
+    // one reason: the **combined fallback**.  A host that registered
+    // only the deprecated combined factory (which the seam still
+    // promises to support) has no split slot to resolve, so the engine
+    // creates *one* combined instance and presents it as both halves.
+    // `IVideoCodec` derives from both `IVideoEncoder` and
+    // `IVideoDecoder`, so the two `shared_ptr`s can share one control
+    // block over one instance — the instance is destroyed exactly once,
+    // and the split semantics (two independent handles) are preserved.
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder_;
+    std::shared_ptr<plugins::IVideoDecoder> video_decoder_;
+
+    // The borrowed combined view handed to `video_codec()`.  It is a
+    // *view*, not an owner: the two halves above own the state, and the
+    // view only forwards.  It exists purely so the deprecated
+    // `video_codec()` accessor keeps working for a host that still
+    // speaks the combined vocabulary.
+    std::unique_ptr<plugins::VideoCodecView> video_codec_view_;
 
     // ---- Public callbacks (no concrete deps) ----
     AudioFrameCallback  on_audio_frame_;
@@ -6272,6 +6457,17 @@ private:
      *  This is the controller's third input, and the only one that
      *  arrives on the RTCP path rather than on the tick. */
     void notify_video_keyframe_requested() noexcept;
+    /** Install the RTCP plane's outbound sink, its SRTCP protector, its
+     *  clock and its downstream consumers (v1.4 plan A3).
+     *
+     *  The plane (`detail::RtcpProcessor`) reaches the world through
+     *  narrow seams — it does not know about ICE, SRTP or the plugin
+     *  registry.  This method is where the engine hands it those seams.
+     *
+     *  It is called after the plugins are resolved, so a missing
+     *  net-feedback collector or XR consumer is simply an absent
+     *  consumer rather than a fatal error. */
+    void install_rtcp_plane() noexcept;
     /** Encode the pending receiver feedback as RTCP and put it on the wire
      *  (v1.1 Q3).  The bytes are produced by the receiver plugin — the
      *  engine only protects them (SRTCP) and sends them. */
@@ -6481,29 +6677,6 @@ private:
     uint32_t init_video_plugins() noexcept;
     void shutdown_video_plugins() noexcept;
 
-    // ---- The audio device layer (remote-desktop plan D1) ------------------
-    //
-    // `init_audio_devices()` opens the audio capture / playback devices
-    // the configuration asked for; `close_audio_devices()` tears them
-    // down.  Unlike the video capture device, an audio device is
-    // *optional*: a host with no microphone or no speakers is a normal
-    // machine, so an `"auto"` device that cannot open degrades to "no
-    // device" with a warn instead of failing `open()`.  An explicit id
-    // that cannot open is a hard error, exactly like the video side
-    // (spec §五 / criterion 12).
-
-    /** Open the configured audio capture / playback devices.
-     *
-     *  Called from `open()` after the video plugins.  Returns 0 on
-     *  success (including an `"auto"` device that degraded to "no
-     *  device"); returns an error code when an *explicit* id could not
-     *  be resolved or opened — the engine then fails `open()` rather
-     *  than silently continuing without the device the host named. */
-    uint32_t init_audio_devices() noexcept;
-
-    /** Close and release the audio devices. Called from `close()`. */
-    void close_audio_devices() noexcept;
-
     // ---- The multi-stream video plane (remote-desktop plan H1 / H2 / H4) --
     //
     // The helpers below implement the additive multi-stream API.  They
@@ -6651,6 +6824,26 @@ private:
      *  the feedback path's round-trip time onto one `TransportStats`. */
     void append_transport_stats(TransportStats& out) const noexcept;
 
+    /** Record the TURN transport this session configured.
+     *
+     *  Called from `add_turn_server()`; the **first** transport wins, so
+     *  the reported value does not depend on the order in which several
+     *  TURN servers were added. */
+    void note_turn_transport(plugins::TurnTransport transport) noexcept;
+
+    /** The SDP spelling of a TURN transport: "udp" / "tcp" / "tls". */
+    static std::string_view turn_transport_name_of(
+        plugins::TurnTransport transport) noexcept;
+
+    /** Whether the seam cannot speak the TURN transport this session
+     *  asked for.
+     *
+     *  Asked *here*, at the moment the stats are read: it is a property
+     *  of the build and the seam, not a snapshot of one moment in the
+     *  session's life.  A session that never configured a TURN server
+     *  supports every transport by definition, so the answer is false. */
+    bool turn_transport_unsupported() const noexcept;
+
     /** Fill the ICE-recovery policy fields of the **flat** `Stats`
      *  (v1.4 N3, ADR-031 §3.2).
      *
@@ -6768,16 +6961,9 @@ private:
     // `send_audio()` — without the host.  RD-6: the pump runs on the
     // tick thread, so the 3A / codec are only ever touched from one
     // thread.
-
-    /** Pop one captured audio frame and feed it to the outbound path.
-     *
-     *  Called from `tick()`.  A no-op when there is no audio source
-     *  device or when the queue is empty (the common case — the device's
-     *  cadence is slower than the tick).
-     *
-     *  @return true when a frame was taken from the device and handed
-     *          to the outbound path; false when there was nothing to do. */
-    bool pump_audio_capture() noexcept;
+    //
+    // The pump itself is declared further down, next to the other audio
+    // device entry points (`init_audio_devices()` and friends).
 
     /**
      * @brief Drain one GPU frame from the mailbox and encode it.
@@ -7078,6 +7264,90 @@ private:
      *  The error is also routed through `on_error_` before the
      *  return, matching the other `init_*` failure paths. */
     uint32_t init_datachannel_registry() noexcept;
+
+    // ---- Audio device plane (v1.4 D1, ADR-040) ----------------------
+    //
+    // The device half of the audio path.  These live in
+    // `src/engine/src/engine_audio_pump.cpp`; they are declared here so
+    // the lifecycle hooks (`open()` / `close()`) and the tick thread can
+    // reach them.
+
+    /** Resolve, open and start the capture + playback devices.
+     *
+     *  Both devices come from the registry's audio-source /
+     *  audio-sink slots (`core::PluginRegistry`), keyed by
+     *  `EngineConfig::audio_source_name` / `audio_sink_name`.
+     *
+     *  A device that cannot be opened is *not* fatal: the engine logs
+     *  it, leaves the slot empty and keeps running, because a headless
+     *  machine is a normal deployment.  The host can still feed PCM by
+     *  hand or attach a device later.
+     *
+     *  Idempotent: calling it twice without an intervening
+     *  `shutdown_audio_devices()` is a no-op. */
+    uint32_t init_audio_devices() noexcept;
+
+    /** Stop and release the capture + playback devices.
+     *
+     *  Safe to call when no device was ever opened. */
+    void shutdown_audio_devices() noexcept;
+
+    /** Pull one block of PCM from the capture device and feed it into
+     *  the outbound audio path.
+     *
+     *  Called from the tick thread.  A no-op when no capture device is
+     *  configured or when the device's negotiated format does not match
+     *  the engine's PCM format (`pcm_sample_rate_hz` /
+     *  `pcm_channels`) — a mismatch would silently corrupt the
+     *  stream, so the pump refuses to run instead.
+     *
+     *  A device error is recovered once via `recover_audio_device()`;
+     *  if that fails too the device is dropped and the capture pump
+     *  stays off for the rest of the session. */
+    void pump_audio_capture() noexcept;
+
+    /** Republish the devices' own counters into the engine's `Stats`.
+     *
+     *  Called from the tick thread.  The device owns the detailed
+     *  bookkeeping; the engine only republishes the numbers a host
+     *  watching a live session needs. */
+    void publish_audio_device_counters() noexcept;
+
+    /** Try to bring a failed capture device back.
+     *
+     *  Closes the broken device, reopens it from the same id and
+     *  restarts the capture pump.  Returns false when the device could
+     *  not be reopened — the caller then stops the pump for good. */
+    bool recover_audio_device() noexcept;
+
+    /** Write the decoded PCM to the playback device.
+     *
+     *  Called from the receive path, right after the host's own
+     *  callbacks.  A no-op when no playback device is configured, when
+     *  the host disabled the device path
+     *  (`EngineConfig::audio_sink_pump`), or when the device refuses
+     *  the block.
+     *
+     *  The write is **additional** to the host callbacks, not a
+     *  replacement: `set_on_audio_frame()` keeps firing. */
+    void write_audio_to_sink(const float* pcm,
+                             std::size_t samples_per_channel,
+                             std::uint16_t channels) noexcept;
+
+    /** Report the playback device's progress to the 3A's render
+     *  reference.
+     *
+     *  The echo canceller needs to know where in the *played-out*
+     *  signal the capture sits, so the reference has to follow the
+     *  device's **cumulative played-sample count** — not "the samples
+     *  were handed over".  The device's count is cumulative and the
+     *  3A's `set_render_delivered()` accumulates, so the engine
+     *  reports the **delta** since the last report.
+     *
+     *  A no-op when no playback device is configured: without a device
+     *  the host's own callback path reports the reference, which is
+     *  the pre-D1 behaviour. */
+    void report_playback_progress_to_3a() noexcept;
 
     // ---- DTMF (v1.2.0, session capability plan D1–D4) ----------------
     //

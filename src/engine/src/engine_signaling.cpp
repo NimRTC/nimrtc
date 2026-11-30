@@ -42,11 +42,11 @@ bool audio_encoding_decodable(const std::string& encoding) {
  *      the offer asked for.
  *
  *  @param offer_xr  The offer's `a=rtcp-xr` parameter list.
+ *  @param local_rcvr_rtt  Set to `true` when the collaborative
+ *        parameter survives into the answer — the echo is what authorises
+ *        the DLRR half of the exchange, so the flag has to follow the
+ *        value.  Pass `nullptr` to ignore it.
  *  @return          The answer's parameter list (may be empty).
- *
- *  @note The caller sets `local_xr_rcvr_rtt` when the collaborative
- *        parameter survives — the echo is what authorises the DLRR
- *        half of the exchange, so the flag has to follow the value.
  */
 std::string build_xr_answer(const std::string& offer_xr,
                             bool* local_rcvr_rtt = nullptr) {
@@ -447,7 +447,10 @@ std::string NimRTCEngine::create_offer() noexcept {
         // declares that we are prepared to receive a Receiver Reference
         // Time Report and to answer it with a DLRR.  The flag authorises
         // the DLRR half of the exchange.
-        impl_->xr.local_xr_rcvr_rtt = true;
+        //
+        // v1.4 plan A3: the flag moved into the RTCP collaborator,
+        // because the XR plane is the only thing that reads it.
+        impl_->rtcp.set_local_xr_rcvr_rtt(true);
     }
 
     // ---- Cross-end timeline extmap (ADR-017) ------------------------------
@@ -594,7 +597,7 @@ std::string NimRTCEngine::create_offer() noexcept {
         // advertising a synthetic pair would describe a stream nothing
         // produces.
         video.fmtp[vpt] = detail::default_fmtp_of(
-            family, /*with_sprop=*/video_codec_ != nullptr,
+            family, /*with_sprop=*/video_decoder_ != nullptr,
             detail::sdp_content_hint_of(config_.video_content_hint));
 
         // a=rtcp-fb:<vpt> nack pli  (RFC 4585 §6.2.1 + WebRTC §5.2)
@@ -1165,10 +1168,10 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
     // the blocks (RFC 3611 §5.2 — whoever writes the parameter is
     // asking the other party to send them).
     {
-        impl_->xr.peer_xr_rcvr_rtt = false;
-        impl_->xr.peer_xr_stat_summary = false;
-        impl_->xr.peer_xr_stat_summary_flags.clear();
-        impl_->xr.peer_tmmbr_negotiated = false;
+        // v1.4 plan A3: the negotiated capabilities moved into the RTCP
+        // collaborator, because the XR / TMMBR plane is the only thing
+        // that reads them.
+        detail::RtcpProcessor::Negotiated negotiated;
 
         const bool want_tmmbr =
             config_.tmmbr_enabled && !config_.disable_tmmbr;
@@ -1192,31 +1195,37 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
             if (has_xr) {
                 const std::string& xr =
                     m.rtcp_xr_present ? m.rtcp_xr : remote.rtcp_xr;
-                impl_->xr.peer_xr_rcvr_rtt =
+                negotiated.peer_xr_rcvr_rtt =
                     detail::rtcp_xr_has_format(xr, "rcvr-rtt");
-                impl_->xr.peer_xr_stat_summary =
+                negotiated.peer_xr_stat_summary =
                     detail::rtcp_xr_has_format(xr, "stat-summary");
                 // The field indicators the peer asked for, narrowed to the
                 // ones the engine produces (RFC 3611 §5.1 — the list says
                 // which fields SHOULD be included in the blocks we send).
-                impl_->xr.peer_xr_stat_summary_flags =
+                negotiated.peer_xr_stat_summary_flags =
                     detail::rtcp_xr_stat_summary_supported(xr);
             }
 
             for (const std::string& entry : m.rtcp_fb) {
                 if (detail::rtcp_fb_has_ccm_param(entry, "tmmbr")) {
-                    impl_->xr.peer_tmmbr_negotiated = want_tmmbr;
+                    negotiated.peer_tmmbr_negotiated = want_tmmbr;
                 }
             }
         }
 
+        // The "local_xr_rcvr_rtt" half is set by the offer / answer
+        // paths, which ran before this one; the collaborator keeps it.
+        negotiated.local_xr_rcvr_rtt =
+            impl_->rtcp.negotiated().local_xr_rcvr_rtt;
+        impl_->rtcp.set_negotiated(negotiated);
+
         core::log::Logger::instance().info(
             std::string("engine[xr]: negotiated — rcvr-rtt=") +
-            (impl_->xr.peer_xr_rcvr_rtt ? "yes" : "no") +
+            (negotiated.peer_xr_rcvr_rtt ? "yes" : "no") +
             ", stat-summary=" +
-            (impl_->xr.peer_xr_stat_summary ? "yes" : "no") +
+            (negotiated.peer_xr_stat_summary ? "yes" : "no") +
             ", tmmbr=" +
-            (impl_->xr.peer_tmmbr_negotiated ? "yes" : "no"));
+            (negotiated.peer_tmmbr_negotiated ? "yes" : "no"));
     }
 
     // ---- Negotiated payload-type routing (B-4) --------------------------
@@ -1438,7 +1447,7 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
     // more decodable than a VP9 one.
     const detail::VideoCodecFamily our_family = impl_->video_state.video_codec_family;
     const auto video_encoding_decodable = [this, our_family](const std::string& enc) {
-        if (video_codec_ == nullptr) return false;
+        if (video_encoder_ == nullptr && video_decoder_ == nullptr) return false;
         const detail::VideoCodecFamily peer_family =
             detail::codec_family_from_sdp_encoding(enc);
         return peer_family != detail::VideoCodecFamily::kUnknown &&
@@ -2046,8 +2055,12 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
     if (remote.rtcp_xr_present) {
         ans.rtcp_xr_present = true;
         if (config_.rtcp_xr_enabled) {
-            ans.rtcp_xr = build_xr_answer(remote.rtcp_xr,
-                                          &impl_->xr.local_xr_rcvr_rtt);
+            // v1.4 plan A3: the DLRR authorisation flag lives in the
+            // RTCP collaborator now, so the answer builder writes into
+            // a local and the result is handed over.
+            bool local_rcvr_rtt = false;
+            ans.rtcp_xr = build_xr_answer(remote.rtcp_xr, &local_rcvr_rtt);
+            if (local_rcvr_rtt) impl_->rtcp.set_local_xr_rcvr_rtt(true);
         }
         // Otherwise the attribute is present but empty: RFC 3611 §5.2 —
         // "If a participant receives an SDP offer and understands the
@@ -2279,8 +2292,13 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
                     // Reference Time Report and to answer it with a DLRR
                     // (RFC 3611 §5.2).  The flag authorises the DLRR half
                     // of the exchange.
-                    am.rtcp_xr = build_xr_answer(rm.rtcp_xr,
-                                                 &impl_->xr.local_xr_rcvr_rtt);
+                    //
+                    // v1.4 plan A3: the flag lives in the RTCP
+                    // collaborator, so the answer builder writes into a
+                    // local and the result is handed over.
+                    bool local_rcvr_rtt = false;
+                    am.rtcp_xr = build_xr_answer(rm.rtcp_xr, &local_rcvr_rtt);
+                    if (local_rcvr_rtt) impl_->rtcp.set_local_xr_rcvr_rtt(true);
                 }
                 // Otherwise the attribute is present but empty: RFC 3611
                 // §5.2 — "If a participant receives an SDP offer and

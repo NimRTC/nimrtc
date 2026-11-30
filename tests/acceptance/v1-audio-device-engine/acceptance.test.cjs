@@ -41,7 +41,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT  = path.resolve(__dirname, '..', '..', '..');
-const BUILD = path.join(ROOT, 'build');
+
+/** The build tree the gtest binaries live in.
+ *
+ *  `build/` is the default, but the CI / local trees also use
+ *  `build/ci/` (a multi-config generator with its own configuration
+ *  tree), so the candidates are tried in order and the first one that
+ *  carries a CTest tree wins.  The N4 acceptance file resolves its
+ *  binaries the same way. */
+const BUILD = (() => {
+    const candidates = [
+        path.join(ROOT, 'build'),
+        path.join(ROOT, 'build', 'ci'),
+    ];
+    for (const c of candidates) {
+        if (fs.existsSync(path.join(c, 'CTestTestfile.cmake'))) return c;
+    }
+    return candidates[0];
+})();
 
 // 写集边界判据的共享实现（v5-writeset-acceptance/）。
 const ws = require('../v5-writeset-acceptance/writeset-boundary.cjs');
@@ -177,7 +194,7 @@ test('判据 5：空值语义不变；验证方式：单元测试 + 静态检查
 
     // 空值 = 宿主自己喂 PCM：泵对空名字不实例化任何设备。
     const pump = readText(path.join(ROOT,
-        'src/engine/src/engine_audio_device_pump.cpp'));
+        'src/engine/src/engine_audio_pump.cpp'));
     assert.match(pump, /!config_\.audio_source_name\.empty\(\)/,
         '空 audio_source_name 不得进入设备初始化');
     assert.match(pump, /!config_\.audio_source_name\.empty\(\)[\s\S]*?!= "none"/,
@@ -241,7 +258,7 @@ test('判据 6c：策略 id 未注册 → 降级不报错；验证方式：单�
 
     // 降级可观测：warn 一行（不是静默，也不是错误）。
     const pump = readText(path.join(ROOT,
-        'src/engine/src/engine_audio_device_pump.cpp'));
+        'src/engine/src/engine_audio_pump.cpp'));
     assert.match(pump, /continuing without an audio device/,
         'auto 解析不到注册后端必须 warn（降级为无设备）');
     // 解析失败的 missing_mode 对 auto 是 Warn（不触发硬错误）；显式 id 才是 Error。
@@ -277,7 +294,7 @@ test('判据 8：引擎驱动采集；验证方式：单元测试（假 source �
 
     // 泵喂的是与 send_audio() 相同的出站链：走引擎内部，不经过宿主。
     const pump = readText(path.join(ROOT,
-        'src/engine/src/engine_audio_device_pump.cpp'));
+        'src/engine/src/engine_audio_pump.cpp'));
     assert.match(pump, /read_samples\(/,
         '泵必须从 source 拉帧');
     assert.match(pump, /send_audio\(/,
@@ -308,9 +325,14 @@ test('判据 9：引擎驱动播放；验证方式：单元测试（解码 PCM �
         gtestMissing(res.out, 'EngineAudioDevice.EngineWritesDecodedPcmIntoSink'));
 
     const media = readText(path.join(ROOT, 'src/engine/src/engine_media.cpp'));
-    assert.match(media, /audio_sink_/,
+    assert.match(media, /audio_sink/,
         '引擎必须持有 sink 实例');
-    assert.match(media, /audio_sink_->write\(/,
+    // 解码后的 PCM 必须走**唯一**一道门进设备：`write_audio_to_sink()`
+    // 是帧路径上唯一的写入口（直接 `write()` 会与它重复写一次）。
+    assert.match(media, /write_audio_to_sink\(/,
+        '帧路径必须通过 write_audio_to_sink() 写进设备（单一写入口）');
+    const pump = readText(path.join(ROOT, 'src/engine/src/engine_audio_pump.cpp'));
+    assert.match(pump, /audio_sink->write\(/,
         '解码后的 PCM 必须写进 sink');
 });
 
@@ -327,7 +349,7 @@ test('判据 10：3A 参考对齐；验证方式：单元测试（有 sink 用 p
         gtestMissing(res.out, 'EngineAudioDevice.RenderDeliveredUsesFrameSamplesWithoutSink'));
 
     const media = readText(path.join(ROOT, 'src/engine/src/engine_media.cpp'));
-    assert.match(media, /audio_sink_->played_samples\(\)/,
+    assert.match(media, /audio_sink->played_samples\(\)/,
         '有 sink 时必须读 sink 的实际消费样本数');
     assert.match(media, /set_render_delivered\(delivered\)/,
         '有 sink 时 set_render_delivered 必须传 played 增量');
@@ -346,7 +368,7 @@ test('判据 11：auto 打不开 → 降级 + warn；验证方式：单元测试
         gtestMissing(res.out, 'EngineAudioDevice.AutoOpenFailureDegrades'));
 
     const pump = readText(path.join(ROOT,
-        'src/engine/src/engine_audio_device_pump.cpp'));
+        'src/engine/src/engine_audio_pump.cpp'));
     assert.match(pump, /open_fail_mode = is_auto[\s\S]*?PluginFailureMode::Warn/,
         'auto 的 open 失败必须是 Warn（降级）而不是 Error');
 });
@@ -362,10 +384,10 @@ test('判据 12：显式 id 打不开报错；验证方式：单元测试 + 静�
         gtestMissing(res.out, 'EngineAudioDevice.ExplicitIdOpenFailureFailsOpen'));
 
     const pump = readText(path.join(ROOT,
-        'src/engine/src/engine_audio_device_pump.cpp'));
+        'src/engine/src/engine_audio_pump.cpp'));
     assert.match(pump, /open_fail_mode = is_auto[\s\S]*?PluginFailureMode::Error/,
         '显式 id 的 open 失败必须是 Error（硬承诺）');
-    assert.match(pump, /first_error = core::kEngineInternal/,
+    assert.match(pump, /first_error = core::kAudioSourceOpenFailed/,
         '显式 id 失败必须上报 first_error');
 });
 
@@ -397,7 +419,7 @@ test('判据 13：Stats 报出两个设备；验证方式：单元测试 + 静�
     }
     // Stats 报的是协商出的 device_id：pump 读 config().device_id 回填。
     const pump = readText(path.join(ROOT,
-        'src/engine/src/engine_audio_device_pump.cpp'));
+        'src/engine/src/engine_audio_pump.cpp'));
     assert.match(pump, /negotiated\.device_id/,
         '设备 id 必须取自 open() 之后实际生效的 config()');
 });
@@ -415,7 +437,7 @@ test('判据 14：泵计数器存在；验证方式：单元测试 + 静态检�
         gtestMissing(res.out, 'EngineAudioDevice.PumpErrorsIncrementOnDeviceReadFailure'));
 
     const pump = readText(path.join(ROOT,
-        'src/engine/src/engine_audio_device_pump.cpp'));
+        'src/engine/src/engine_audio_pump.cpp'));
     assert.match(pump, /\+\+astate\.audio_device_pumped_frames/,
         '采到帧时必须递增 pumped_frames');
     assert.match(pump, /\+\+astate\.audio_device_pump_errors/,
@@ -427,11 +449,11 @@ test('判据 14：泵计数器存在；验证方式：单元测试 + 静态检�
 // ---------------------------------------------------------------------------
 test('判据 15：不加新线程；验证方式：静态检查', () => {
     const pump = readText(path.join(ROOT,
-        'src/engine/src/engine_audio_device_pump.cpp'));
+        'src/engine/src/engine_audio_pump.cpp'));
     assert.ok(!pump.includes('std::thread('),
-        'engine_audio_device_pump.cpp 不得新增 std::thread');
+        'engine_audio_pump.cpp 不得新增 std::thread');
     assert.ok(!pump.includes('ThreadPool'),
-        'engine_audio_device_pump.cpp 不得新增线程池');
+        'engine_audio_pump.cpp 不得新增线程池');
 
     // 泵调用点在 tick() 链路上，与 pump_video_capture() 并列。
     const transport = readText(path.join(ROOT,
@@ -591,7 +613,7 @@ test('写集边界：本片改动仅限写集范围；验证方式：改动清�
         // 引擎配置 + 解析 + 泵 + 状态 + 统计
         'src/engine/include/nimrtc/engine/engine.hpp',
         'src/engine/include/nimrtc/engine/pal/engine_plugin_resolver.hpp',
-        'src/engine/src/engine_audio_device_pump.cpp',
+        'src/engine/src/engine_audio_pump.cpp',
         'src/engine/src/engine_audio_state.hpp',
         'src/engine/src/engine_media.cpp',
         'src/engine/src/engine_stats_state.hpp',

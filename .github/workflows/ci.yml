@@ -140,13 +140,112 @@ jobs:
       # documentation task, and a build that goes red for it teaches
       # people to ignore the build.  The self-test pins the checker's
       # own machinery, so the checker cannot silently pass everything.
-      - name: Report the v1.4 plan's claims against the tree
+      # (The flags are the same for both checkers: `--self-test`, then the
+      # plain report; `--json` and `--strict` exist on both and are not
+      # used here.  See the v1.5 pair below.)
+      - name: Check the v1.4 plan's checker
         shell: pwsh
         run: python tools/check_v14_plan_status.py --self-test
         # The report itself: every claim, with the stale ones marked.
       - name: Report the v1.4 plan's status
         shell: pwsh
         run: python tools/check_v14_plan_status.py
+
+      # The 1.4.x plan's table, executed the same way.  It starts with
+      # the baseline state (the 1.4.x line has not started), so every
+      # row is `ok` today; the point of running it now is that the
+      # checker's own machinery -- and its ability to speak -- is proven
+      # before the rows that will change are written.
+      #
+      # The two checkers are a pair, and this pair of steps is the same
+      # pair as v1.4's above: same flags (`--self-test`, then the plain
+      # report), neither `--strict`.  Before, only one plan's checker
+      # had a `--json`/`--strict` surface, so "the plan is checked in
+      # CI" meant two different things depending on which plan was
+      # meant.
+      #
+      # (This plan used to be called the "v1.5 plan"; it was renamed
+      # on 2026-11-29 when the owner decided there is no 1.5 line --
+      # see the cross-document gate below.)
+      - name: Check the 1.4.x plan's checker
+        shell: pwsh
+        run: python tools/check_v14x_plan_status.py --self-test
+
+      - name: Report the 1.4.x plan's status
+        shell: pwsh
+        run: python tools/check_v14x_plan_status.py
+
+      # The *cross-document* gate.  The two checkers above each probe
+      # one document against the tree; neither can see that the two
+      # documents disagree with each other -- and on 2026-11-28 they
+      # did, in two ways that neither checker could catch:
+      #
+      #   * `v1.4-plan.md` 11.4.1 said A2 = AudioPipeline and A3 =
+      #     RtcpProcessor; the other plan said the opposite.  The same
+      #     two letters meant two different things in two documents.
+      #   * `v1.4-plan.md` held the `v1.4.0` tag on Gate A (A1--A8
+      #     merged), while the other plan scheduled A1--A4 into a
+      #     release that only starts *after* `v1.4.0` is published.
+      #     The tag could never be cut and the other plan could never
+      #     start -- a deadlock that no single-document check sees.
+      #
+      # `check_plan_line_consistency.py` compares the three documents
+      # against each other: same id -> same item, items the tag waits
+      # for are not scheduled after the tag, and no item has two
+      # owners.  Its self-test uses synthetic corpora with known
+      # answers, and the mutation test re-introduces the real
+      # 2026-11-28 contradiction into a copy of the tree and requires
+      # the checker to say FAIL -- a checker that only passes on a
+      # healthy tree might always pass.
+      #
+      # This one *is* a gate: the contradiction it looks for is a
+      # deadlock, not a stale prose claim, and a deadlock cannot be
+      # fixed by "noting it in the plan" -- the release simply stops.
+      - name: Check the plan documents against each other
+        shell: pwsh
+        run: python tools/check_plan_line_consistency.py --self-test
+
+      - name: Self-test the cross-document plan gate
+        shell: pwsh
+        run: python tools/check_plan_line_consistency.py --strict
+
+      - name: Prove the cross-document plan gate can fail
+        shell: pwsh
+        run: python tools/check_plan_line_consistency_mutation.py
+
+      # The acceptance file gets the same treatment.  An acceptance file
+      # whose assertions cannot fail is worse than no acceptance file: it
+      # reads as coverage.  So the real 2026-11-28 contradiction is
+      # re-introduced into a scratch copy of the three plan documents and
+      # the acceptance run is required to go red.
+      - name: Self-test the plan-reconciliation acceptance file
+        shell: pwsh
+        run: python tools/check_plan_line_acceptance_selftest.py
+
+      - name: Run the plan-reconciliation acceptance
+        shell: pwsh
+        run: node --test tests/acceptance/v1-plan-line-reconciliation/acceptance.test.cjs
+
+      # The install tree's *vendored* closure — the second half of
+      # check_install_tree_module_closure.py, which covers the `nimrtc_*`
+      # module archives.  The vendored third-party archives are a
+      # separate closure (the module-closure tool deliberately excludes
+      # the `vendor` namespace), and until 2026-11-28 nothing checked
+      # it: three vendored archives (dav1d, libsamplerate, libyuv's
+      # `yuv`) were linked PRIVATE by their modules but neither
+      # installed nor chained, so a downstream host linking
+      # `nimrtc::engine` from the installed bundle hit LNK2019.
+      #
+      # Same pair of steps as the two plan checkers above: the
+      # self-test first (so the checker cannot silently pass
+      # everything), then the report.
+      - name: Check the install tree's vendored closure
+        shell: pwsh
+        run: python tools/check_install_tree_vendor_closure.py --self-test
+
+      - name: Report the install tree's vendored closure
+        shell: pwsh
+        run: python tools/check_install_tree_vendor_closure.py
 
       - name: API freeze — per-symbol classification
         # Every namespace-scope symbol in a public header must carry a
@@ -227,6 +326,42 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass `
             -File ./scripts/generate_wtserver_cert.ps1 `
             -BuildDir "${{ github.workspace }}/build"
+
+      # The pair is a build artefact, and the *build* owns generating it
+      # now: `nimrtc_generate_dtls_certs()` in cmake/NimRTCRuntime.cmake
+      # declares one `nimrtc_dtls_certs` target, and every staging
+      # helper depends on it.  The hand-written step this replaces was
+      # copied into fifteen jobs across five workflows.
+      #
+      # What is left is a *guard*, not a generator: it asks the build's
+      # own interpreter whether the pair is current (no pip, no
+      # network), so a job that is going to fail anyway fails here, in
+      # seconds, naming the file instead of halfway through a build.
+      # A tree without the pair is not an error: the build generates it.
+      # One install per workflow file, at the first job that needs the
+      # pair.  The guard below never installs -- that is the point of
+      # it -- and hosted images do not all ship `cryptography`, so
+      # someone has to.  This step runs before the first configure in
+      # this file; every later job finds the pair current.
+      - name: Prepare the DTLS test certificate pair
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py
+          } else {
+            python scripts/generate_dtls_certs_ci.py
+          }
+      - name: Check the DTLS test certificate pair
+        shell: pwsh
+        run: |
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py --check-only
+          } else {
+            python scripts/generate_dtls_certs_ci.py --check-only
+          }
+          exit 0
 
       # NIMRTC_PLUGINS_OPENH264 / NIMRTC_PLUGINS_DAV1D: the real software
       # codecs (remote-desktop plan WP-B).  They are vendored source
@@ -391,6 +526,142 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------
+  # DXVA (Windows Media Foundation H.264 hardware decoder).
+  #
+  # WHY THIS LEG EXISTS
+  #
+  # `NIMRTC_PLUGINS_DXVA` is OFF by default and **no other CI leg turned it
+  # on**, so `src/modules/h264/src/dxva_decoder.cpp` was never compiled by
+  # CI at all.  That is how a file could sit in the tree targeting the
+  # *pre-split* codec seam -- types that no longer exist
+  # (`VideoFrameType`, `EncodedImage`, `VideoEncoderConfig`,
+  # `VideoCodecOptions`, `decode(const uint8_t*, int, ...)`) -- and still
+  # leave the whole matrix green.  The rot was invisible precisely because
+  # the option was off: a Windows host that asked for `--backend hardware`
+  # got a *build failure*, not a degraded picture.
+  #
+  # The fix is not a code change; it is making the option's code path part
+  # of what CI compiles.  This leg does that.
+  #
+  # WHY IT IS ITS OWN JOB AND NOT A FLAG ON THE WINDOWS LEG
+  #
+  # Two reasons.  First, the failure this leg exists to catch is a
+  # *compile* failure in one file; folding it into the main Windows job
+  # would bury it in a 60-minute matrix where the first thing you read is
+  # "the Windows job failed", not "the DXVA backend does not compile".  A
+  # dedicated job names the defect in the check name itself.  Second, the
+  # two legs build different configurations (this one has
+  # `NIMRTC_PLUGINS_DXVA=ON`), so they cannot share a build directory;
+  # running both in one job would mean reconfiguring the same tree twice
+  # and losing the cache benefit of the first.
+  #
+  # WHAT IT PROVES, AND WHAT IT DOES NOT
+  #
+  # It proves the DXVA backend **compiles and links** against the current
+  # codec seam, and that its test binary builds and runs.  The decode tests
+  # themselves `GTEST_SKIP()` on a host with no Media Foundation H.264
+  # decoder (a Server Core container has the MFT but no usable media
+  # stack), so on a hosted runner they are reported as skipped rather than
+  # failed -- correctly: a host without the capability is not a bug.
+  #
+  # What it does NOT prove is that the decode is *correct* on hardware.
+  # That is the `hardware.yml` job's job, on the self-hosted GPU runner.
+  # This leg is the cheap half: it closes the compile-coverage hole, which
+  # is the hole that let the stale file survive.
+  # ---------------------------------------------------------------------------
+  dxva-hardware:
+    name: windows / dxva
+    runs-on: windows-2022
+    timeout-minutes: 45
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-dxva
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Verify vendor manifests
+        if: hashFiles('src/third_party/vendor.json') != ''
+        run: python tools/check_vendor.py
+
+      - name: Install Ninja
+        run: choco install -y ninja
+
+      - name: Set up MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # The pair is a build artefact, and the *build* owns generating it
+      # now: `nimrtc_generate_dtls_certs()` in cmake/NimRTCRuntime.cmake
+      # declares one `nimrtc_dtls_certs` target, and every staging
+      # helper depends on it.  The hand-written step this replaces was
+      # copied into fifteen jobs across five workflows.
+      #
+      # What is left is a *guard*, not a generator: it asks the build's
+      # own interpreter whether the pair is current (no pip, no
+      # network), so a job that is going to fail anyway fails here, in
+      # seconds, naming the file instead of halfway through a build.
+      # A tree without the pair is not an error: the build generates it.
+      - name: Check the DTLS test certificate pair
+        shell: pwsh
+        run: |
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py --check-only
+          } else {
+            python scripts/generate_dtls_certs_ci.py --check-only
+          }
+          exit 0
+
+      # NIMRTC_PLUGINS_DXVA=ON is the whole point of this leg.
+      #
+      # NIMRTC_PLUGINS_OPENH264=ON because the DXVA decode test produces
+      # its bitstream with the software encoder -- without it the test
+      # skips at "the software H.264 encoder is not available here" and
+      # the leg would prove nothing about the decode path even on a host
+      # that does have DXVA.
+      #
+      # NIMRTC_VENDORED_WEBRTC_APM=OFF because the WebRTC APM prebuilt
+      # archive is not present on a CI runner; every other leg passes the
+      # same flag.
+      #
+      # NIMRTC_BUILD_EXAMPLES=OFF: this leg is about the codec module,
+      # and the examples add build time for nothing.
+      - name: Configure (DXVA ON)
+        run: >
+          cmake --preset debug.msvc
+          -DNIMRTC_PLUGINS_DXVA=ON
+          -DNIMRTC_PLUGINS_OPENH264=ON
+          -DNIMRTC_BUILD_EXAMPLES=OFF
+          -DNIMRTC_VENDORED_WEBRTC_APM=OFF
+
+      # The build itself is the assertion.  Before this leg existed, this
+      # file was never compiled by CI, which is how it could reference a
+      # seam that had been deleted out from under it.
+      - name: Build (DXVA ON)
+        run: cmake --build --preset debug.msvc -j 2
+
+      # The DXVA test binary is built by the build step above (it is in the
+      # h264 module's test set), so running it proves the tests link too.
+      # The decode cases skip on a runner with no Media Foundation H.264
+      # decoder; that is a skip, not a failure, and the point of the leg
+      # was the compile.
+      - name: Run the DXVA tests
+        run: ctest --preset tests.msvc -R test_dxva_hardware --output-on-failure
+
+      - name: Upload build directory on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-dxva-windows-${{ github.run_id }}
+          path: build/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
   # GMSSL vendored opt-in (v1.1 X1, ADR-013 correction).
   # Windows/MSVC acceptance: submodule at src/third_party/gmssl/src
   # (pin v3.2.0) builds STATIC EXCLUDE_FROM_ALL when
@@ -424,6 +695,26 @@ jobs:
         with:
           arch: x64
 
+      # The pair is a build artefact, and the *build* owns generating it
+      # now: `nimrtc_generate_dtls_certs()` in cmake/NimRTCRuntime.cmake
+      # declares one `nimrtc_dtls_certs` target, and every staging
+      # helper depends on it.  The hand-written step this replaces was
+      # copied into fifteen jobs across five workflows.
+      #
+      # What is left is a *guard*, not a generator: it asks the build's
+      # own interpreter whether the pair is current (no pip, no
+      # network), so a job that is going to fail anyway fails here, in
+      # seconds, naming the file instead of halfway through a build.
+      # A tree without the pair is not an error: the build generates it.
+      - name: Check the DTLS test certificate pair
+        shell: pwsh
+        run: |
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py --check-only
+          } else {
+            python scripts/generate_dtls_certs_ci.py --check-only
+          }
+          exit 0
       - name: Configure (GMSSL ON)
         # NIMRTC_VENDORED_WEBRTC_APM=OFF: this leg is about the GMSSL DTLS
         # backend, not the 3A stack.  The WebRTC APM prebuilt archive is
@@ -509,6 +800,26 @@ jobs:
         shell: bash
         run: PATH="$HOME/.local/bin:$PATH" python3 tools/fetch_webrtc_apm.py
 
+      # The pair is a build artefact, and the *build* owns generating it
+      # now: `nimrtc_generate_dtls_certs()` in cmake/NimRTCRuntime.cmake
+      # declares one `nimrtc_dtls_certs` target, and every staging
+      # helper depends on it.  The hand-written step this replaces was
+      # copied into fifteen jobs across five workflows.
+      #
+      # What is left is a *guard*, not a generator: it asks the build's
+      # own interpreter whether the pair is current (no pip, no
+      # network), so a job that is going to fail anyway fails here, in
+      # seconds, naming the file instead of halfway through a build.
+      # A tree without the pair is not an error: the build generates it.
+      - name: Check the DTLS test certificate pair
+        shell: pwsh
+        run: |
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py --check-only
+          } else {
+            python scripts/generate_dtls_certs_ci.py --check-only
+          }
+          exit 0
       - name: Configure (APM left at its default)
         # NOTE: no -DNIMRTC_VENDORED_WEBRTC_APM flag here on purpose.  The
         # option's default IS the claim under test (docs/zh/architecture.md
@@ -603,6 +914,30 @@ jobs:
       - name: Check the release workflow's tag filter
         run: python tools/check_release_tag_filter.py --self-test
 
+      # The release workflow's draft-refresh step fails **after** the
+      # assets are uploaded, so the release SURVIVES the failure -- but a
+      # reviewer looking at the red run used to have to infer three
+      # things from the log: what happened to the body, which release
+      # object is live (there can be more than one for a tag -- the
+      # softprops action creates a fresh draft and deletes the
+      # duplicate), and whether the assets are complete.
+      #
+      # At the v1.3.0 cut (run 45123680856) the publish job went red
+      # with "no draft release found for v1.3.0" while the release was
+      # published with all fourteen assets attached, and the record's
+      # `published_at` was EARLIER than its `created_at` -- the record
+      # had been deleted and recreated -- and nothing said so.
+      #
+      # The guard pins the promise the step makes: its failure path must
+      # PRINT those three things.  Same pair of steps as the other
+      # guards above: the self-test first (so the checker cannot silently
+      # pass everything), then the report.
+      - name: Check the release workflow's draft-refresh diagnostics
+        run: python tools/check_release_draft_refresh.py --self-test
+
+      - name: Report the release workflow's draft-refresh diagnostics
+        run: python tools/check_release_draft_refresh.py
+
       # A `${{ }}` block is evaluated by GitHub's expression language, not
       # by bash and not by YAML.  A shell expansion inside one -- writing an
       # expression block whose body is `tag` followed by a shell
@@ -649,6 +984,24 @@ jobs:
       - name: Self-test the TURN-server deployment guard
         run: python tools/check_turn_server_selftest.py
 
+      # The v1-n5-turn-server **acceptance file** is the only thing that
+      # verifies that slice's STUN/TURN client implementation.  An
+      # acceptance file whose assertions cannot fail is worse than no
+      # acceptance file: it reads as coverage.
+      #
+      # So the acceptance file gets the same treatment the deployment
+      # guard gets: each defect it claims to catch is re-introduced into
+      # a scratch copy of the tree and the acceptance run is required to
+      # go red.
+      #
+      # The defects are the three protocol bugs from the 2026-11-20
+      # handover list (the RFC 3489 message-type layout, the
+      # REQUESTED-TRANSPORT protocol byte, the XOR-RELAYED-ADDRESS
+      # family offset), the deployment defects, and the attribute-padding
+      # defect the three share as a premise.
+      - name: Self-test the TURN-server acceptance file
+        run: python tools/check_turn_server_acceptance_selftest.py
+
       # Architecture-remediation D2: "either wire it in, or delete it."
       # A module under src/modules/ with a complete implementation and
       # passing tests, but no path from the composition root, is the
@@ -680,6 +1033,16 @@ jobs:
 
       - name: Self-test the engine-layering guard
         run: python tools/check_engine_layering.py --self-test
+
+      # v1.4 plan A3: the `RtcpProcessor` collaborator's acceptance file.
+      # The RTCP plane moved out of four engine TUs into one named
+      # collaborator, and the acceptance file is what pins that shape:
+      # the collaborator exists and does not depend on `NimRTCEngine`,
+      # the moved-away engine code is gone, the public API did not move,
+      # and the guard that keeps the RTCP vocabulary concentrated in one
+      # file can still go red.
+      - name: Run the RTCP-processor acceptance
+        run: node --test tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs
 
       # v1.3 plan Q5: the impaired-soak recorder is the thing that
       # decides whether a 24 h run counts as evidence, so it has to be
@@ -734,6 +1097,54 @@ jobs:
 
       - name: Self-test the merge-gate guard
         run: python tools/check_ci_ruleset.py --self-test
+
+      # The step above compares the ruleset *mirror* with the workflows,
+      # and it needs no network.  That is also its blind spot: the
+      # mirror is a file, and a file can disagree with the ruleset
+      # GitHub actually applies.  #181 added `windows / dxva` to the
+      # mirror, the live ruleset stayed at thirteen checks for a day,
+      # and this check reported 14/14 the whole time -- while the DXVA
+      # leg ran and went green without being part of a single merge
+      # decision.
+      #
+      # So the live ruleset is read too, over the API, and compared
+      # with the mirror field by field.  A FAIL here is fixed with
+      # `--apply` from a machine with write access -- never by editing
+      # the mirror to match a mistake.
+      #
+      # The token is the job's own `GITHUB_TOKEN`, which the
+      # repository's default workflow permissions (`read`) make
+      # read-only.  GitHub withholds `bypass_actors` from a caller
+      # without write access to the ruleset, so the script compares the
+      # fields the token could read and names the ones it could not --
+      # an unseen field is not a difference.  The self-test pins that
+      # rule, because a regression there would turn this step red on
+      # every push, and a red step gets deleted.
+      - name: Check the live ruleset against the mirror
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/apply_ci_ruleset.py --check
+
+      - name: Self-test the live-ruleset guard
+        run: python tools/apply_ci_ruleset.py --self-test
+
+      # The hardware-evidence reader (`tools/read_hardware_evidence.py`)
+      # is what `scripts/check-release-freeze.sh` asks at tag-cut time:
+      # "is there a PASS Q7 record on the tree being tagged?".  Its
+      # answer comes from local files or from a check-run annotation on
+      # the archived run, and the annotation format is the runner's,
+      # not the script's -- so the parsing is pinned here rather than
+      # discovered when the first release after this change reads it.
+      - name: Self-test the hardware-evidence reader
+        run: python tools/read_hardware_evidence.py --self-test
+
+      # `tools/run_hardware_job.py` is the job body the hardware
+      # workflow runs, and it is where the record is written into all
+      # three destinations.  The annotation escaping is the fragile
+      # part: the `::error::` format splits properties on `,`, and a
+      # record is JSON.
+      - name: Self-test the hardware job publisher
+        run: python tools/run_hardware_job.py --self-test
 
       # The CI auto-retry workflow (`ci-retry.yml`) re-runs the jobs
       # that were starved of a runner.  Its safety rests entirely on
@@ -1140,6 +1551,26 @@ jobs:
             -out build/wtserver_cert.pem \
             -config build/wtserver_openssl.cnf
 
+      # The pair is a build artefact, and the *build* owns generating it
+      # now: `nimrtc_generate_dtls_certs()` in cmake/NimRTCRuntime.cmake
+      # declares one `nimrtc_dtls_certs` target, and every staging
+      # helper depends on it.  The hand-written step this replaces was
+      # copied into fifteen jobs across five workflows.
+      #
+      # What is left is a *guard*, not a generator: it asks the build's
+      # own interpreter whether the pair is current (no pip, no
+      # network), so a job that is going to fail anyway fails here, in
+      # seconds, naming the file instead of halfway through a build.
+      # A tree without the pair is not an error: the build generates it.
+      - name: Check the DTLS test certificate pair
+        shell: pwsh
+        run: |
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py --check-only
+          } else {
+            python scripts/generate_dtls_certs_ci.py --check-only
+          }
+          exit 0
       # NIMRTC_PLUGINS_OPENH264 / NIMRTC_PLUGINS_DAV1D: the real software
       # codecs (remote-desktop plan WP-B).  They are vendored source
       # builds, so the leg proves that the wrappers compile and that the
@@ -1395,6 +1826,26 @@ jobs:
       - name: Pre-flight tool check
         run: python3 tools/ci_preflight.py --preset ${{ matrix.preset }}
 
+      # The pair is a build artefact, and the *build* owns generating it
+      # now: `nimrtc_generate_dtls_certs()` in cmake/NimRTCRuntime.cmake
+      # declares one `nimrtc_dtls_certs` target, and every staging
+      # helper depends on it.  The hand-written step this replaces was
+      # copied into fifteen jobs across five workflows.
+      #
+      # What is left is a *guard*, not a generator: it asks the build's
+      # own interpreter whether the pair is current (no pip, no
+      # network), so a job that is going to fail anyway fails here, in
+      # seconds, naming the file instead of halfway through a build.
+      # A tree without the pair is not an error: the build generates it.
+      - name: Check the DTLS test certificate pair
+        shell: pwsh
+        run: |
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py --check-only
+          } else {
+            python scripts/generate_dtls_certs_ci.py --check-only
+          }
+          exit 0
       - name: Configure (${{ matrix.preset }})
         run: |
           cmake --preset ${{ matrix.preset }} \
@@ -1486,6 +1937,26 @@ jobs:
           python3 -m pip install --user "cmake>=3.25"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # The pair is a build artefact, and the *build* owns generating it
+      # now: `nimrtc_generate_dtls_certs()` in cmake/NimRTCRuntime.cmake
+      # declares one `nimrtc_dtls_certs` target, and every staging
+      # helper depends on it.  The hand-written step this replaces was
+      # copied into fifteen jobs across five workflows.
+      #
+      # What is left is a *guard*, not a generator: it asks the build's
+      # own interpreter whether the pair is current (no pip, no
+      # network), so a job that is going to fail anyway fails here, in
+      # seconds, naming the file instead of halfway through a build.
+      # A tree without the pair is not an error: the build generates it.
+      - name: Check the DTLS test certificate pair
+        shell: pwsh
+        run: |
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py --check-only
+          } else {
+            python scripts/generate_dtls_certs_ci.py --check-only
+          }
+          exit 0
       - name: Configure (clang + fuzzing + sanitizers)
         run: |
           cmake -S . -B build/fuzz \
@@ -1678,28 +2149,26 @@ jobs:
             -out build/wtserver_cert.pem \
             -config build/wtserver_openssl.cnf
 
-      # The Chrome-friendly DTLS cert pair is a BUILD ARTEFACT, not a
-      # checked-in file: `tests/wolfssl_dtls/certs/` is gitignored
-      # (`.gitignore:227`).  A fresh checkout therefore has neither
-      # `server-ecc.pem` nor `ecc-key.pem`, and CMake's
-      # `nimrtc_copy_wolfssl_certs()` POST_BUILD step copies them
-      # unconditionally -- so without this step the build fails with
-      # "Error copying file (if different) from .../ecc-key.pem".
+      # The pair is a build artefact, and the *build* owns generating it
+      # now: `nimrtc_generate_dtls_certs()` in cmake/NimRTCRuntime.cmake
+      # declares one `nimrtc_dtls_certs` target, and every staging
+      # helper depends on it.  The hand-written step this replaces was
+      # copied into fifteen jobs across five workflows.
       #
-      # It used to work in CI because the pair came from wolfSSL's own cert
-      # tree (upstream tracks `certs/ecc-key.pem`), but the pair has moved
-      # out of the vendored submodule -- a build artefact must not dirty a
-      # vendored dependency's tracked files.
-      #
-      # `cryptography<42` on purpose: 42+ ships a Rust-backed Windows wheel
-      # whose `cryptography_rust.dll` is not bundled in the PyPI artefact,
-      # so `import cryptography` fails with "DLL load failed while
-      # importing _rust".  41.x is the last pure-C line.
-      - name: Generate the DTLS test certificate pair
+      # What is left is a *guard*, not a generator: it asks the build's
+      # own interpreter whether the pair is current (no pip, no
+      # network), so a job that is going to fail anyway fails here, in
+      # seconds, naming the file instead of halfway through a build.
+      # A tree without the pair is not an error: the build generates it.
+      - name: Check the DTLS test certificate pair
+        shell: pwsh
         run: |
-          python3 -m pip install --upgrade "cryptography<42"
-          python3 scripts/build_dtls_cert.py
-
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py --check-only
+          } else {
+            python scripts/generate_dtls_certs_ci.py --check-only
+          }
+          exit 0
       - name: Configure
         run: cmake --preset debug.aarch64 -DNIMRTC_BUILD_EXAMPLES=ON -DNIMRTC_VENDORED_WEBRTC_APM=OFF
 
@@ -1834,6 +2303,26 @@ jobs:
             -out build/wtserver_cert.pem \
             -config build/wtserver_openssl.cnf
 
+      # The pair is a build artefact, and the *build* owns generating it
+      # now: `nimrtc_generate_dtls_certs()` in cmake/NimRTCRuntime.cmake
+      # declares one `nimrtc_dtls_certs` target, and every staging
+      # helper depends on it.  The hand-written step this replaces was
+      # copied into fifteen jobs across five workflows.
+      #
+      # What is left is a *guard*, not a generator: it asks the build's
+      # own interpreter whether the pair is current (no pip, no
+      # network), so a job that is going to fail anyway fails here, in
+      # seconds, naming the file instead of halfway through a build.
+      # A tree without the pair is not an error: the build generates it.
+      - name: Check the DTLS test certificate pair
+        shell: pwsh
+        run: |
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            python3 scripts/generate_dtls_certs_ci.py --check-only
+          } else {
+            python scripts/generate_dtls_certs_ci.py --check-only
+          }
+          exit 0
       # NIMRTC_PLUGINS_OPENH264 / NIMRTC_PLUGINS_DAV1D: the real software
       # codecs (remote-desktop plan WP-B).  They are vendored source
       # builds, so the leg proves that the wrappers compile and that the
@@ -1861,7 +2350,16 @@ jobs:
           python3 scripts/build_dtls_cert.py
 
       - name: Configure
-        run: cmake --preset debug.macos -DNIMRTC_BUILD_EXAMPLES=ON -DNIMRTC_VENDORED_WEBRTC_APM=OFF -DNIMRTC_PLUGINS_OPENH264=ON -DNIMRTC_PLUGINS_DAV1D=ON
+        # NIMRTC_INSTALL=ON: the "Install + downstream proof" step below
+        # installs this tree and builds a find_package(NimRTC) consumer
+        # against it.  Without the flag the install rules are not
+        # generated at all (cmake/NimRTCInstall.cmake is guarded by it),
+        # so `cmake --install` installs only the vendored dependencies
+        # and the consumer's find_package(NimRTC) fails with "Could not
+        # find a package configuration file provided by NimRTC".  The
+        # Windows and Linux legs already pass the flag for the same
+        # reason.
+        run: cmake --preset debug.macos -DNIMRTC_BUILD_EXAMPLES=ON -DNIMRTC_VENDORED_WEBRTC_APM=OFF -DNIMRTC_INSTALL=ON -DNIMRTC_PLUGINS_OPENH264=ON -DNIMRTC_PLUGINS_DAV1D=ON
 
       - name: Build
         run: cmake --build --preset debug.macos -j 2

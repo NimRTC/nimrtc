@@ -69,50 +69,6 @@ namespace {
  *  reallocation. */
 constexpr std::size_t kSrtpAuthTagBytes = 10;
 
-/** Feed the cross-end timeline tracker one inbound Sender Report
- *  (ADR-017 §"Decision 4/5").
- *
- *  File-local so `handle_rtcp()` stays a thin dispatcher (slice
- *  criterion 9): the tracker feed is the only consumer of the rebuilt
- *  `rtp::SenderReport`, so the rebuild lives next to the feed rather
- *  than inside the member. */
-void feed_timeline_sr(rtp::SenderReportTracker& tracker,
-                      const detail::RtcpProcessor::InboundAction::Sr& sr,
-                      bool timeline_enabled,
-                      std::int64_t recv_us) noexcept {
-    // With the timeline off the engine MUST NOT maintain an anchor
-    // (ADR-017 §"Decision 5") — nothing to feed.
-    if (!timeline_enabled) return;
-    rtp::SenderReport rebuilt{sr.ssrc, sr.ntp_timestamp, sr.rtp_timestamp,
-                              sr.sender_packet_count, sr.sender_octet_count, {}};
-    tracker.on_sender_report(rebuilt, recv_us);
-}
-
-/** Give the sender plugin the raw RTCP datagram first (NACK / PLI / FIR).
- *
- *  The sender plugin knows how to answer a NACK (retransmit) and a PLI /
- *  FIR (arm the key-frame marker); the engine owns the encoder, so a
- *  key-frame request is forwarded there too.  This runs *before* the
- *  timeline gate: the feedback loop must work with `timeline_enabled =
- *  false`.  File-local so `handle_rtcp()` stays a thin dispatcher. */
-void apply_video_rtcp_feedback(plugins::IVideoSender* sender,
-                               plugins::IVideoCodec* codec,
-                               detail::VideoState& vstate,
-                               plugins::BufferView view) noexcept {
-    if (!sender) return;
-    const int actions = sender->apply_feedback_rtcp(view);
-    if (actions > 0) {
-        vstate.video_feedback_applied += static_cast<std::uint64_t>(actions);
-    }
-    const std::uint32_t keyframe_requests = sender->take_keyframe_requests();
-    if (keyframe_requests > 0) {
-        vstate.video_keyframes_applied += keyframe_requests;
-        if (codec) {
-            (void)codec->force_keyframe();
-        }
-    }
-}
-
 } // anonymous namespace
 
 
@@ -394,7 +350,7 @@ void NimRTCEngine::on_audio_frame_decoded(const plugins::AudioOutputFrame& frame
 
     // Plan Track S / S2: the frame counts against the source it came
     // from, so a host can tell one inbound source from another.
-    impl_->inbound_state.note_frame(impl_->audio_state.audio_rx.ssrc);
+    impl_->inbound_state.note_frame(impl_->rtcp.inbound_audio_ssrc());
 
     // The per-stream entry (plan Track S / S4): the engine counts what
     // it handed to the host, which is the engine's own half of the
@@ -415,54 +371,73 @@ void NimRTCEngine::on_audio_frame_decoded(const plugins::AudioOutputFrame& frame
         audio3a_plugin_->process_render(frame.pcm, samples_per_ch, channels);
     }
 
-    // When the engine drives the loudspeaker through the audio sink
-    // (remote-desktop plan D1), the legacy and detailed callbacks are
-    // *not* invoked: the frame was consumed by the engine, and a host
-    // that also played it from `on_audio_frame()` would hear double
-    // audio (spec risk 2).  The write happens on this thread, so the
-    // 3A / codec are only ever touched from one thread (RD-6).
-    if (audio_sink_) {
-        const plugins::Status wrc =
-            audio_sink_->write(frame.pcm, samples_per_ch, channels);
-        if (wrc != plugins::kOk) {
-            // The frame is lost, but never silently: a closed device or a
-            // malformed call is visible instead of turning into silence.
-            if (on_error_) {
-                on_error_(core::kEngineInternal,
-                          "audio_sink write failed: the decoded audio "
-                          "frame could not reach the playback device");
-            }
-        }
-    } else {
-        if (on_audio_frame_) {
-            on_audio_frame_(frame.pcm, total_floats);
-        }
-
-        // The detailed callback fires *after* the legacy one (spec E-2):
-        // both receive the same buffer, and the detailed one adds the
-        // metadata (RTP timestamp, playout instant, capture instant, the
-        // concealment / FEC flags).
-        deliver_audio_frame_info(frame);
+    // The host's callbacks always fire: the playback device is a
+    // **parallel** path, not a replacement (D1's contract -- the
+    // callbacks are `NIMRTC_API_STABLE`, so the engine may not stop
+    // delivering to them).  A host that installs the callback *and* has
+    // a loudspeaker connected hears the audio twice -- that is the
+    // host's business (it turns the device path off with
+    // `EngineConfig::audio_sink_pump`).
+    if (on_audio_frame_) {
+        on_audio_frame_(frame.pcm, total_floats);
     }
 
-    // The frame has been handed over for playback — tell the 3A plugin
+    // The detailed callback fires *after* the legacy one (spec E-2):
+    // both receive the same buffer, and the detailed one adds the
+    // metadata (RTP timestamp, playout instant, capture instant, the
+    // concealment / FEC flags).
+    deliver_audio_frame_info(frame);
+
+    // ---- The playback device (v1.4 D1, ADR-040) -----------------------
+    //
+    // The device write is **additional** to the host's callbacks, not a
+    // replacement: the host keeps receiving the PCM either way.  The
+    // write happens on this thread, so the 3A / codec are only ever
+    // touched from one thread (RD-6).
+    //
+    // There is exactly **one** write per frame: `write_audio_to_sink()`
+    // is the single door into the device (it honours
+    // `EngineConfig::audio_sink_pump`, counts the blocks it handed over
+    // and turns a device that refuses a block into a visible counter
+    // rather than into silence).
+    write_audio_to_sink(frame.pcm, samples_per_ch, channels);
+
+    // ---- The 3A's render reference --------------------------------------
+    //
+    // The frame has been handed over for playback -- tell the 3A plugin
     // that the reference signal reached the speaker so it can track the
     // system delay.
+    //
+    // With a playback device present, the reference follows the
+    // device's **cumulative played-sample count** instead: "the samples
+    // reached the loudspeaker" is not "the samples were handed over",
+    // and the device's buffer + driver latency sit between the two.
+    // Reporting *both* would double the 3A's reference count, so the
+    // device path owns the report and the host path stays silent.
+    //
+    // The report happens **here**, on the frame path, and not only on
+    // the tick: the AEC reference must not wait for the next tick to
+    // learn that the loudspeaker already played the frame.  The tick's
+    // `report_playback_progress_to_3a()` then reports whatever the
+    // device played *since* -- both share the same baseline
+    // (`audio_render_delivered_reported`), so the 3A sees the device's
+    // progress exactly once, never twice.
     if (audio3a_plugin_) {
-        if (audio_sink_) {
-            // With a sink the frame is *queued*, not audible yet.  What
-            // actually reached the speaker is the sink's `played_samples()`
-            // delta since the last frame — the AEC reference must see the
-            // delivered signal, or it converges on the queue latency
-            // instead of the acoustic delay (spec §四 / risk 3).
-            const std::uint64_t played = audio_sink_->played_samples();
+        if (impl_ && impl_->audio_state.audio_sink) {
+            const std::uint64_t played =
+                impl_->audio_state.audio_sink->played_samples();
             const std::uint64_t baseline =
-                impl_->audio_state.audio_sink_played_baseline;
+                impl_->audio_state.audio_render_delivered_reported;
             std::size_t delivered = 0;
-            if (played >= baseline) {
+            if (played > baseline) {
                 delivered = static_cast<std::size_t>(played - baseline);
+                impl_->audio_state.audio_render_delivered_reported = played;
+                impl_->audio_state.audio_playback_samples_played = played;
+            } else if (played < baseline) {
+                // A device that was reopened restarts its counter at
+                // zero, so the reference must not follow it back.
+                impl_->audio_state.audio_render_delivered_reported = played;
             }
-            impl_->audio_state.audio_sink_played_baseline = played;
             audio3a_plugin_->set_render_delivered(delivered);
         } else {
             // Today's behaviour, unchanged: the frame has been handed to
@@ -485,7 +460,7 @@ void NimRTCEngine::on_audio_frame_decoded(const plugins::AudioOutputFrame& frame
     // render clock would never align anything.
     {
         const std::int64_t capture_us = audio_capture_time_us(
-            impl_ != nullptr ? impl_->audio_state.audio_rx.ssrc : 0,
+            impl_ != nullptr ? impl_->rtcp.inbound_audio_ssrc() : 0,
             frame.rtp_timestamp);
         if (capture_us != 0) {
             impl_->render.audio_playout_capture_us = capture_us;
@@ -636,7 +611,7 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
         fb.min_pli_interval_us = config_.video_feedback_min_pli_interval_us;
         fb.max_nack_seqs       = config_.video_feedback_max_nack_seqs;
         fb.max_report_age_us   = config_.video_feedback_max_report_age_us;
-        impl_->rtcp_processor.set_feedback_config(fb);
+        impl_->video_state.feedback_guard.set_config(fb);
     }
 
     // Plan J6 / S7: the freeze *finding* and the freeze *accounting* live
@@ -1052,7 +1027,8 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
         return core::kEngineInvalidParam;
     }
 
-    if (!config_.video_codec_name.empty() && !video_codec_) {
+    if (!config_.video_codec_name.empty() && !video_encoder_ &&
+            !video_decoder_) {
         plugins::VideoCodecConfig cfg{};
         cfg.width = config_.video_width;
         cfg.height = config_.video_height;
@@ -1091,22 +1067,123 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
         cfg.content_hint = config_.video_content_hint;
         cfg.color_range  = config_.video_color_range;
         cfg.color_matrix = config_.video_color_matrix;
-        const bool codec_created = pal::make_plugin<&pal::resolve_video_codec>(
-            config_.video_codec_name,
-            video_codec_,
-            std::move(cfg),
-            {.err_open_failed = core::kVideoCodecOpenFailed,
-             .err_missing = core::kVideoCodecPluginMissing,
-             .open_fail_mode = pal::PluginFailureMode::Error,
-             .missing_mode = pal::PluginFailureMode::Error,
-             .on_error = on_error_});
+        // The codec seam is split (remote-desktop plan B1): the engine
+        // resolves an *encoder* and a *decoder* separately, from the two
+        // split registry slots.  The two halves are independent — a
+        // deployment that only sends only needs the encoder, and one
+        // that only receives only needs the decoder.
+        //
+        // **The combined fallback.**  The split slots are *additional*,
+        // not replacements: a host that registered only the deprecated
+        // combined factory (which the seam still promises to support)
+        // has no split slot to resolve.  For that host the engine
+        // creates **one** combined instance and presents it as both
+        // halves — `IVideoCodec` derives from `IVideoEncoder` *and*
+        // `IVideoDecoder`, so the two `shared_ptr`s below share one
+        // control block over one instance, and it is destroyed exactly
+        // once.  The combined instance is opened once, too: the encoder
+        // half opens it, and the decoder half recognises that it is
+        // already open (see `IVideoCodec::open()`'s idempotence).
+        const auto* encoder_factory =
+            pal::resolve_video_encoder(config_.video_codec_name);
+        const auto* decoder_factory =
+            pal::resolve_video_decoder(config_.video_codec_name);
+
+        // The combined factory is the fallback source.  It is only
+        // consulted when a split slot is empty.
+        const auto* combined_factory =
+            pal::resolve_video_codec(config_.video_codec_name);
+
+        bool encoder_created = false;
+        bool decoder_created = false;
+
+        if (encoder_factory != nullptr) {
+            encoder_created =
+                pal::make_plugin<plugins::IVideoEncoder, plugins::VideoCodecConfig&,
+                                 plugins::IVideoEncoderFactory,
+                                 std::nullptr_t,
+                                 &plugins::IVideoEncoderFactory::create_encoder,
+                                 std::shared_ptr<plugins::IVideoEncoder>>(
+                    encoder_factory,
+                    config_.video_codec_name,
+                    video_encoder_,
+                    cfg,
+                    {.err_open_failed = core::kVideoCodecOpenFailed,
+                     .err_missing = core::kVideoCodecPluginMissing,
+                     .open_fail_mode = pal::PluginFailureMode::Error,
+                     .missing_mode = pal::PluginFailureMode::Error,
+                     .on_error = on_error_});
+        }
+
+        if (decoder_factory != nullptr) {
+            decoder_created =
+                pal::make_plugin<plugins::IVideoDecoder, plugins::VideoCodecConfig&,
+                                 plugins::IVideoDecoderFactory,
+                                 std::nullptr_t,
+                                 &plugins::IVideoDecoderFactory::create_decoder,
+                                 std::shared_ptr<plugins::IVideoDecoder>>(
+                    decoder_factory,
+                    config_.video_codec_name,
+                    video_decoder_,
+                    cfg,
+                    {.err_open_failed = core::kVideoCodecOpenFailed,
+                     .err_missing = core::kVideoCodecPluginMissing,
+                     .open_fail_mode = pal::PluginFailureMode::Error,
+                     .missing_mode = pal::PluginFailureMode::Error,
+                     .on_error = on_error_});
+        }
+
+        // ---- The combined fallback --------------------------------------
+        //
+        // A host that registered only the deprecated combined factory
+        // still has to work — that is the whole point of keeping the
+        // shim.  The combined instance serves both directions, so it is
+        // created once and shared.
+        if ((!encoder_created || !decoder_created) && combined_factory != nullptr) {
+            std::shared_ptr<plugins::IVideoCodec> combined{
+                combined_factory->create(cfg)};
+            if (combined) {
+                if (!encoder_created) {
+                    video_encoder_ = combined;   // the upcast keeps the
+                    encoder_created = true;      // one control block
+                }
+                if (!decoder_created) {
+                    video_decoder_ = combined;
+                    decoder_created = true;
+                }
+                // The combined instance is opened once — by the encoder
+                // half, which is the one that owns the outbound stream.
+                // `IVideoCodec::open()` is idempotent, so the second
+                // half's `open()` is a no-op.
+                if (combined->open() != plugins::kOk) {
+                    core::log::Logger::instance().error(
+                        std::string{"engine: the video codec plugin '"} +
+                        config_.video_codec_name + "' could not be opened");
+                    if (on_error_) {
+                        on_error_(core::kVideoCodecOpenFailed,
+                                  "the video codec plugin could not be opened");
+                    }
+                    video_encoder_.reset();
+                    video_decoder_.reset();
+                    encoder_created = false;
+                    decoder_created = false;
+                }
+            }
+        }
+
+        const bool codec_created = encoder_created || decoder_created;
+
+        // The borrowed combined view over the two halves — it is what the
+        // deprecated `video_codec()` accessor hands out.
+        video_codec_view_ = std::make_unique<plugins::VideoCodecView>(
+            video_encoder_.get(), video_decoder_.get(), cfg);
 
         // Plan B2: the codec could not be created.  When the host pinned
         // a backend class, the reason is almost always "no backend of
         // that class exists here" — and that deserves its own message,
         // because the generic "plugin missing" wording sends the reader
         // looking for a *registration* problem that does not exist.
-        if (!codec_created && !video_codec_ &&
+        if (!codec_created && !video_encoder_ && !video_decoder_ &&
             backend_pref != plugins::VideoCodecBackendPreference::kAuto) {
             const std::string msg =
                 std::string{"engine: the video codec backend class '"} +
@@ -1166,8 +1243,10 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
     // resolved, so the failure is reported at the right place in the
     // sequence: the session does not start with a codec that cannot
     // deliver what was asked for.
-    if (video_codec_) {
-        const plugins::VideoCodecCapabilities caps = video_codec_->capabilities();
+    if (video_encoder_ || video_decoder_) {
+        const plugins::VideoCodecCapabilities caps =
+            video_encoder_ ? video_encoder_->capabilities()
+                           : video_decoder_->capabilities();
         const std::uint32_t want_w = config_.video_width;
         const std::uint32_t want_h = config_.video_height;
         const std::uint32_t want_fps = config_.video_fps;
@@ -1231,7 +1310,7 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
     // It is diagnosed *outside* the capability check: the capability
     // check only runs when there *is* a codec, and this is precisely
     // the case where there is none.
-    if (video_codec_ == nullptr &&
+    if (video_encoder_ == nullptr && video_decoder_ == nullptr &&
         backend_pref == plugins::VideoCodecBackendPreference::kHardware) {
         const std::string msg =
             std::string{"engine: the video codec policy is 'hardware', "
@@ -1250,8 +1329,9 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
     // *explicit* — `kind()` first, the plugin id only as a fallback,
     // and when neither yields a family the engine says so instead of
     // continuing with `kUnknown`.
-    if (video_codec_) {
-        const plugins::VideoCodecKind kind = video_codec_->kind();
+    if (video_encoder_ || video_decoder_) {
+        const plugins::VideoCodecKind kind =
+            video_encoder_ ? video_encoder_->kind() : video_decoder_->kind();
         const detail::VideoCodecFamily from_plugin =
             detail::codec_family_from_plugin_id(config_.video_codec_name);
         detail::VideoCodecFamily from_kind =
@@ -1362,7 +1442,7 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
             // The sender's arbiter pushes the incremental request to the
             // encoder, so it needs the encoder's pointer.  The codec
             // plugin was created earlier in this function, so it exists.
-            video_sender_->set_incremental_encoder(video_codec_.get());
+            video_sender_->set_incremental_encoder(video_encoder_.get());
         }
     }
 
@@ -1393,7 +1473,7 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
     {
         detail::VideoRenderPathInputs inputs;
         inputs.decoder_zero_copy =
-            video_codec_ && video_codec_->supports_zero_copy_decode();
+            video_decoder_ && video_decoder_->supports_zero_copy_decode();
         inputs.sink_gpu_render = video_sink_ && video_sink_->supports_gpu_render();
         inputs.sink_cpu_render = video_sink_ && video_sink_->supports_cpu_render();
 
@@ -1421,7 +1501,7 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
             // cannot actually deliver a surface — the path is
             // downgraded to the CPU staging path rather than failing
             // on every frame.
-            impl_->video_state.video_decode_pool = video_codec_->output_pool();
+            impl_->video_state.video_decode_pool = video_decoder_->output_pool();
             if (impl_->video_state.video_decode_pool) {
                 core::log::Logger::instance().info(
                     "engine: the decoded-frame delivery path is the GPU "
@@ -1515,7 +1595,7 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
                 }
 
                 // Decode + render if the codec and sink are available.
-                if (!video_codec_ || !video_sink_) return;
+                if (!video_decoder_ || !video_sink_) return;
 
                 // ---- The render clock (remote-desktop plan E5) ---------------
                 //
@@ -1652,7 +1732,7 @@ uint32_t NimRTCEngine::init_video_plugins() noexcept {
                 //
                 // Plan J1: the decode stage's own cost.
                 const auto decode_start = std::chrono::steady_clock::now();
-                const auto decode_rc = video_codec_->decode(enc, raw_out, nullptr);
+                const auto decode_rc = video_decoder_->decode(enc, raw_out, nullptr);
                 const auto decode_end = std::chrono::steady_clock::now();
                 impl_->video_state.stage_timings.record(
                     Stage::kDecode,
@@ -1834,7 +1914,7 @@ plugins::Status NimRTCEngine::render_decoded_gpu_frame(
         const plugins::EncodedVideoFrame& enc,
         std::int64_t capture_ts_us,
         std::int64_t present_at_us) noexcept {
-    if (!video_codec_ || !video_sink_) return plugins::kErrNotReady;
+    if (!video_decoder_ || !video_sink_) return plugins::kErrNotReady;
 
     // The surface comes from the codec's own output pool — the codec
     // knows the native geometry and the backend-specific allocation
@@ -1844,7 +1924,8 @@ plugins::Status NimRTCEngine::render_decoded_gpu_frame(
         impl_->video_state.video_decode_pool;
     if (!pool) return plugins::kErrUnsupported;
 
-    const plugins::VideoCodecConfig codec_cfg = video_codec_->config();
+    const plugins::VideoCodecConfig codec_cfg =
+        video_decoder_ ? video_decoder_->config() : plugins::VideoCodecConfig{};
     const std::uint32_t w = codec_cfg.width;
     const std::uint32_t h = codec_cfg.height;
     if (w == 0 || h == 0) return plugins::kErrUnsupported;
@@ -1862,7 +1943,7 @@ plugins::Status NimRTCEngine::render_decoded_gpu_frame(
     // Plan J1: the GPU decode's own cost.
     const auto gpu_decode_start = std::chrono::steady_clock::now();
     const plugins::Status decode_rc =
-        video_codec_->decode_zero_copy(enc, *surface);
+        video_decoder_->decode_zero_copy(enc, *surface);
     impl_->video_state.stage_timings.record(
         Stage::kDecode,
         static_cast<std::uint64_t>(
@@ -1925,7 +2006,9 @@ void NimRTCEngine::shutdown_video_plugins() noexcept {
     close_all(video_sink_);
     close_all(video_receiver_);
     close_all(video_sender_);
-    close_all(video_codec_);
+    close_all(video_encoder_);
+    close_all(video_decoder_);
+    video_codec_view_.reset();
     // v1-video-render-engine D2: the negotiated sink backend and its
     // degradation reason are per-session, so a re-open() starts from a
     // clean slate (an old "backend-open-failed" must not leak into the
@@ -2349,7 +2432,7 @@ void NimRTCEngine::stop_video() noexcept {
 plugins::Status NimRTCEngine::send_video(
     const plugins::VideoSourceFrame& frame) noexcept {
     if (!is_open()) return plugins::kErrNotReady;
-    if (!video_codec_ || !video_sender_) return plugins::kErrNotReady;
+    if (!video_encoder_ || !video_sender_) return plugins::kErrNotReady;
     return encode_and_send_video_frame(frame);
 }
 
@@ -2371,7 +2454,7 @@ plugins::Status NimRTCEngine::send_video(
 
 void NimRTCEngine::apply_video_encoder_params(
     const plugins::VideoSourceFrame& frame) noexcept {
-    if (!video_codec_) return;
+    if (!video_encoder_) return;
 
     auto& vstate = impl_->video_state;
 
@@ -2391,9 +2474,10 @@ void NimRTCEngine::apply_video_encoder_params(
     // plan item D1–D4, in M3), so the codec's current value *is* the
     // value in force.  Reading it back keeps this function from
     // clobbering a bitrate the host set on the codec directly.
-    in.bitrate_bps = video_codec_->config().bitrate_bps;
+    in.bitrate_bps = video_encoder_ ? video_encoder_->config().bitrate_bps : 0;
     in.keyframe_interval = 60;
-    in.pixel_format = video_codec_->config().pixel_format;
+    in.pixel_format = video_encoder_ ? video_encoder_->config().pixel_format
+                                       : plugins::VideoPixelFormat::kI420;
     in.content_hint = config_.video_content_hint;
     // The colour description comes from the *frame*: the picture's own
     // colour description is what the encoder has to code (plan C5).
@@ -2477,7 +2561,8 @@ void NimRTCEngine::apply_video_encoder_params(
         vstate.video_encoder_params_set &&
         detail::video_params_need_restart(vstate.video_encoder_params, wanted);
 
-    const plugins::Status rc = video_codec_->set_params(wanted);
+    const plugins::Status rc = video_encoder_ ? video_encoder_->set_params(wanted)
+                                                 : plugins::kErrUnsupported;
     if (rc != plugins::kOk) {
         core::log::Logger::instance().warn(
             "engine: the video codec rejected the parameter set "
@@ -2503,7 +2588,7 @@ void NimRTCEngine::apply_video_encoder_params(
     plugins::Status NimRTCEngine::encode_and_send_video_frame(
     const plugins::VideoSourceFrame& frame) noexcept {
     if (!is_open()) return plugins::kErrNotReady;
-    if (!video_codec_ || !video_sender_) return plugins::kErrNotReady;
+    if (!video_encoder_ || !video_sender_) return plugins::kErrNotReady;
 
     // ---- The parameter set (remote-desktop plan B12 / B13) ---------------
     //
@@ -2556,7 +2641,8 @@ void NimRTCEngine::apply_video_encoder_params(
     const bool surface_is_capture_contract =
         frame.capture_surface_contract && frame_has_gpu;
     const bool has_cpu_pixels  = frame.plane_y != nullptr;
-    const bool zero_copy_capable = video_codec_->supports_zero_copy_encode();
+    const bool zero_copy_capable =
+        video_encoder_ && video_encoder_->supports_zero_copy_encode();
 
     // Translate plugins::VideoSourceFrame -> plugins::VideoFrame for the codec.
     //
@@ -2612,7 +2698,7 @@ void NimRTCEngine::apply_video_encoder_params(
                                        frame.format);
 
             const plugins::Status zc_rc =
-                video_codec_->encode_zero_copy(gpu, encoded);
+                video_encoder_->encode_zero_copy(gpu, encoded);
             if (zc_rc == plugins::kOk) {
                 encoded_ok = true;
                 ++impl_->video_state.video_zero_copy_frames;
@@ -2662,7 +2748,7 @@ void NimRTCEngine::apply_video_encoder_params(
     if (!encoded_ok) {
         // Codec-facing pixel format comes from the codec's own config
         // (I420 for every backend today).
-        const auto codec_fmt = video_codec_->config().pixel_format;
+        const auto codec_fmt = video_encoder_->config().pixel_format;
         // Plan J1: the conversion stage — the colour transform and the
         // copy the engine does to get the source's pixels into a
         // codec-facing buffer.  On the zero-copy path this stage does
@@ -2719,7 +2805,7 @@ void NimRTCEngine::apply_video_encoder_params(
         std::uint64_t encode_ns = 0;
         {
             const auto enc_start = std::chrono::steady_clock::now();
-            const auto enc_rc = video_codec_->encode(raw,
+            const auto enc_rc = video_encoder_->encode(raw,
                                                      impl_->scratch.video_enc_buf.data(),
                                                      impl_->scratch.video_enc_buf.capacity(),
                                                      encoded);
@@ -2738,7 +2824,7 @@ void NimRTCEngine::apply_video_encoder_params(
                 }
                 impl_->scratch.video_enc_buf.reserve(needed);
                 const auto retry_start = std::chrono::steady_clock::now();
-                const auto retry_rc = video_codec_->encode(raw,
+                const auto retry_rc = video_encoder_->encode(raw,
                                                           impl_->scratch.video_enc_buf.data(),
                                                           impl_->scratch.video_enc_buf.capacity(),
                                                           encoded);
@@ -2829,63 +2915,119 @@ plugins::Status NimRTCEngine::push_encoded_video_frame(
 
 
 void NimRTCEngine::handle_rtcp(plugins::BufferView view) noexcept {
-    // NACK / PLI / FIR: the sender plugin answers raw RTCP; the encoder
-    // lives in the engine (file-local helper keeps this a dispatcher).
-    apply_video_rtcp_feedback(video_sender_.get(), video_codec_.get(),
-                              impl_->video_state, view);
-    // Parse (processor) then dispatch (here).  The SR's LSR is recorded
-    // inside the processor; the tracker feed below is timeline-gated.
-    const core::ByteSpan compound(view.data(), view.size());
-    impl_->rtcp_processor.demux(compound);
-    const core::TimePoint now = core::SteadyClock::now();
-    auto& vstate = impl_->video_state;
-    for (const auto& a : impl_->rtcp_processor.actions()) {
-        switch (a.kind) {
-            case detail::RtcpProcessor::InboundAction::Kind::kSenderReport:
-                feed_timeline_sr(impl_->timeline.sr_tracker, a.sr,
-                                 config_.timeline_enabled,
-                                 detail::steady_now_us());
-                break;
-            case detail::RtcpProcessor::InboundAction::Kind::kRtpFeedback:
-                if (a.fmt == 3) {          // TMMBR — RFC 5104 §4.2.1
-                    handle_inbound_tmmbr(a.packet);
-                    break;
-                }
-                if (a.fmt == 1) {          // NACK — RFC 4585 §6.2.1
-                    vstate.video_stats.on_rtcp_feedback_tx(detail::VideoFeedbackKind::kNACK);
-                    ++vstate.video_feedback_rx_nack;
-                } else if (a.fmt == 15) {  // transport-cc
-                    ++vstate.video_feedback_rx_transport_cc;
-                }
-                break;
-            case detail::RtcpProcessor::InboundAction::Kind::kPayloadSpecificFeedback:
-                if (a.fmt == 1) {          // PLI — RFC 4585 §6.3.1
-                    vstate.video_stats.on_rtcp_feedback_tx(detail::VideoFeedbackKind::kPLI);
-                    ++vstate.video_feedback_rx_pli;
-                    notify_video_keyframe_requested();
-                } else if (a.fmt == 4) {   // FIR — RFC 5104 §4.3.1
-                    vstate.video_stats.on_rtcp_feedback_tx(detail::VideoFeedbackKind::kFIR);
-                    ++vstate.video_feedback_rx_fir;
-                    notify_video_keyframe_requested();
-                } else if (a.fmt == 15) {  // REMB
-                    ++vstate.video_feedback_rx_remb;
-                }
-                break;
-            case detail::RtcpProcessor::InboundAction::Kind::kExtendedReport:
-                if (xr_report_) {
-                    xr_report_->on_rtcp_block(a.payload_type, a.packet, now);
-                    ++impl_->feedback.xr_report_blocks;
-                }
-                note_peer_reference_time(a.packet);
-                break;
-            default:
-                break;
+    // ---- Video feedback (NACK / PLI / FIR) --------------------------------
+    //
+    // This runs *before* the RTCP plane's own demultiplex: the feedback
+    // loop is a media quality feature, not a timeline feature, and it
+    // must work with `timeline_enabled = false` (which only disables
+    // the SR / abs-send-time seam).
+    //
+    // The sender plugin knows how to answer a NACK (retransmit) and how
+    // to answer a PLI / FIR (arm the key-frame marker).  The engine owns
+    // the encoder, so a key-frame request has to be forwarded there too:
+    // the packetizer cannot produce an IDR by itself.
+    if (video_sender_) {
+        const int actions = video_sender_->apply_feedback_rtcp(view);
+        // v1.1 V1: inbound feedback actions (retransmissions + keyframe reqs).
+        if (actions > 0) {
+            impl_->video_state.video_feedback_applied += static_cast<std::uint64_t>(actions);
         }
-        // RR / NACK / transport-cc / PLI / FIR / REMB → the collector.
-        if (a.to_net_feedback && net_feedback_) {
-            net_feedback_->on_rtcp_block(a.payload_type, a.fmt, a.packet, now);
-            ++impl_->feedback.net_feedback_blocks;
+        const std::uint32_t keyframe_requests =
+            video_sender_->take_keyframe_requests();
+        if (keyframe_requests > 0) {
+            impl_->video_state.video_keyframes_applied += keyframe_requests;
+            if (video_encoder_) {
+                (void)video_encoder_->force_keyframe();
+            }
         }
+    }
+
+    // The RTCP plane itself (v1.4 plan A3): the compound datagram is
+    // demultiplexed and every sub-packet is routed to its consumer —
+    // the Sender Report to the cross-end timeline, the receiver-side
+    // network feedback (RR / REMB / transport-cc) to the net-feedback
+    // collector, the XR to the XR consumer, and the video feedback
+    // (NACK / PLI / FIR / REMB) to the video counters.
+    //
+    // The peer's Sender Report is parsed whether or not the cross-end
+    // timeline is enabled: the report's *LSR* field (the middle 32 bits
+    // of the peer's NTP timestamp) is a fact about the wire that our
+    // receiver report has to carry (RFC 3550 §6.4.1), and the peer sends
+    // its Sender Reports whether we track the timeline or not.  Only the
+    // *tracker* feed is gated — with the timeline off the engine MUST
+    // NOT maintain an anchor (ADR-017 §"Decision 5").
+    detail::VideoFeedbackObservation observed;
+
+    impl_->rtcp.on_rtcp_datagram(
+        core::ByteSpan(view.data(), view.size()),
+        impl_->rtcp.inbound_audio_ssrc(),
+        config_.timeline_enabled,
+        // The Sender Report the timeline seam anchors on.  The report is
+        // handed over as an opaque pointer so the collaborator's header
+        // stays free of the concrete `rtp::` types; the callback is the
+        // only place that names them.
+        [this](const void* sr, std::int64_t recv_us) noexcept {
+            // The tracker wants our *monotonic* clock reading at
+            // receipt: it combines it with the monotonic origin to
+            // place our own clock on the peer's wall-clock timeline
+            // (ADR-017 §"Decision 4").  Passing a wall-clock reading
+            // here would double-count the epoch and make the skew
+            // meaningless.
+            if (sr != nullptr) {
+                impl_->timeline.sr_tracker.on_sender_report(
+                    *static_cast<const rtp::SenderReport*>(sr), recv_us);
+            }
+        },
+        // The Receiver Reference Time block our next DLRR answers
+        // (RFC 3611 §4.5) is handled by the plane itself — it owns the
+        // DLRR it has to build.
+        observed);
+
+    // The video feedback the plane observed is recorded on the *outbound*
+    // sink: the feedback describes the stream **we** sent, so an inbound
+    // counter would say the *peer's* receive quality is bad, which is
+    // not what a NACK / PLI / FIR tells us.
+    if (observed.nack > 0) {
+        impl_->video_state.video_stats.on_rtcp_feedback_tx(
+            detail::VideoFeedbackKind::kNACK);
+        // Plan Track S / S4: the per-type breakdown.  A NACK is the peer
+        // saying "some of your packets arrived damaged" — a *packet*-
+        // level complaint about our outbound stream, not a frame-level
+        // one.
+        impl_->video_state.video_feedback_rx_nack += observed.nack;
+    }
+    if (observed.pli > 0) {
+        impl_->video_state.video_stats.on_rtcp_feedback_tx(
+            detail::VideoFeedbackKind::kPLI);
+        // Plan Track S / S4: a PLI is the strongest signal a peer can
+        // send about our stream — it could not decode a *reference*
+        // frame, so everything after it is undecodable until the next
+        // IDR.
+        impl_->video_state.video_feedback_rx_pli += observed.pli;
+    }
+    if (observed.fir > 0) {
+        impl_->video_state.video_stats.on_rtcp_feedback_tx(
+            detail::VideoFeedbackKind::kFIR);
+        impl_->video_state.video_feedback_rx_fir += observed.fir;
+    }
+    if (observed.remb > 0) {
+        // A REMB (draft-alvestrand-rmcat-remb-03) is the peer's
+        // *bandwidth estimate*, not a complaint about a frame: it says
+        // how much it thinks the path can carry.  It is counted
+        // separately so a host can tell "the peer needs less bandwidth"
+        // from "the peer lost a frame" — the two call for different
+        // fixes.
+        impl_->video_state.video_feedback_rx_remb += observed.remb;
+    }
+    if (observed.transport_cc > 0) {
+        impl_->video_state.video_feedback_rx_transport_cc +=
+            observed.transport_cc;
+    }
+    if (observed.net_feedback_blocks > 0) {
+        impl_->feedback.net_feedback_blocks += observed.net_feedback_blocks;
+    }
+    if (observed.xr_report_blocks > 0) {
+        impl_->feedback.xr_report_blocks += observed.xr_report_blocks;
     }
 }
 
@@ -2895,7 +3037,7 @@ void NimRTCEngine::handle_rtcp(plugins::BufferView view) noexcept {
 // ---------------------------------------------------------------------------
 
 void NimRTCEngine::retry_pending_keyframe() noexcept {
-    if (!video_sender_ || !video_codec_) return;
+    if (!video_sender_ || !video_encoder_) return;
 
     // The limiter *defers* a request that arrives too soon after the
     // last one, and it **holds** it rather than dropping it: the peer
@@ -2919,7 +3061,7 @@ void NimRTCEngine::retry_pending_keyframe() noexcept {
         video_sender_->take_keyframe_requests();
     if (keyframe_requests > 0) {
         impl_->video_state.video_keyframes_applied += keyframe_requests;
-        (void)video_codec_->force_keyframe();
+        (void)video_encoder_->force_keyframe();
     }
 }
 
@@ -3070,10 +3212,9 @@ void NimRTCEngine::queue_video_feedback_impl(
     //
     // The guard is the *single* authority on what may go out: it caps
     // the NACK list, applies the global key-frame rate limit, and ages
-    // the pending report out.  The engine only carries the result.  The
-    // guard now lives in the `RtcpProcessor` collaborator.
+    // the pending report out.  The engine only carries the result.
     const detail::FeedbackGuard::QueueResult qr =
-        impl_->rtcp_processor.queue_video_feedback(report, source);
+        vstate.feedback_guard.queue(report, source);
 
     // ---- The counters ----------------------------------------------------
     //
@@ -3130,7 +3271,7 @@ void NimRTCEngine::flush_video_feedback() noexcept {
     // queue while the link was down says nothing about the picture any
     // more, so it is dropped rather than sent (and counted).
     plugins::VideoFeedbackReport report{};
-    if (!impl_->rtcp_processor.take_video_feedback(report)) {
+    if (!vstate.feedback_guard.take(report)) {
         // Nothing to send — either there was never a pending report, or
         // the one there was had expired.
         return;
@@ -3229,7 +3370,7 @@ void NimRTCEngine::maybe_update_audio_bitrate() noexcept {
     // engine would encode above the ceiling it promised in the TMMBN.
     //
     // A limit of 0 means "no limit" (the peer has not sent a TMMBR).
-    const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
+    const std::uint32_t peer_limit = impl_->rtcp.peer_tmmbr_limit_bps();
 
     // ---- Rate limit: one step per `audio_bitrate_update_interval_ms` ----
     const auto now = std::chrono::steady_clock::now();
@@ -3421,10 +3562,9 @@ NimRTCEngine::Stats NimRTCEngine::stats() const noexcept {
 
     // v1.3 plan Q4 / video plan T2: the receive-side feedback bound.
     // The guard is the single authority on these numbers, so they are
-    // read from it rather than counted a second time here.  The guard
-    // now lives in the `RtcpProcessor` collaborator.
+    // read from it rather than counted a second time here.
     {
-        const auto& c = impl_->rtcp_processor.feedback_counters();
+        const auto& c = impl_->video_state.feedback_guard.counters();
         out.video_feedback_pli_requests            = c.pli_requests;
         out.video_feedback_pli_allowed             = c.pli_allowed;
         out.video_feedback_pli_suppressed          = c.pli_suppressed;
@@ -3509,8 +3649,8 @@ NimRTCEngine::Stats NimRTCEngine::stats() const noexcept {
     // zero-copy path, how many were staged through the CPU) are the
     // engine's own, because only the engine knows which path a frame
     // took.
-    if (video_codec_) {
-        const plugins::VideoCodecStats cs = video_codec_->stats();
+    if (video_encoder_) {
+        const plugins::VideoCodecStats cs = video_encoder_->stats();
         out.video_codec_backend_id     = cs.backend_id;
         out.video_codec_hardware       = cs.hardware;
         out.video_codec_bitrate_bps    = cs.configured_bitrate_bps;
@@ -3675,19 +3815,60 @@ NimRTCEngine::Stats NimRTCEngine::stats() const noexcept {
         std::string{plugins::pixel_format_name(
             impl_->video_state.video_format_source)};
 
+    // ---- The audio devices (v1.4 D1, ADR-040) --------------------------
+    //
+    // The device's own counters are republished the way the video
+    // capture device's are: the device owns the detailed bookkeeping
+    // and the engine republishes the numbers a host watching a live
+    // session needs.
+    out.audio_capture_frames        = impl_->audio_state.audio_capture_frames;
+    out.audio_capture_frames_sent   = impl_->audio_state.audio_capture_frames_sent;
+    out.audio_capture_dropped       = impl_->audio_state.audio_capture_dropped;
+    out.audio_capture_device_errors = impl_->audio_state.audio_capture_device_errors;
+    out.audio_capture_restarts      = impl_->audio_state.audio_capture_restarts;
+    out.audio_playback_frames_written =
+        impl_->audio_state.audio_playback_frames_written;
+    out.audio_playback_frames_dropped =
+        impl_->audio_state.audio_playback_frames_dropped;
+    out.audio_playback_samples_played =
+        impl_->audio_state.audio_playback_samples_played;
+    // The two *identity* fields are what say "which devices" — the
+    // counters only say "how much".
+    out.audio_source_device_id = impl_->audio_state.audio_source_device_id;
+    out.audio_sink_device_id   = impl_->audio_state.audio_sink_device_id;
+    if (impl_->audio_state.audio_source) {
+        const plugins::AudioDeviceStats ds =
+            impl_->audio_state.audio_source->stats();
+        if (ds.frames_dropped > impl_->audio_state.audio_capture_dropped) {
+            out.audio_capture_dropped = ds.frames_dropped;
+        }
+    }
+    if (impl_->audio_state.audio_sink) {
+        const plugins::AudioDeviceStats ds =
+            impl_->audio_state.audio_sink->stats();
+        out.audio_playback_frames_dropped = ds.frames_dropped;
+        out.audio_playback_samples_played =
+            impl_->audio_state.audio_sink->played_samples();
+    }
+
     // ---- Codec telemetry (remote-desktop plan B15) ------------------------
     //
     // The codec knows which backend it is, whether that backend is
     // hardware, and how long its encodes take.  The engine reports the
     // answers rather than guessing them from the plugin id.
-    if (video_codec_) {
-        out.video_codec_backend = std::string{video_codec_->backend_id()};
-        out.video_codec_hardware_accelerated = video_codec_->is_hardware_accelerated();
+    if (video_encoder_ || video_decoder_) {
+        out.video_codec_backend =
+            std::string{video_encoder_ ? video_encoder_->backend_id()
+                                   : video_decoder_->backend_id()};
+        out.video_codec_hardware_accelerated =
+            video_encoder_ ? video_encoder_->is_hardware_accelerated()
+                          : video_decoder_->is_hardware_accelerated();
         out.video_codec_backend_preference =
             std::string{plugins::video_codec_backend_preference_name(
                 impl_->video_state.video_codec_backend_preference)};
 
-        const plugins::VideoCodecStats cs = video_codec_->stats();
+        const plugins::VideoCodecStats cs =
+            video_encoder_ ? video_encoder_->stats() : video_decoder_->stats();
         out.video_codec_frames_zero_copy = cs.frames_encoded_zero_copy;
         out.video_codec_frames_staged   = cs.frames_encoded_staged;
         out.video_codec_keyframes       = cs.keyframes_encoded;
@@ -4374,7 +4555,7 @@ void NimRTCEngine::append_audio_stream_stats(
         // on.  The pipeline publishes one aggregate (there is one audio
         // receiver), so the aggregate is attributed to the source the
         // pipeline is actually handling.
-        const std::uint32_t inbound_ssrc = impl_->audio_state.audio_rx.ssrc;
+        const std::uint32_t inbound_ssrc = impl_->rtcp.inbound_audio_ssrc();
         s.inbound_ssrc = inbound_ssrc;
         if (inbound_ssrc != 0) {
             const auto it = state.inbound.find(inbound_ssrc);

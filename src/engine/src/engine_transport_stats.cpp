@@ -71,16 +71,6 @@ std::string TransportStatsProjector::dtls_state_name(
     return out;
 }
 
-const char* TransportStatsProjector::ice_gathering_state_name(
-    ice::GatheringState state) noexcept {
-    switch (state) {
-        case ice::GatheringState::New:       return "new";
-        case ice::GatheringState::Gathering: return "gathering";
-        case ice::GatheringState::Complete:  return "complete";
-    }
-    return "unknown";
-}
-
 const char* TransportStatsProjector::turn_transport_name(
     ice::TurnTransport transport) noexcept {
     switch (transport) {
@@ -122,10 +112,16 @@ std::string TransportStatsProjector::ice_failure_reason(
     // "no-pair" fires as soon as there are candidates and no pair is
     // selected (the checks have not nominated one yet).  It outranks
     // "checks-failed" per the spec's first-match order.
+    // "checks-failed" sits **above** "no-pair" on purpose.  A session
+    // whose agent gave up has candidates and no nominated pair, so the
+    // two facts are both present -- but "no pair" reads as "still
+    // waiting for one", and a session that already gave up is not
+    // waiting.  "no-pair" is the *waiting* answer, so it is the least
+    // severe of the five and sits last.
+    if (in.agent_failed) return "checks-failed";
     if (in.counts.host != 0 || in.counts.srflx != 0 || in.counts.relay != 0) {
         if (!in.pair_selected) return "no-pair";
     }
-    if (in.agent_failed) return "checks-failed";
     return "none";
 }
 
@@ -168,20 +164,23 @@ IceCandidatePairInfo to_engine_pair(const plugins::IceCandidatePair& p) {
  *  failure reason, so the two surfaces answer "why did ICE fail" with the
  *  same decision (v1.4 D7 — the mapping is one pure function, spec §风险). */
 detail::TransportStatsProjector::FailureInputs build_failure_inputs(
-    const plugins::IICETransport* ice_t_) {
+    const plugins::IICETransport* ice_t_,
+    bool turn_transport_unsupported) {
     detail::TransportStatsProjector::FailureInputs fi;
     if (ice_t_ == nullptr) return fi;
-    const auto diag = ice::connectivity_diagnostics_of(*ice_t_);
-    const auto counts =
+    // The collection's own state, read from the seam.  It is
+    // deliberately *not* derived from `state()`: an agent can be
+    // connected and still be gathering (RFC 8445 5.1.1.5), and
+    // conflating the two would answer a different question.
+    fi.gathering_complete = ice_t_->gathering_state() == "complete";
+    fi.counts =
         detail::TransportStatsProjector::count_candidates(
             ice_t_->gathered_local_candidates());
-    fi.gathering_complete = diag.gathering &&
-                            *diag.gathering == ice::GatheringState::Complete;
-    fi.counts = counts;
     fi.pair_selected = ice_t_->selected_pair().has_value();
     fi.agent_failed = ice_t_->state() == plugins::IceState::Failed;
-    fi.turn_transport_unsupported = diag.turn_transport_unsupported;
-    fi.turn_credentials_rejected = diag.turn_credentials_rejected;
+    fi.turn_transport_unsupported = turn_transport_unsupported;
+    fi.turn_credentials_rejected =
+        ice_t_->turn_failure_reason() == "credentials-rejected";
     return fi;
 }
 
@@ -198,7 +197,7 @@ std::string NimRTCEngine::current_ice_failure_reason() const noexcept {
     // The same decision the `Stats` surface projects — shared through
     // `build_failure_inputs` above, so the two never disagree.
     return detail::TransportStatsProjector::ice_failure_reason(
-        build_failure_inputs(ice_t_));
+        build_failure_inputs(ice_t_, turn_transport_unsupported()));
 }
 
 void NimRTCEngine::append_transport_stats(TransportStats& out) const noexcept {
@@ -214,6 +213,14 @@ void NimRTCEngine::append_transport_stats(TransportStats& out) const noexcept {
         out.ice_state = detail::TransportStatsProjector::ice_state_name(state);
         out.ice_restart_count = ice_t_->restart_count();
 
+        // ---- The gathering action ----------------------------------------
+        //
+        // The collection's own state, read from the seam.  It is
+        // deliberately *not* derived from `ice_state`: an agent can be
+        // connected and still be gathering (RFC 8445 §5.1.1.5), and
+        // conflating the two would answer a different question.
+        out.ice_gathering_state = std::string(ice_t_->gathering_state());
+
         const auto pair = ice_t_->selected_pair();
         if (pair) {
             out.selected_pair = to_engine_pair(*pair);
@@ -228,39 +235,37 @@ void NimRTCEngine::append_transport_stats(TransportStats& out) const noexcept {
                           (pair->remote.type == "relay");
         }
 
-        // ---- Connectivity diagnostics (v1.4 plan Track N / N4) ------------
+        // ---- The gathering phase ------------------------------------------
         //
-        // The gathering phase and the TURN facts are concrete-module
-        // knowledge the seam does not carry, so they are resolved through
-        // the module's own free function — the only engine-facing
-        // downcast (the engine never casts `ice_t_` itself; a foreign
-        // IICETransport reports nothing for these fields).  The candidate
-        // counts are derived from the same gathered candidates the seam
-        // already exposes.
-        const auto diag = ice::connectivity_diagnostics_of(*ice_t_);
+        // Read from the seam's own collection state, not from the agent's
+        // state machine: an agent can be connected and still be gathering
+        // (RFC 8445 5.1.1.5), and conflating the two would answer a
+        // different question.
+        out.ice_gathering_state = std::string(ice_t_->gathering_state());
+
+        // The candidate counts come from the seam's own candidate list:
+        // the list is the seam's shape, and three parallel counters would
+        // be a second answer to the same question.
         const auto counts =
             detail::TransportStatsProjector::count_candidates(
                 ice_t_->gathered_local_candidates());
-
-        if (diag.gathering) {
-            out.ice_gathering_state =
-                detail::TransportStatsProjector::ice_gathering_state_name(
-                    *diag.gathering);
-        }
         out.ice_host_candidates  = counts.host;
         out.ice_srflx_candidates = counts.srflx;
         out.ice_relay_candidates = counts.relay;
-        if (diag.turn_transport_used) {
-            out.turn_transport_used =
-                detail::TransportStatsProjector::turn_transport_name(
-                    *diag.turn_transport_used);
-        }
 
         // The failure reason is a pure decision over the facts above, in
         // the spec's priority order (first match reports first).
-        const auto fi = build_failure_inputs(ice_t_);
+        const auto fi = build_failure_inputs(ice_t_,
+                                             turn_transport_unsupported());
         out.ice_failure_reason =
             detail::TransportStatsProjector::ice_failure_reason(fi);
+
+        // ---- The TURN transport in use ------------------------------------
+        //
+        // Read from the engine's own TURN configuration (the same list it
+        // handed to the seam), not from the seam: the engine knows what
+        // it asked for, and that is what this field reports.
+        out.turn_transport_used = turn_transport_name_;
     }
 
     // ---- The round-trip time --------------------------------------------
@@ -434,16 +439,13 @@ void NimRTCEngine::append_ice_recovery_stats(Stats& out) const noexcept {
 void NimRTCEngine::append_turn_credentials_stats(Stats& out) const noexcept {
     if (impl_ == nullptr) return;
 
-    // Fold the ICE module's rejection latch (process-wide, set by the
-    // module's log hook on a 401/403) into the collaborator.  A foreign
-    // IICETransport reports nothing here (the downcast in
-    // `connectivity_diagnostics_of` returns defaults), so "rejected" is
-    // pinned by the collaborator unit tests instead of by a live engine.
-    if (ice_t_ != nullptr) {
-        const auto diag = ice::connectivity_diagnostics_of(*ice_t_);
-        if (diag.turn_credentials_rejected) {
-            impl_->session_state.turn_credentials.note_rejected();
-        }
+    // Fold the seam's rejection report into the collaborator.  A foreign
+    // IICETransport reports nothing here (the default seam returns an
+    // empty failure reason), so "rejected" is pinned by the collaborator
+    // unit tests instead of by a live engine.
+    if (ice_t_ != nullptr &&
+        ice_t_->turn_failure_reason() == "credentials-rejected") {
+        impl_->session_state.turn_credentials.note_rejected();
     }
 
     if (config_.turn_credentials == nullptr) {

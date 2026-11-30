@@ -148,7 +148,7 @@ PUBLIC 链接 `nimrtc::core` 的传递依赖里有它们。所以本片只**补�
 - `tools/check_install_tree_module_closure.py`（**新增**：闭包校验工具）
 - `tools/check_install_tree_module_closure_self_test.py`（**新增**：工具自测）
 - `tests/acceptance/v1-install-tree-module-closure/acceptance.test.cjs`（**新增**：本片验收）
-- `docs/adr/ADR-039-install-tree-module-closure.md`（**新增**：本片 ADR）
+- `docs/adr/ADR-041-install-tree-module-closure.md`（**新增**：本片 ADR）
 - `docs/api/engine_api.md`（**可写**：只记安装树怎么用）
 - `CHANGELOG.md`（**可写**）
 - `specs/slices/v1-install-tree-module-closure.md`（**可写**）
@@ -179,7 +179,7 @@ PUBLIC 链接 `nimrtc::core` 的传递依赖里有它们。所以本片只**补�
 11. `src/engine/` **不**被修改。
 12. `src/modules/**` **不**被修改。
 13. `src/engine/include/` 的公开面**不**变（公开头集合不变）。
-14. `docs/adr/ADR-039-install-tree-module-closure.md` 存在，记录「闭包是什么 / 两份清单怎么同步 / 为什么不自动发现」。
+14. `docs/adr/ADR-041-install-tree-module-closure.md` 存在，记录「闭包是什么 / 两份清单怎么同步 / 为什么不自动发现」。
 15. `docs/api/engine_api.md` 记录安装树怎么用（不写引擎 API 的新东西）。
 16. `CHANGELOG.md` 记录本片。
 
@@ -218,7 +218,7 @@ PUBLIC 链接 `nimrtc::core` 的传递依赖里有它们。所以本片只**补�
 
 ### 五、文档
 
-20. `docs/adr/ADR-039-install-tree-module-closure.md` 存在，说明「闭包是什么 / 两份清单的关系 / 为什么不自动发现模块」。
+20. `docs/adr/ADR-041-install-tree-module-closure.md` 存在，说明「闭包是什么 / 两份清单的关系 / 为什么不自动发现模块」。
 21. `docs/api/engine_api.md` 记录安装树怎么用。
 22. `CHANGELOG.md` 记录本片。
 
@@ -242,7 +242,7 @@ PUBLIC 链接 `nimrtc::core` 的传递依赖里有它们。所以本片只**补�
 | `tools/check_install_tree_module_closure.py` | **新增** |
 | `tools/check_install_tree_module_closure_self_test.py` | **新增** |
 | `tests/acceptance/v1-install-tree-module-closure/acceptance.test.cjs` | **新增** |
-| `docs/adr/ADR-039-install-tree-module-closure.md` | **新增** |
+| `docs/adr/ADR-041-install-tree-module-closure.md` | **新增** |
 
 ## 测试策略
 
@@ -267,7 +267,7 @@ PUBLIC 链接 `nimrtc::core` 的传递依赖里有它们。所以本片只**补�
 | 风险 | 缓解 |
 |---|---|
 | **补了清单，但某个模块是 module-OFF 构建的**（`if(TARGET ...)` 跳过）→ 清单里的名字在某些配置下不存在 | 清单里的名字**只是候选**：安装规则用 `if(TARGET ...)` 守卫，链接规则用 `find_library()` + 「找不到就跳过」。本片的校验器判的是**清单覆盖闭包**（静态），不是**产物存在**（动态）—— 两者分工不同。 |
-| **自动发现模块**听起来更治本，但它会让 `NIMRTC_MODULE_*` 开关的语义变复杂 | 本片**明确不做**，写进 ADR-039 的「不做」清单。治本是「机器守着清单」，不是「不要清单」。 |
+| **自动发现模块**听起来更治本，但它会让 `NIMRTC_MODULE_*` 开关的语义变复杂 | 本片**明确不做**，写进 ADR-041 的「不做」清单。治本是「机器守着清单」，不是「不要清单」。 |
 | **工具自己解析 CMake 的正则太脆** | 工具解析的是**本仓库自己的三个文件**（只读 `src/engine/CMakeLists.txt` + 各模块的 `src/modules/<name>/CMakeLists.txt` + 两份清单），格式受本仓库控制；自测钉住行为。 |
 | **只补不减 → 清单会越滚越大** | 清单里有闭包之外的模块是**对的**（宿主可能直接用 `nimrtc::ice` 等），不是冗余。 |
 | **本片破了 ADR-038 的证据** | ADR-038 的验收套件纳入本片回归（验收标准 19）。 |
@@ -302,7 +302,7 @@ d3d11 dxgi windowsapp mf mfplat mfreadwrite mfuuid
 
 **结论**：链接闭包不只是「哪些 `nimrtc_*` archive」，还是「这些 archive 引用了哪些系统库」。安装树必须把**闭包模块自己的 PRIVATE 系统库**也接回最终链接行，否则「装出来的 bundle 一定链得上」这句承诺是假的。
 
-**本片的处理**：在 config 的 WIN32 分支补上 `windowsapp mf mfplat mfreadwrite mfuuid ole32`。既有项（`ws2_32 bcrypt iphlpapi winmm crypt32 d3d11 dxgi`）一个没动 —— 符合 ADR-039 §3「既有链不动」，也保住了 ADR-038 的验收断言。
+**本片的处理**：在 config 的 WIN32 分支补上 `windowsapp mf mfplat mfreadwrite mfuuid ole32`。既有项（`ws2_32 bcrypt iphlpapi winmm crypt32 d3d11 dxgi`）一个没动 —— 符合 ADR-040 §3「既有链不动」，也保住了 ADR-038 的验收断言。
 
 **留给后续**：本片的工具只判**模块 archive** 的闭包覆盖，不判**系统库**。系统库这一层的漂移目前仍靠下游宿主撞 LNK2019 才发现 —— 与「两份清单漂移」是同一类问题、同一类治法（机器守着）。值得另开一片把「闭包模块的 PRIVATE 系统库」也算进工具的判定范围。
 

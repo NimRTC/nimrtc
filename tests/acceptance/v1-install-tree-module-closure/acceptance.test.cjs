@@ -1,4 +1,4 @@
-// 验收测试 —— 切片 v1-install-tree-module-closure（ADR-039：安装树链上引擎链接闭包）
+// 验收测试 —— 切片 v1-install-tree-module-closure（ADR-041：安装树链上引擎链接闭包）
 //
 // 门禁②要求：每一条验收标准对应一条「真正跑起来」的用例，不能是 todo/skip。
 // 本文件把 spec 的 22 条验收标准（specs/slices/v1-install-tree-module-closure.md
@@ -16,7 +16,7 @@
 //      —— 只用 bundle 里的东西。缺 build 树时条件跳过并点名，永不静默 PASS。
 //   ④ 边界与回归：src/engine/（含公开头）与 src/modules/** 不被本片碰；CI 的
 //      既有安装 + 下游证明腿还在；ADR-038 的验收套件仍然绿（含其关键不变式）。
-//   ⑤ 文档：ADR-039 / engine_api.md / CHANGELOG / 规格的实施记录。
+//   ⑤ 文档：ADR-041 / engine_api.md / CHANGELOG / 规格的实施记录。
 //   ⑥ 诚实性：验收文件自身无 todo 占位。
 //
 // 执行腿依赖 build 树（门禁先 build 再跑验收，树必然在）；树不在时按
@@ -575,9 +575,9 @@ test('判据 19：ADR-038 的验收套件仍然绿（本片不破它的证据）
 // ---------------------------------------------------------------------------
 // 五、文档与契约（验收标准 20-22）
 // ---------------------------------------------------------------------------
-test('判据 20：ADR-039 存在，写清闭包是什么 / 两份清单的关系 / 为什么不自动发现模块', () => {
-    assert.ok(exists('docs/adr/ADR-039-install-tree-module-closure.md'), 'ADR-039 必须存在');
-    const adr = readText('docs/adr/ADR-039-install-tree-module-closure.md');
+test('判据 20：ADR-041 存在，写清闭包是什么 / 两份清单的关系 / 为什么不自动发现模块', () => {
+    assert.ok(exists('docs/adr/ADR-041-install-tree-module-closure.md'), 'ADR-041 必须存在');
+    const adr = readText('docs/adr/ADR-041-install-tree-module-closure.md');
     assert.match(adr, /闭包/, 'ADR 必须写「闭包是什么」');
     assert.match(adr, /_nimrtc_install_shorts/, 'ADR 必须点名安装清单');
     assert.match(adr, /_nimrtc_module_shorts/, 'ADR 必须点名链接清单');
@@ -596,7 +596,7 @@ test('判据 22：CHANGELOG 记录本片', () => {
     const changelog = readText('CHANGELOG.md');
     assert.match(changelog, /v1-install-tree-module-closure|安装树.*模块闭包|install-tree.*module closure/i,
         'CHANGELOG 必须记录本片');
-    assert.match(changelog, /ADR-039/, 'CHANGELOG 必须指向 ADR-039');
+    assert.match(changelog, /ADR-041/, 'CHANGELOG 必须指向 ADR-041');
 });
 
 test('判据 23：spec 记录实施中的发现', () => {
@@ -621,6 +621,11 @@ const WRITE_SET = [
     'tools/check_install_tree_module_closure.py',
     'tools/check_install_tree_module_closure_self_test.py',
     'tests/acceptance/v1-install-tree-module-closure',
+    'docs/adr/ADR-041-install-tree-module-closure.md',
+    // 本片在自己的提交里建的 ADR 当时是 039（v4 线的编号）。合流时 main
+    // 已经占了 039（viewport-window-opt-in），于是本片的 ADR 改号为 041。
+    // 提交历史记的是**建它时的路径**，所以越界检查会看到 039 这条旧路径
+    // —— 同一份 ADR 的旧编号，不是越界。两个编号都在写集里。
     'docs/adr/ADR-039-install-tree-module-closure.md',
     'docs/api/engine_api.md',
     'CHANGELOG.md',
@@ -630,7 +635,7 @@ const REQUIRED_PRODUCTS = [
     'tests/acceptance/v1-install-tree-module-closure/acceptance.test.cjs',
     'tools/check_install_tree_module_closure.py',
     'tools/check_install_tree_module_closure_self_test.py',
-    'docs/adr/ADR-039-install-tree-module-closure.md',
+    'docs/adr/ADR-041-install-tree-module-closure.md',
 ];
 
 // 会话前就存在的工作区杂讯：wolfssl 是 vendored 子模块，其工作区是会话前就

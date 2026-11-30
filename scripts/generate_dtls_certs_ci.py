@@ -18,6 +18,7 @@ It used to work in CI because the pair came from wolfSSL's own cert tree
 vendored submodule -- a build artefact must not dirty a vendored
 dependency's tracked files.
 
+
 The platform split
 ------------------
 `scripts/build_dtls_cert.py` needs the `cryptography` package, and the
@@ -37,6 +38,7 @@ _rust".  41.x is the last pure-C line.
 Usage:
     python scripts/generate_dtls_certs_ci.py
     python scripts/generate_dtls_certs_ci.py --check-only
+
 """
 
 from __future__ import annotations
@@ -75,6 +77,7 @@ def run(cmd: list[str]) -> None:
     """Run a command, failing loudly with its output."""
     print(f"$ {' '.join(cmd)}")
     proc = subprocess.run(cmd, text=True, capture_output=True)
+
     if proc.stdout:
         print(proc.stdout.rstrip())
     if proc.stderr:
@@ -85,6 +88,7 @@ def run(cmd: list[str]) -> None:
         )
 
 
+
 def pip_install(py: str) -> None:
     """Install `cryptography` with the platform's pip invocation."""
     if os.name == "nt":
@@ -92,6 +96,7 @@ def pip_install(py: str) -> None:
     else:
         # `--user` because the runners' Pythons are externally managed.
         run([py, "-m", "pip", "install", "--user", "--upgrade", "cryptography<42"])
+
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -120,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     py = interpreter()
     pip_install(py)
     run([py, str(ROOT / "scripts" / "build_dtls_cert.py")])
+
 
     # The generator skips when the existing cert already covers every local
     # IP, so re-check rather than assume it wrote something.

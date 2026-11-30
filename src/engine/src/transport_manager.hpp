@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file src/engine/src/transport_manager.hpp
  * @brief PRIVATE engine collaborator: ICE / DTLS / SRTP orchestration facade.
  *
@@ -39,7 +39,6 @@
 #include "engine_rate_window.hpp"      // detail::RateWindow (type only)
 #include "engine_security_state.hpp"   // detail::SecurityState (type only)
 #include "engine_session_state.hpp"    // detail::SessionState (type only)
-#include "engine_xr_state.hpp"         // detail::XrState (type only)
 #include "video_stream_set.hpp"        // detail::VideoStreamSet (type only)
 //
 // ADR-080 (v1-transport-manager-pacing): every header included here — direct
@@ -61,7 +60,7 @@
 #include <nimrtc/plugins/net_feedback.hpp>    // plugins::INetFeedback
 #include <nimrtc/plugins/scheduler.hpp>       // plugins::IScheduler
 #include <nimrtc/plugins/video_bitrate_controller.hpp>  // plugins::IVideoBitrateController
-#include <nimrtc/plugins/video_codec.hpp>     // plugins::IVideoCodec
+#include <nimrtc/plugins/video_codec.hpp>     // plugins::IVideoEncoder / IVideoDecoder
 #include <nimrtc/plugins/xr_report.hpp>       // plugins::IXrReport
 
 // Forward declarations only — the header must not drag in the concrete
@@ -135,12 +134,13 @@ public:
     //
     // The engine members these methods used to reach (`config_`,
     // `scheduler_`, `bwe_`, `audio_bitrate_current_bps_`,
-    // `video_bitrate_controller_`, `video_codec_`) are passed in as
+    // `video_bitrate_controller_`, `video_encoder_`) are passed in as
     // parameters by the forwarding stubs in `engine_transport.cpp` (A4b2's
-    // "参数传入" pattern).  `impl_->xr` rides the same path: the
-    // injected-constructor contract is frozen by A4b1 (the pimpl holds
-    // exactly five references), so the state stays in the engine's `Impl`
-    // and is handed over per call — the spec §二's preferred fallback.
+    // "参数传入" pattern).  The peer's TMMBR limit rides the same path:
+    // it used to be read out of `detail::XrState`, but the XR / TMMBR
+    // state now lives in the RTCP plane collaborator (`rtcp_processor.hpp`,
+    // v1.4 plan A3), so the engine hands the limit over as a plain
+    // scalar instead of passing the whole state object across.
     // The `unique_ptr` slots are references so the reset performed here
     // writes back to the engine's copies.
     //
@@ -157,7 +157,7 @@ public:
         std::unique_ptr<plugins::IScheduler>& scheduler,
         std::unique_ptr<plugins::IBwe>& bwe,
         int audio_bitrate_current_bps,
-        detail::XrState& xr) noexcept;
+        std::uint32_t peer_tmmbr_limit_bps) noexcept;
     void feed_video_measured_bitrate(
         std::unique_ptr<plugins::IVideoBitrateController>& controller,
         detail::VideoStreamSet& video_streams,
@@ -166,16 +166,16 @@ public:
     void compute_video_stream_shares(
         std::uint32_t estimate,
         const EngineConfig& config,
-        std::unique_ptr<plugins::IVideoCodec>& video_codec,
-        detail::XrState& xr,
+        std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
+        std::uint32_t peer_tmmbr_limit_bps,
         detail::VideoStreamSet& video_streams) noexcept;
 
     // ---- tick() orchestration (v1-transport-manager-tick) ----------------
     // The three transport-plane steps that used to be inlined in the
     // `NimRTCEngine::tick()` body: the BWE→scheduler push, the
     // per-stream split wrapper, and the scheduler drain.  The engine
-    // members they reach (`bwe_` / `scheduler_` / `impl_->xr` /
-    // `config_` / `video_codec_` / `impl_->video_state.video_streams` /
+    // members they reach (`bwe_` / `scheduler_` / the peer's TMMBR limit /
+    // `config_` / `video_encoder_` / `impl_->video_state.video_streams` /
     // `ice_t_`) are passed in as parameters by the tick() body (A4b2's
     // "参数传入" pattern).  The `unique_ptr` slots are references so a
     // mutation here would write back to the engine's copies; the tick()
@@ -183,12 +183,12 @@ public:
     void push_bwe_estimate_to_scheduler(
         std::unique_ptr<plugins::IBwe>& bwe,
         std::unique_ptr<plugins::IScheduler>& scheduler,
-        detail::XrState& xr) noexcept;
+        std::uint32_t peer_tmmbr_limit_bps) noexcept;
     void compute_video_stream_shares_from_bwe(
         std::unique_ptr<plugins::IBwe>& bwe,
         const EngineConfig& config,
-        std::unique_ptr<plugins::IVideoCodec>& video_codec,
-        detail::XrState& xr,
+        std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
+        std::uint32_t peer_tmmbr_limit_bps,
         detail::VideoStreamSet& video_streams) noexcept;
     void drain_scheduler(
         SessionState& state,
@@ -287,7 +287,7 @@ public:
 
     // ---- inbound demux / DTLS / SRTP (moved from engine_transport.cpp) -----
     // The receive path's engine members (`is_open()` / `is_ice_connected()` /
-    // `handle_rtcp` / `handle_rtp` / `video_codec_` / `state_` /
+    // `handle_rtcp` / `handle_rtp` / `video_encoder_` / `state_` /
     // `fail_call_state` / `on_control_bytes`) are passed in as parameters by
     // the forwarding stubs (A4b2).  `rtp::PacketView` is forward-declared —
     // the receive-side parser is not concentrated to one file (ADR-025).
@@ -297,7 +297,7 @@ public:
         const plugins::BufferView& pkt,
         std::function<bool()> is_open,
         std::function<bool()> is_ice_connected,
-        std::unique_ptr<plugins::IVideoCodec>& video_codec,
+        std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
         bool is_open_state,
         std::function<void(plugins::BufferView)> handle_rtcp,
         std::function<void(const rtp::PacketView&)> handle_rtp,
@@ -316,13 +316,13 @@ public:
     int drain_dtls(
         SessionState& state,
         plugins::IICETransport* ice,
-        std::unique_ptr<plugins::IVideoCodec>& video_codec,
+        std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
         bool is_open_state,
         std::function<void(NimRTCEngine::CallFailure, std::string_view)>
             fail_call_state,
         std::function<void(std::span<const std::uint8_t>)> on_control_bytes) noexcept;
     void maybe_install_srtp_keys(SessionState& state,
-                                 std::unique_ptr<plugins::IVideoCodec>& video_codec,
+                                 std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
                                  bool is_open_state) noexcept;
     std::uint32_t feed_srtp_inbound(const std::uint8_t* srtp_packet,
                                     std::size_t len) noexcept;

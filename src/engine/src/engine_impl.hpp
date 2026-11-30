@@ -36,7 +36,6 @@
  *   | `detail::SessionState`          | `engine_session_state.hpp`    |
  *   | `detail::ScratchBuffers`        | `engine_scratch.hpp`          |
  *   | `detail::TimelineState`         | `engine_timeline_state.hpp`   |
- *   | `detail::XrState`               | `engine_xr_state.hpp`         |
  *   | `detail::RefFrameTable`         | `engine_ref_frame_table.hpp`  |
  *   | `detail::RenderState`           | `engine_render_state.hpp`     |
  *   | `detail::ControlChannelInbox`   | `engine_control_inbox.hpp`    |
@@ -51,13 +50,9 @@
  * own composition stays here.
  *
  * The collaborators the plan §4.3 proposes (a `VideoPipeline`, an
- * `AudioPipeline`, an `RtpPacketizer`, …) are *not* introduced by this
- * change: each of them would move a coherent slice of behaviour *out*
- * of the engine, and doing that is a behavioural change that needs its
- * own review.  This change is the purely mechanical part — separating
- * the header's three kinds of content — so that the later moves are
- * reviewable in isolation.
- *
+ * `AudioPipeline`, …) are introduced one at a time, each in its own
+ * reviewable slice.  `detail::RtcpProcessor` is the first of them
+ * (v1.4 plan §11.4.1 A3).
  * ## The `detail` namespace
  *
  * The few helpers that remain here (`trace`, `steady_now_us`,
@@ -70,15 +65,13 @@
  * @file src/engine/src/engine.cpp
  * @brief NimRTCEngine — wires ICE + SDP + RTP + JB + Audio3A + DTLS + SRTP + Opus.
  *
- * P1.1 implementation:
- *   - open(): create ICE transport via PluginRegistry (id="ice" → IceTransport),
- *     SDP parser/munger, Audio3A, Opus codec, DTLS session, SRTP context.
- *   - create_offer: emit RFC 8829-compliant audio-only offer with Opus payload,
- *     BUNDLE, rtcp-mux, ICE credentials, candidates, DTLS fingerprint.
- *   - process_remote_sdp: parse remote SDP, apply ICE credentials + candidates,
- *     configure DTLS role + peer fingerprint, emit answer.
- *   - tick: drain transport.recv() + drain_dtls(); demux by first byte.
- *   - send_audio: 3A → Opus encode → RTP packetise → SRTP encrypt → ICE.send.
+ * P1.1 implementation: `open()` creates the ICE transport, the SDP
+ * parser/munger, Audio3A, the Opus codec, the DTLS session and the SRTP
+ * context; `create_offer()` emits an RFC 8829-compliant audio-only offer;
+ * `process_remote_sdp()` configures the ICE credentials, the DTLS role
+ * and the peer fingerprint; `tick()` drains the transport and the DTLS
+ * session and demuxes by first byte; `send_audio()` runs 3A → Opus
+ * encode → RTP packetise → SRTP encrypt → ICE.send.
  *
  * ICE-specific methods (state(), local_ufrag(), wait_for_gathering(),
  * gathered_local_candidates(), set_remote_description(), etc.) are accessed
@@ -110,8 +103,8 @@
 #include "engine_stats_state.hpp"
 #include "engine_timeline_state.hpp"
 #include "engine_video_state.hpp"
-#include "engine_xr_state.hpp"
-#include "rtcp_processor.hpp"   // RTCP behaviour collaborator (v1-rtcp-processor-collaborator)
+#include "engine_rtcp_adapters.hpp"
+#include "rtcp_processor.hpp"
 #include "transport_manager.hpp"   // transport collaboration facade (v1-transport-manager-facade)
 #include "video_codec_config.hpp"
 #include "video_negotiation.hpp"
@@ -314,8 +307,18 @@ struct NimRTCEngine::Impl {
     // RFC 3611 extended reports + RFC 5104 TMMBR/TMMBN in one collaborator:
     // the negotiated flags are the authority on what may be sent
     // (RFC 3611 §5.1, RFC 5104 §7.2).
-    detail::XrState xr;
-    detail::RtcpProcessor rtcp_processor;   // RTCP behaviour (v1-rtcp-processor-collaborator)
+    //
+    // v1.4 plan A3: the XR / TMMBR state moved into the RTCP
+    // collaborator (`rtcp_processor.hpp`), because the only thing that
+    // ever read it was the RTCP plane itself.
+    detail::RtcpProcessor rtcp;
+
+    // ---- The RTCP plane's downstream adapters --------------------------
+    // The plane reaches the net-feedback collector, the XR consumer and
+    // the key-frame request path through three narrow adapters (see
+    // `engine_rtcp_adapters.hpp`).  They are grouped into one member
+    // so the state header carries one collaborator, not three.
+    detail::RtcpAdapters rtcp_adapters;
 
     // ---- The feature-scoped state --------------------------------------
     // One member per feature; see the table in the file header.
@@ -394,5 +397,4 @@ struct NimRTCEngine::Impl {
     // Facade over the transport members above: references, no ownership.
     detail::TransportManager transport_manager{dtls, srtp, session, security, feedback};
 };
-
 }  // namespace nimrtc::engine

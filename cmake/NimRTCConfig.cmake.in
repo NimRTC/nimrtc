@@ -63,7 +63,7 @@ set(_nimrtc_module_shorts
   jb
   bwe
   sched
-  # v1-install-tree-module-closure (ADR-039): `nimrtc_sched` links
+  # v1-install-tree-module-closure (ADR-041): `nimrtc_sched` links
   # `nimrtc::pacing` PRIVATE, so the flat chain must carry pacing after
   # sched — a GNU static linker resolves symbols left-to-right.
   pacing
@@ -77,7 +77,7 @@ set(_nimrtc_module_shorts
   session
   assembly
   datachannel
-  # v1-install-tree-module-closure (ADR-039): dtmf and the video
+  # v1-install-tree-module-closure (ADR-041): dtmf and the video
   # bitrate-control / capture modules (engine PRIVATE).  video_capture
   # links nimrtc::video_frame, so it must precede video_frame on the flat
   # chain.
@@ -91,7 +91,7 @@ set(_nimrtc_module_shorts
   # v1-install-tree-video-deps (ADR-038): `nimrtc_h264` links
   # `nimrtc::nvcodec` PUBLIC, so the flat chain must carry the nvcodec
   # archive after h264 — a GNU static linker resolves symbols left-to-right.
-  # v1-install-tree-module-closure (ADR-039): the H.265 / AV1 / VP9 codec
+  # v1-install-tree-module-closure (ADR-041): the H.265 / AV1 / VP9 codec
   # modules link nvcodec the same way, so they precede it too.
   av1
   h265
@@ -104,7 +104,7 @@ set(_nimrtc_module_shorts
   rtx
   video_pipeline
   video_sink
-  # v1-install-tree-module-closure (ADR-039): the render-clock module and
+  # v1-install-tree-module-closure (ADR-041): the render-clock module and
   # the remote-desktop audio-device / input / QoE modules (engine PRIVATE).
   video_sync
   audio_device
@@ -167,6 +167,35 @@ endif()
 #
 # v1.2.0 (plan E7): `nimrtc_vendor_usrsctp` / `usrsctp` used to be listed
 # here; the usrsctp vendor tree was removed with the usrsctp backend.
+#
+# `nimrtc_vendor_portaudio` belongs here for the same reason `opus` does:
+# the audio-device module links it PRIVATE, so a static downstream consumer
+# that chains `nimrtc_audio_device` needs the `Pa_*` symbols on the final
+# link line.  The archive is installed by cmake/NimRTCInstall.cmake §2b.
+#
+# `nimrtc_vendor_dav1d` and `nimrtc_vendor_libsamplerate` belong here for
+# the same reason, and were MISSING until 2026-11-28:
+#
+#   - dav1d: the av1 module links it PRIVATE, so a consumer that chains
+#     `nimrtc_av1` needs the `dav1d_*` symbols on the final link line.
+#     Without it a downstream host fails with 8 unresolved externals
+#     (dav1d_open, dav1d_data_create, ...).
+#   - libsamplerate: the audio-device module links it PRIVATE, so a
+#     consumer that chains `nimrtc_audio_device` needs the `src_*`
+#     symbols.  Without it: 5 unresolved externals.
+#
+# `yuv` is upstream libyuv's own archive name (the wrapper's NimRTC
+# target is INTERFACE and links upstream's `yuv`), so it is chained under
+# that name.  The video-frame module links it PRIVATE, so a consumer that
+# chains `nimrtc_video_frame` needs `I420Scale`.  Without it: 1
+# unresolved external.
+#
+# `SvtAv1Enc` is upstream SVT-AV1's own archive name (the wrapper's
+# NimRTC target is INTERFACE and links upstream's `SvtAv1Enc`).  The
+# av1 module links the wrapper PRIVATE, so a consumer that chains
+# `nimrtc_av1` needs the `SvtAv1Enc*` symbols.  Upstream installs the
+# archive through its OWN install() rules, so it is not installed by
+# cmake/NimRTCInstall.cmake -- but it still has to be chained here.
 set(_nimrtc_vendor_names
   opus
   srtp3
@@ -174,6 +203,11 @@ set(_nimrtc_vendor_names
   wolfssl
   msquic
   msquic_platform
+  nimrtc_vendor_portaudio
+  nimrtc_vendor_dav1d
+  nimrtc_vendor_libsamplerate
+  yuv
+  SvtAv1Enc
 )
 foreach(_vname IN LISTS _nimrtc_vendor_names)
   unset(_nimrtc_vendor_path)
@@ -272,7 +306,7 @@ if(WIN32)
   # names here.  Both are Windows SDK system libs, so the bundle stays
   # self-contained on any host with the SDK.
   #
-  # v1-install-tree-module-closure (ADR-039): the *closure* modules the
+  # v1-install-tree-module-closure (ADR-041): the *closure* modules the
   # engine links PRIVATE have their own PRIVATE Windows system libs, and
   # those are lost exactly the same way.  The installed archive keeps the
   # object code but not the link properties, so a downstream host that
@@ -290,12 +324,18 @@ if(WIN32)
   #     MF_MT_FRAME_RATE / MFMediaType_Video (those are the mfuuid ones).
   #   audio_device (engine PRIVATE) -> ole32
   #     IMMDeviceEnumerator / IAudioClient (WASAPI loopback).
+  #   nimrtc_vendor_portaudio (vendored) -> dsound uuid
+  #     The DirectSound backend's IDirectSoundCapture / IDirectSoundOutlet
+  #     (dsound), and the COM GUIDs the WASAPI / MME glue reads (uuid).
+  #     winmm is already listed above (the waveIn / waveOut API behind the
+  #     MME backend); ole32 carries the COM plumbing PortAudio needs too.
   #
   # These are **Windows SDK system libs** — they are not part of the
   # bundle and are not installed by it; they just have to be named on the
   # final link line.  A host with the Windows SDK has them all.
   list(APPEND _nimrtc_found_libs ws2_32 bcrypt iphlpapi winmm crypt32 d3d11 dxgi)
   list(APPEND _nimrtc_found_libs windowsapp mf mfplat mfreadwrite mfuuid ole32)
+  list(APPEND _nimrtc_found_libs dsound uuid)
 elseif(UNIX)
   list(APPEND _nimrtc_found_libs pthread dl m)
 endif()

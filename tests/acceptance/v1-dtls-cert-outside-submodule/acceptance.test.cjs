@@ -329,45 +329,82 @@ test('判据 8：运行期候选表不含子模块路径，且有解释注释', 
 // ---------------------------------------------------------------------------
 const WORKFLOWS = ['ci.yml', 'ci-fast.yml', 'interop.yml', 'release.yml', 'soak.yml', 'hardware.yml'];
 
+// 证书生成有两种形态，都算数：
+//
+//   1. 直接跑 `scripts/build_dtls_cert.py`（本片原来的形态）；
+//   2. 跑 `scripts/generate_dtls_certs_ci.py` —— main 后来把这个步骤
+//      **集中**了：它自己装 `cryptography<42`、再调 `build_dtls_cert.py`，
+//      而且它同时处理 Windows / POSIX 两种 pip 调用形态。
+//
+// 判据要问的是「这个 workflow 在跑 DTLS 测试之前，证书会不会被生成」，
+// 而不是「它调的是哪个脚本」—— 集中化没有削弱这个保证，只是换了门。
+// 第二种形态必须同时给出**生成**（不带 --check-only）和**检查**
+// （--check-only）两种调用，只检查不生成是不够的。
+function certGenerationCalls(text) {
+    const all = text.match(/python3?\s+scripts\/(?:build_dtls_cert|generate_dtls_certs_ci)\.py[^\n]*/g) || [];
+    return all.filter(l => !l.includes('--check-only'));
+}
+
 test('判据 10：6 个 workflow 都有显式的证书生成步骤', () => {
     for (const wf of WORKFLOWS) {
         const rel = path.join('.github', 'workflows', wf);
         const p = path.join(ROOT, rel);
         assert.ok(fs.existsSync(p), `${wf} 必须存在`);
         const text = readText(p);
-        assert.match(
-            text,
-            /python3?\s+scripts\/build_dtls_cert\.py/,
-            `${wf} 必须显式跑 scripts/build_dtls_cert.py`,
+        assert.ok(
+            certGenerationCalls(text).length > 0,
+            `${wf} 必须显式生成证书（跑 scripts/build_dtls_cert.py 或 scripts/generate_dtls_certs_ci.py）`,
         );
     }
 });
 
 test('判据 11：证书步骤的 cryptography 约束是 <42，且带注释说明上限来源', () => {
+    // 约束落在哪，取决于生成走的是哪种形态：
+    //   * 直接跑 build_dtls_cert.py 的 workflow —— 约束在 workflow 里
+    //     （它自己 pip install）；
+    //   * 跑 generate_dtls_certs_ci.py 的 workflow —— 约束在那个脚本里
+    //     （集中形态由脚本负责装依赖）。
+    // 两条路都必须有 `cryptography<42`，且都要有注释解释为何是 42。
+    const PINNED = /"cryptography<42"/;
+    const RUST_NOTE = /Rust-backed|cryptography_rust\.dll/;
+
+    const generator = readText(path.join(ROOT, 'scripts', 'generate_dtls_certs_ci.py'));
+    assert.match(generator, PINNED,
+        'generate_dtls_certs_ci.py 必须把 cryptography 钉在 <42');
+    assert.match(generator, RUST_NOTE,
+        'generate_dtls_certs_ci.py 必须用注释解释为何钉 <42');
+
     for (const wf of WORKFLOWS) {
         const text = readText(path.join(ROOT, '.github', 'workflows', wf));
         const installs = text.match(/pip install[^\n]*cryptography[^\n]*/g) || [];
-        assert.ok(installs.length > 0, `${wf} 里必须有安装 cryptography 的步骤`);
         for (const line of installs) {
-            assert.match(line, /"cryptography<42"/, `${wf} 的约束必须写 cryptography<42（实际：${line.trim()}）`);
+            assert.match(line, PINNED, `${wf} 的约束必须写 cryptography<42（实际：${line.trim()}）`);
             assert.equal(
                 />=\s*42/.test(line),
                 false,
                 `${wf} 不得出现 >=42（PyPI Windows wheel 缺 cryptography_rust.dll）`,
             );
         }
-        // 注释必须解释上限：至少命中「Rust-backed」或「cryptography_rust.dll」之一。
-        assert.ok(
-            /Rust-backed|cryptography_rust\.dll/.test(text),
-            `${wf} 必须用注释解释为何钉 <42`,
-        );
+        // workflow 自己装依赖时，注释必须在 workflow 里；否则注释由集中脚本承担
+        // （上面已断言过）。
+        if (installs.length > 0) {
+            assert.ok(
+                RUST_NOTE.test(text),
+                `${wf} 必须用注释解释为何钉 <42`,
+            );
+        }
     }
 });
 
 test('判据 12：ci.yml 的证书相关改动不夹带无关内容（步骤名与作用域清晰）', () => {
     const text = readText(path.join(ROOT, '.github', 'workflows', 'ci.yml'));
     // 每个生成步骤都必须有独立的 `- name:`，便于审计「这一步是谁加的、做什么」。
-    const idx = text.indexOf('scripts/build_dtls_cert.py');
+    // 两种形态都算（直接跑 build_dtls_cert.py，或走集中形态
+    // generate_dtls_certs_ci.py），但取**第一个生成调用**（不含
+    // --check-only），否则检查调用会落在步骤名之前。
+    const calls = certGenerationCalls(text);
+    assert.ok(calls.length > 0, 'ci.yml 必须有证书生成步骤');
+    const idx = text.indexOf(calls[0]);
     assert.ok(idx > 0, 'ci.yml 必须有证书生成步骤');
     const window = text.slice(Math.max(0, idx - 1200), idx);
     assert.match(window, /-\s*name:\s*.*(DTLS|cert)/i, '证书生成步骤必须有独立且自解释的 name');

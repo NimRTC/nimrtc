@@ -510,29 +510,14 @@ jobs:
           python tools/fetch_webrtc_apm.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # The Chrome-friendly DTLS cert pair is a BUILD ARTEFACT, not a
-      # checked-in file: `tests/wolfssl_dtls/certs/` is gitignored
-      # (`.gitignore:227`).  A fresh checkout therefore has neither
-      # `server-ecc.pem` nor `ecc-key.pem`, and CMake's
-      # `nimrtc_copy_wolfssl_certs()` POST_BUILD step copies them
-      # unconditionally -- so without this step the build fails with
-      # "Error copying file (if different) from .../ecc-key.pem".
-      #
-      # It used to work in CI because the pair came from wolfSSL's own cert
-      # tree (upstream tracks `certs/ecc-key.pem`), but the pair has moved
-      # out of the vendored submodule -- a build artefact must not dirty a
-      # vendored dependency's tracked files.
-      #
-      # `cryptography<42` on purpose: 42+ ships a Rust-backed Windows wheel
-      # whose `cryptography_rust.dll` is not bundled in the PyPI artefact,
-      # so `import cryptography` fails with "DLL load failed while
-      # importing _rust".  41.x is the last pure-C line.
-      - name: Generate the DTLS test certificate pair
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade "cryptography<42"
-          python scripts/build_dtls_cert.py
-
+      # NOTE: the Chrome-friendly DTLS cert pair is NOT generated here.
+      # This job configures with NIMRTC_BUILD_TESTS=OFF and
+      # NIMRTC_BUILD_EXAMPLES=OFF, so it builds neither the test tree
+      # (whose `nimrtc_copy_wolfssl_certs()` rule copies the pair) nor
+      # the examples (whose `nimrtc_stage_runtime()` rule does the same).
+      # The pair is a build artefact in `tests/wolfssl_dtls/certs/`
+      # (gitignored, `.gitignore:227`), and no release-binary path reads
+      # it -- the shipped bundles carry their own certs.
       - name: Configure
         shell: pwsh
         run: |
@@ -1629,6 +1614,24 @@ jobs:
       # release" banner, missing code fence, missing known issue).
       # Refresh the body explicitly so a re-run is idempotent: the
       # published draft always ends up with the body generated here.
+      #
+      # This step fails **after** the assets are uploaded and after the
+      # draft exists, so the release SURVIVES -- but a reviewer looking
+      # at the red run used to have to infer three things from the log:
+      # what happened to the body, which release object is live, and
+      # whether the assets are complete.  At the v1.3.0 cut (run
+      # 45123680856) the job went red with "no draft release found for
+      # v1.3.0" while the release was published with all fourteen assets
+      # attached, and the record's `published_at` (2026-11-23T05:56:20Z)
+      # was EARLIER than its `created_at` (2026-11-23T06:21:54Z) -- the
+      # record had been deleted and recreated -- and nothing said so.
+      #
+      # So the failure path PRINTS the diagnosis: the body state, the
+      # live release object (there can be more than one for a tag, and
+      # the one this run kept is not necessarily the one it created),
+      # and the asset list.  The step still fails -- the release is not
+      # rolled back -- so the human sees a red job AND a log that says
+      # what state the release is actually in.
       - name: Refresh the draft release body
         shell: bash
         env:
@@ -1636,11 +1639,70 @@ jobs:
           RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
         run: |
           set -euo pipefail
+
+          # Print what the release objects for this tag actually look
+          # like, and whether their assets are complete.  Called on both
+          # the success and the failure path, because the *success* path
+          # is where the "the softprops action kept the older draft"
+          # surprise shows up -- the body refresh succeeds, but against
+          # an object this run did not create.
+          diagnose() {
+            local why="$1"
+            echo "::group::Release diagnosis (${why})"
+            echo "tag: ${RELEASE_TAG}"
+
+            local rels
+            rels="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq "[.[] | select(.tag_name == \"${RELEASE_TAG}\")]")" || {
+              echo "::error::could not read the release objects for ${RELEASE_TAG}"
+              echo "::endgroup::"
+              return 0
+            }
+
+            local count
+            count="$(jq 'length' <<<"${rels}")"
+            echo "release objects for this tag: ${count}"
+
+            if [[ "${count}" == "0" ]]; then
+              echo "::error::no release object carries the tag ${RELEASE_TAG}"
+              echo "::endgroup::"
+              return 0
+            fi
+
+            # More than one object for a tag is the state the softprops
+            # action leaves behind: it creates a fresh draft and then
+            # deletes the duplicate.  Say so, and say which one is the
+            # published one -- that is the object a reader will see.
+            jq -r '.[] |
+              "  - id=\(.id) draft=\(.draft) published_at=\(.published_at // "never") created_at=\(.created_at) assets=\(.assets | length)"' \
+              <<<"${rels}"
+
+            local published
+            published="$(jq -r '[.[] | select(.draft == false)] | first | .id // empty' <<<"${rels}")"
+            if [[ -n "${published}" ]]; then
+              echo "the PUBLISHED release object is id=${published}"
+              local names
+              names="$(jq -r '.[] | select(.id == '"${published}"') | .assets[].name' <<<"${rels}")"
+              local n
+              n="$(printf '%s\n' "${names}" | grep -c . || true)"
+              echo "the published object carries ${n} asset(s):"
+              printf '%s\n' "${names}" | sed 's/^/    /'
+            else
+              echo "::error::no PUBLISHED release object for ${RELEASE_TAG} -- the release is still a draft"
+            fi
+
+            echo "the body generated in this run is in dist/release_notes.md ($(wc -c < dist/release_notes.md) bytes)"
+            echo "::endgroup::"
+          }
+
           release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
             --jq ".[] | select(.tag_name == \"${RELEASE_TAG}\" and .draft == true) | .id" \
             | head -n1)"
           if [[ -z "${release_id}" ]]; then
             echo "::error::no draft release found for ${RELEASE_TAG}"
+            echo "::error::the release body was NOT refreshed -- the body in dist/release_notes.md was discarded"
+            diagnose "no draft release found for ${RELEASE_TAG}"
+            echo "::error::the release itself SURVIVED (the assets were uploaded before this step); only the body did not refresh.  See the diagnosis group above for the live release object and its asset list."
             exit 1
           fi
           payload="${RUNNER_TEMP}/release_body.json"
@@ -1650,10 +1712,18 @@ jobs:
           # create a bogus tag instead of v1.0.2.
           jq -n --arg tag "${RELEASE_TAG}" --rawfile body dist/release_notes.md \
             '{tag_name: $tag, body: $body}' > "${payload}"
-          gh api --method PATCH \
+          if ! gh api --method PATCH \
             "repos/${GITHUB_REPOSITORY}/releases/${release_id}" \
             --input "${payload}" --silent
+          then
+            echo "::error::the PATCH that refreshes the body of draft release ${release_id} failed"
+            echo "::error::the release body was NOT refreshed -- the body in dist/release_notes.md was discarded"
+            diagnose "the body PATCH failed for draft ${release_id}"
+            echo "::error::the release itself SURVIVED; only the body did not refresh.  See the diagnosis group above."
+            exit 1
+          fi
           echo "[+] refreshed the body of draft release ${release_id} (${RELEASE_TAG})"
+          diagnose "the body refresh succeeded against draft ${release_id}"
 
       - name: Surface attestation in Step Summary
         if: always()

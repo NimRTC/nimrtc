@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file src/engine/src/transport_manager.cpp
  * @brief The engine's ICE / DTLS / SRTP orchestration.
  *
@@ -313,7 +313,7 @@ void TransportManager::update_pacing_rates(
     std::unique_ptr<plugins::IScheduler>& scheduler,
     std::unique_ptr<plugins::IBwe>& bwe,
     int audio_bitrate_current_bps,
-    detail::XrState& xr) noexcept {
+    std::uint32_t peer_tmmbr_limit_bps) noexcept {
     if (!config.media_pacing_enabled) return;
     if (!scheduler || !bwe) return;
 
@@ -322,7 +322,7 @@ void TransportManager::update_pacing_rates(
     // knows what it can receive, and the TMMBN we send is a promise
     // that the limit is in force.
     std::uint32_t estimate = bwe->estimate().target_bitrate_bps;
-    const std::uint32_t peer_limit = xr.peer_tmmbr_limit_bps;
+    const std::uint32_t peer_limit = peer_tmmbr_limit_bps;
     if (peer_limit > 0 && (estimate == 0 || estimate > peer_limit)) {
         estimate = peer_limit;
     }
@@ -433,8 +433,8 @@ void TransportManager::feed_video_measured_bitrate(
 void TransportManager::compute_video_stream_shares(
     std::uint32_t estimate,
     const EngineConfig& config,
-    std::unique_ptr<plugins::IVideoCodec>& video_codec,
-    detail::XrState& xr,
+    std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
+    std::uint32_t peer_tmmbr_limit_bps,
     detail::VideoStreamSet& video_streams) noexcept {
     detail::BandwidthAllocation& alloc = feedback_state().pacing_allocation_;
     alloc.targets.clear();
@@ -461,7 +461,7 @@ void TransportManager::compute_video_stream_shares(
     // deficit, and the elastic video stream would be starved by a
     // promise the engine is about to break anyway.
     int audio_cap = audio_ceiling;
-    const std::uint32_t peer_limit = xr.peer_tmmbr_limit_bps;
+    const std::uint32_t peer_limit = peer_tmmbr_limit_bps;
     if (peer_limit > 0) {
         if (audio_floor > static_cast<int>(peer_limit)) {
             audio_floor = static_cast<int>(peer_limit);
@@ -494,7 +494,7 @@ void TransportManager::compute_video_stream_shares(
     std::uint32_t video_ceiling_total = 0;
     {
         std::uint32_t default_ceiling = 0;
-        if (video_codec) default_ceiling = video_codec->config().bitrate_bps;
+        if (video_encoder) default_ceiling = video_encoder->config().bitrate_bps;
 
         detail::BandwidthDemand video_demand;
         video_demand.reserved   = false;
@@ -507,7 +507,11 @@ void TransportManager::compute_video_stream_shares(
             detail::BandwidthDemand d;
             d.reserved   = false;
             d.weight      = stream->weight;
-            d.ceiling_bps = stream->codec ? stream->codec->config().bitrate_bps : 0u;
+            // The encoder is what produces the stream's frames, so its
+            // configured bitrate is the stream's ceiling.  (`IVideoCodec`
+            // was split into an encoder / decoder pair; the *encoder*
+            // half carries the outbound configuration.)
+            d.ceiling_bps = stream->encoder ? stream->encoder->config().bitrate_bps : 0u;
             demands.push_back(d);
             video_ceiling_total += d.ceiling_bps;
         }
@@ -557,7 +561,7 @@ void TransportManager::compute_video_stream_shares(
 void TransportManager::push_bwe_estimate_to_scheduler(
     std::unique_ptr<plugins::IBwe>& bwe,
     std::unique_ptr<plugins::IScheduler>& scheduler,
-    detail::XrState& xr) noexcept {
+    std::uint32_t peer_tmmbr_limit_bps) noexcept {
     if (!bwe || !scheduler) return;
 
     // estimate() is cheap (reads an atomic snapshot in the AIMD impl) and
@@ -566,7 +570,7 @@ void TransportManager::push_bwe_estimate_to_scheduler(
     // budget rather than reading "0 = total sender pause" on a transient
     // BWE startup glitch.
     std::uint32_t target_bps = bwe->estimate().target_bitrate_bps;
-    const std::uint32_t peer_limit = xr.peer_tmmbr_limit_bps;
+    const std::uint32_t peer_limit = peer_tmmbr_limit_bps;
     if (peer_limit > 0 && (target_bps == 0 || target_bps > peer_limit)) {
         target_bps = peer_limit;
     }
@@ -578,20 +582,20 @@ void TransportManager::push_bwe_estimate_to_scheduler(
 void TransportManager::compute_video_stream_shares_from_bwe(
     std::unique_ptr<plugins::IBwe>& bwe,
     const EngineConfig& config,
-    std::unique_ptr<plugins::IVideoCodec>& video_codec,
-    detail::XrState& xr,
+    std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
+    std::uint32_t peer_tmmbr_limit_bps,
     detail::VideoStreamSet& video_streams) noexcept {
     if (!bwe) return;
 
     // The peer's TMMBR limit wins over the estimate here (v1.2.0, session
     // plan X5) — the tightest of the two is the budget the split sees.
     std::uint32_t budget = bwe->estimate().target_bitrate_bps;
-    const std::uint32_t peer_limit = xr.peer_tmmbr_limit_bps;
+    const std::uint32_t peer_limit = peer_tmmbr_limit_bps;
     if (peer_limit > 0 && (budget == 0 || budget > peer_limit)) {
         budget = peer_limit;
     }
     if (budget > 0) {
-        compute_video_stream_shares(budget, config, video_codec, xr,
+        compute_video_stream_shares(budget, config, video_encoder, peer_limit,
                                     video_streams);
     }
 }
@@ -1561,7 +1565,7 @@ void TransportManager::on_transport_recv(
     SessionState& state, plugins::IICETransport* ice,
     const plugins::BufferView& pkt, std::function<bool()> is_open,
     std::function<bool()> is_ice_connected,
-    std::unique_ptr<plugins::IVideoCodec>& video_codec, bool is_open_state,
+    std::shared_ptr<plugins::IVideoEncoder>& video_encoder, bool is_open_state,
     std::function<void(plugins::BufferView)> handle_rtcp,
     std::function<void(const rtp::PacketView&)> handle_rtp,
     std::function<void(NimRTCEngine::CallFailure, std::string_view)>
@@ -1624,7 +1628,7 @@ void TransportManager::on_transport_recv(
         // never sees our cookie and keeps retransmitting its cookie-less
         // ClientHello forever.
         if (is_ice_connected()) {
-            drain_dtls(state, ice, video_codec, is_open_state,
+            drain_dtls(state, ice, video_encoder, is_open_state,
                        fail_call_state, on_control_bytes);
         }
         return;
@@ -1652,7 +1656,7 @@ void TransportManager::on_transport_recv(
         }
         d->feed_inbound(bytes, from);
         if (is_ice_connected()) {
-            drain_dtls(state, ice, video_codec, is_open_state,
+            drain_dtls(state, ice, video_encoder, is_open_state,
                        fail_call_state, on_control_bytes);
         }
         return;
@@ -1746,7 +1750,7 @@ void TransportManager::feed_media_inbound(
 
 int TransportManager::drain_dtls(
     SessionState& state, plugins::IICETransport* ice,
-    std::unique_ptr<plugins::IVideoCodec>& video_codec, bool is_open_state,
+    std::shared_ptr<plugins::IVideoEncoder>& video_encoder, bool is_open_state,
     std::function<void(NimRTCEngine::CallFailure, std::string_view)>
         fail_call_state,
     std::function<void(std::span<const std::uint8_t>)> on_control_bytes) noexcept {
@@ -1817,7 +1821,7 @@ int TransportManager::drain_dtls(
                 "engine[dtls→srtp]: DTLS reached Connected, "
                 "calling maybe_install_srtp_keys()");
         }
-        maybe_install_srtp_keys(state, video_codec, is_open_state);
+        maybe_install_srtp_keys(state, video_encoder, is_open_state);
     }
 
     // ---- The control channel's inbound path (plan G1) --------------------
@@ -1838,7 +1842,7 @@ int TransportManager::drain_dtls(
 }
 
 void TransportManager::maybe_install_srtp_keys(
-    SessionState& state, std::unique_ptr<plugins::IVideoCodec>& video_codec,
+    SessionState& state, std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
     bool is_open_state) noexcept {
     // Idempotency: only install once per DTLS connection.
     if (security_state().srtp_installed) {
@@ -2018,8 +2022,8 @@ void TransportManager::maybe_install_srtp_keys(
     //
     // `force_keyframe()` is the same door an inbound PLI uses, so the
     // encoder's own policy (the key-frame storm limiter) still applies.
-    if (video_codec) {
-        (void)video_codec->force_keyframe();
+    if (video_encoder) {
+        (void)video_encoder->force_keyframe();
         log.info("engine[dtls→srtp]: armed the video encoder for an IDR — "
                  "the first frame on the wire will carry the parameter sets");
     }

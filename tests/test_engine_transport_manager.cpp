@@ -2760,14 +2760,18 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsSendsOutboundRecordsAndAppData) {
     h.dtls->outbound = {rec1, rec2};
     h.dtls->app_data = {{9, 9, 9}};
     int ctl_calls = 0;
-    std::span<const std::uint8_t> ctl_bytes;
+    // The control callback's span points into the DTLS session's app-data
+    // buffer, which `drain_dtls()` owns for the duration of the call only.
+    // Holding the span past the call reads freed memory -- the Linux legs
+    // caught it as a garbage first byte (2026-11-30).  Copy the bytes.
+    std::vector<std::uint8_t> ctl_bytes;
 
     const int sent = h.transport.drain_dtls(
         state, &ice, video_encoder, true,
         [](NimRTCEngine::CallFailure, std::string_view) {},
         [&](std::span<const std::uint8_t> bytes) {
             ++ctl_calls;
-            ctl_bytes = bytes;
+            ctl_bytes.assign(bytes.begin(), bytes.end());
         });
 
     EXPECT_EQ(sent, 2);

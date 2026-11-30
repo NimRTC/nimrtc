@@ -26,6 +26,7 @@
 // Behaviour unchanged; see engine_impl.hpp.
 #include "engine_impl.hpp"
 #include "engine_device_policy.hpp"
+#include "video_pipeline.hpp"
 
 #include <mutex>
 
@@ -78,6 +79,45 @@ NimRTCEngine::NimRTCEngine(EngineConfig config)
     // applies to (RFC 5104 §4.2.1.2), and a tuple about a source we do
     // not send is somebody else's problem.
     impl_->rtcp.set_outbound_media_ssrc(impl_->audio_state.audio_ssrc);
+    // v1.4 plan A1: the video plane's collaborator (`detail::VideoPipeline`)
+    // **borrows** the engine's plugin slots — the public header cannot change
+    // in this slice, so the plugin instances stay private members of
+    // `NimRTCEngine` and the collaborator writes back through references to
+    // those members.
+    //
+    // The slots are bound **here**, in the constructor, and not at open()
+    // time — that is not an accident.  The host may call
+    // `set_video_sink()` *before* `open()` (the public header promises
+    // "Safe to call before or after open()"), and the collaborator must
+    // already hold its slots by then; a slot bound only at open() time would
+    // be an unbound pointer on that path.
+    //
+    // The engine-level *hooks* (the actions the moved bodies used to reach
+    // through `this`) are bound separately, at open() time — see
+    // `init_video_plugins()` in `engine_media.cpp`.
+    {
+        auto& vp = impl_->video_pipeline;
+
+        // ---- The borrowed state -----------------------------------------
+        vp.set_state(impl_->video_state);
+        vp.set_scratch(impl_->scratch);
+        vp.set_config(config_);
+
+        // ---- The borrowed plugin slots -----------------------------------
+        vp.set_source(video_source_);
+        vp.set_sink(video_sink_);
+        vp.set_receiver(video_receiver_);
+        vp.set_sender(video_sender_);
+        vp.set_capture(video_capture_);
+        vp.set_bitrate_controller(video_bitrate_controller_);
+        vp.set_encoder(video_encoder_);
+        vp.set_decoder(video_decoder_);
+        vp.set_codec_view(video_codec_view_);
+
+        // ---- The borrowed negotiated-backend strings ----------------------
+        vp.set_sink_backend(video_sink_backend_);
+        vp.set_sink_backend_reason(video_sink_backend_reason_);
+    }
     // Phase 3: the ref-frame registry is a fixed-size open-addressed
     // table.  It is sized once (in the table's own constructor) so that
     // recording a frame never allocates (the old `std::map` +

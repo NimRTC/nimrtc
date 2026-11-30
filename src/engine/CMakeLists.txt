@@ -52,6 +52,15 @@ add_library(nimrtc_engine STATIC
     # *send* side.  `tools/check_engine_layering.py` enforces that
     # concentration at the symbol level.
     src/rtcp_processor.cpp
+    # v1.4 plan A1 (ADR-025 Decision 4): the video plane's *behaviour* —
+    # the creation and wiring of the capture device, the sink, the
+    # bitrate controller, the source, the codec, the receiver / sender /
+    # RTX stream, and the pipeline callbacks — lives in
+    # `detail::VideoPipeline`.  This is the ONE engine TU that names the
+    # video plane's orchestration, so `engine_media.cpp` shrinks to
+    # forwarders.  The collaborator speaks only in the `plugins::I*`
+    # seams, so it adds no concrete module dependency.
+    src/video_pipeline.cpp
     # v1.3 (remote-desktop plan A10): the capture → engine pump.  The
     # engine pops frames from the capture device's bounded queue and
     # drives them through the encoder ON THE TICK THREAD, so a capture

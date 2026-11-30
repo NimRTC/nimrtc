@@ -463,6 +463,77 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   See `specs/slices/v1-rtcp-processor-collaborator.md`.
 
+- **The video plane's orchestration now has one named owner (v1.4 plan
+  A1, ADR-025 Decision 4).**
+  The video plane's behaviour used to live in **one 1329-line function**
+  — `init_video_plugins()` in `engine_media.cpp` — which created and
+  wired **at least ten** mutually unrelated subsystems in one body: the
+  quality-statistics sink, the receive-side feedback bound, the capture
+  device, the shared GPU device, the video sink, the bitrate controller,
+  the video source, the video codec, the receiver / sender / RTX stream,
+  and the whole pipeline callback wiring.
+
+  The consequence was not style: anyone reading the **video send path**
+  had to walk past the statistics sink, the feedback guard, the capture
+  device, the GPU device and the bitrate ladder — none of which are on
+  that path — and anyone changing the capture device had to find its
+  paragraph inside 1329 lines.
+
+  What landed:
+
+  - **`nimrtc::engine::detail::VideoPipeline`** — a private
+    collaborator that owns the video plane's *behaviour*.  The old
+    function is now **nine** subsystem methods
+    (`init_quality_and_feedback()` / `init_capture_device()` /
+    `init_sink()` / `init_bitrate_controller()` / `init_source()` /
+    `init_codec()` / `init_receiver_sender()` / `decide_render_path()` /
+    `wire_callbacks()`), plus the outbound path
+    (`apply_encoder_params()` / `push_encoded_frame()` /
+    `encode_and_send_frame()`), the render path
+    (`render_decoded_gpu_frame()`), the sink ladder
+    (`resolve_auto_sink()` / `degrade_sink()`) and the teardown
+    (`shutdown()`).
+
+  - **The engine kept only what only it knows.**  `engine_media.cpp`'s
+    video member functions keep their signatures — they are the
+    host-facing surface and the callback entry points — but their
+    bodies are now **forwarders**.  The plugin instances stay private
+    members of `NimRTCEngine` (the public header cannot change), so
+    the collaborator **borrows the slots** rather than the instances,
+    and the engine-level actions it used to reach through `this` arrive
+    as narrow injected callables.  It knows nothing about
+    `NimRTCEngine`.
+
+  - **The state did not move.**  `detail::VideoState` already owned the
+    video plane's state; the collaborator holds a **reference** to it,
+    so there is still exactly one owner of the video state.
+    `engine_video_state.hpp` is byte-for-byte unchanged.
+
+  - **A symbol-level guard**, mirroring ADR-025 Decision 4's shape for
+    the video side.  The concrete video vocabulary — the decoded
+    frame's layout, the planar-YUV test, the GPU handle and the GPU
+    backend — may now be named in `video_pipeline.cpp` and nowhere else
+    in the engine.  A symbol that already has an owner (the staging
+    adapter's buffer, the scaling helper, the scratch pool, the
+    extra-stream mailbox, the optional quality counters, the SDP
+    attribute parsers) may not acquire a second one.  The guard's
+    self-test proves it can still go red.
+
+  - **A unit test for the plane.**  `tests/test_engine_video_pipeline.cpp`
+    drives the collaborator directly, with fakes for the video plugin
+    seams — no engine, no ICE, no DTLS, no crypto behind it.  It is the
+    first time the video plane's behaviour could be asserted on
+    anything but a whole session.
+
+  **This is a move, not a feature.**  The wire format, the encoder
+  parameter ladder, the sink-selection rules, the RTX behaviour, the
+  zero-copy path and every statistics counter are **unchanged** — the
+  full `ctest` suite is the equivalence check.  **No public API
+  changed**: the collaborator is private, and every `NIMRTC_API_*`
+  signature is exactly as it was.
+
+  See `specs/slices/v1-video-pipeline-collaborator.md`.
+
 ### Fixed
 
 - **The engine's outbound RTCP could put the wrong bytes on the wire,

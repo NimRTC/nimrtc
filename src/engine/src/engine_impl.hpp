@@ -36,7 +36,6 @@
  *   | `detail::SessionState`          | `engine_session_state.hpp`    |
  *   | `detail::ScratchBuffers`        | `engine_scratch.hpp`          |
  *   | `detail::TimelineState`         | `engine_timeline_state.hpp`   |
- *   | `detail::XrState`               | `engine_xr_state.hpp`         |
  *   | `detail::RefFrameTable`         | `engine_ref_frame_table.hpp`  |
  *   | `detail::RenderState`           | `engine_render_state.hpp`     |
  *   | `detail::ControlChannelInbox`   | `engine_control_inbox.hpp`    |
@@ -51,12 +50,9 @@
  * own composition stays here.
  *
  * The collaborators the plan §4.3 proposes (a `VideoPipeline`, an
- * `AudioPipeline`, an `RtpPacketizer`, …) are *not* introduced by this
- * change: each of them would move a coherent slice of behaviour *out*
- * of the engine, and doing that is a behavioural change that needs its
- * own review.  This change is the purely mechanical part — separating
- * the header's three kinds of content — so that the later moves are
- * reviewable in isolation.
+ * `AudioPipeline`, …) are introduced one at a time, each in its own
+ * reviewable slice.  `detail::RtcpProcessor` is the first of them
+ * (v1.4 plan §11.4.1 A3).
  *
  * ## The `detail` namespace
  *
@@ -110,7 +106,8 @@
 #include "engine_stats_state.hpp"
 #include "engine_timeline_state.hpp"
 #include "engine_video_state.hpp"
-#include "engine_xr_state.hpp"
+#include "engine_rtcp_adapters.hpp"
+#include "rtcp_processor.hpp"
 #include "video_codec_config.hpp"
 #include "video_negotiation.hpp"
 #include "video_stats_bridge.hpp"
@@ -315,7 +312,19 @@ struct NimRTCEngine::Impl {
     // state, grouped into one collaborator: the negotiated flags are the
     // *authority* on what may be sent (RFC 3611 §5.1, RFC 5104 §7.2),
     // and they only make sense together with the state they gate.
-    detail::XrState xr;
+    //
+    // v1.4 plan A3: the XR / TMMBR state moved into the RTCP
+    // collaborator (`rtcp_processor.hpp`), because the only thing that
+    // ever read it was the RTCP plane itself.
+    detail::RtcpProcessor rtcp;
+
+    // ---- The RTCP plane's downstream adapters --------------------------
+    //
+    // The plane reaches the net-feedback collector, the XR consumer and
+    // the key-frame request path through three narrow adapters (see
+    // `engine_rtcp_adapters.hpp`).  They are grouped into one member
+    // so the state header carries one collaborator, not three.
+    detail::RtcpAdapters rtcp_adapters;
 
     // ---- The feature-scoped state --------------------------------------
     //
@@ -386,14 +395,6 @@ struct NimRTCEngine::Impl {
     //
     // See `engine_timeline_state.hpp` for the field-by-field rationale.
     detail::TimelineState timeline;
-
-    // ---- Outbound Sender Report state ----------------------------------
-    // `sr_last_sent` carries the values an SR body reports for the audio
-    // stream (RFC 3550 §6.4.1 sender info).  Video is folded into the
-    // same SR via report blocks only when a video sender is active; the
-    // audio stream is the SR's own media source because it is always the
-    // first one out.  The timestamp itself lives in `TimelineState`,
-    // next to the rest of the ADR-017 timeline.
 };
 
 }  // namespace nimrtc::engine

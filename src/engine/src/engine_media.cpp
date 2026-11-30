@@ -345,7 +345,7 @@ void NimRTCEngine::on_audio_frame_decoded(const plugins::AudioOutputFrame& frame
 
     // Plan Track S / S2: the frame counts against the source it came
     // from, so a host can tell one inbound source from another.
-    impl_->inbound_state.note_frame(impl_->audio_state.audio_rx.ssrc);
+    impl_->inbound_state.note_frame(impl_->rtcp.inbound_audio_ssrc());
 
     // The per-stream entry (plan Track S / S4): the engine counts what
     // it handed to the host, which is the engine's own half of the
@@ -455,7 +455,7 @@ void NimRTCEngine::on_audio_frame_decoded(const plugins::AudioOutputFrame& frame
     // render clock would never align anything.
     {
         const std::int64_t capture_us = audio_capture_time_us(
-            impl_ != nullptr ? impl_->audio_state.audio_rx.ssrc : 0,
+            impl_ != nullptr ? impl_->rtcp.inbound_audio_ssrc() : 0,
             frame.rtp_timestamp);
         if (capture_us != 0) {
             impl_->render.audio_playout_capture_us = capture_us;
@@ -2912,10 +2912,10 @@ plugins::Status NimRTCEngine::push_encoded_video_frame(
 void NimRTCEngine::handle_rtcp(plugins::BufferView view) noexcept {
     // ---- Video feedback (NACK / PLI / FIR) --------------------------------
     //
-    // This runs *before* the timeline gate: the feedback loop is a media
-    // quality feature, not a timeline feature, and it must work with
-    // `timeline_enabled = false` (which only disables the SR / abs-send-
-    // time seam).
+    // This runs *before* the RTCP plane's own demultiplex: the feedback
+    // loop is a media quality feature, not a timeline feature, and it
+    // must work with `timeline_enabled = false` (which only disables the
+    // SR / abs-send-time seam).
     //
     // The sender plugin knows how to answer a NACK (retransmit) and how
     // to answer a PLI / FIR (arm the key-frame marker).  The engine owns
@@ -2936,214 +2936,93 @@ void NimRTCEngine::handle_rtcp(plugins::BufferView view) noexcept {
             }
         }
     }
-    // The peer's Sender Report is parsed whether or not the cross-end
-    // timeline is enabled: the report's *LSR* field (the middle 32
-    // bits of the peer's NTP timestamp) is a fact about the wire that
-    // our receiver report has to carry (RFC 3550 §6.4.1), and the peer
-    // sends its Sender Reports whether we track the timeline or not.
-    // Only the *tracker* feed below is gated — with the timeline off
-    // the engine MUST NOT maintain an anchor (ADR-017 §"Decision 5").
 
-    // Compound RTCP packets are a concatenation of sub-packets sharing one
-    // header (RFC 3550 §6.1). Walk them so an SR that follows an RR in the
-    // same compound datagram is not missed, and so each sub-packet reaches
-    // *its* consumer: the Sender Report to the cross-end timeline, the
-    // receiver-side network feedback (RR / REMB / transport-cc) to the
-    // net-feedback collector.
+    // The RTCP plane itself (v1.4 plan A3): the compound datagram is
+    // demultiplexed and every sub-packet is routed to its consumer —
+    // the Sender Report to the cross-end timeline, the receiver-side
+    // network feedback (RR / REMB / transport-cc) to the net-feedback
+    // collector, the XR to the XR consumer, and the video feedback
+    // (NACK / PLI / FIR / REMB) to the video counters.
     //
-    // The walk itself lives in the `rtp` module (`rtp::demux_rtcp`), which
-    // is forgiving: a sub-packet whose length field does not fit ends the
-    // walk rather than throwing — the rest of the datagram is unparseable,
-    // but that is not an error worth failing the read path for, and the
-    // well-formed head of the datagram must not be thrown away.
-    const core::ByteSpan compound(view.data(), view.size());
-    // Phase 3 / C6: demultiplex into the engine's reusable vector, so
-    // the receive path performs no heap allocation per RTCP datagram.
-    rtp::demux_rtcp(compound, impl_->scratch.rtcp_blocks_scratch);
-    const std::vector<rtp::RtcpBlock>& blocks = impl_->scratch.rtcp_blocks_scratch;
-    const core::TimePoint now = core::SteadyClock::now();
+    // The peer's Sender Report is parsed whether or not the cross-end
+    // timeline is enabled: the report's *LSR* field (the middle 32 bits
+    // of the peer's NTP timestamp) is a fact about the wire that our
+    // receiver report has to carry (RFC 3550 §6.4.1), and the peer sends
+    // its Sender Reports whether we track the timeline or not.  Only the
+    // *tracker* feed is gated — with the timeline off the engine MUST
+    // NOT maintain an anchor (ADR-017 §"Decision 5").
+    detail::VideoFeedbackObservation observed;
 
-    for (const rtp::RtcpBlock& blk : blocks) {
-        switch (blk.kind) {
-            case rtp::RtcpBlockKind::kSenderReport: {
-                rtp::Parser rp;
-                auto sr = rp.parse_sr(blk.packet);
-                if (sr) {
-                    // The peer's Sender Report is the anchor of the
-                    // receiver report we send back: its middle 32 bits are
-                    // the LSR field, and the instant we received it is the
-                    // DLSR field (RFC 3550 §6.4.1).  This is recorded
-                    // whether or not the cross-end timeline is enabled —
-                    // the peer's report is a fact about the wire, not about
-                    // our feature set.
-                    if (sr.value().ssrc == impl_->audio_state.audio_rx.ssrc) {
-                        impl_->audio_state.audio_rx.last_sr_lsr =
-                            rtp::Ntp64{sr.value().ntp_timestamp}.mid_32();
-                        impl_->audio_state.audio_rx.last_sr_recv_us = detail::steady_now_us();
-                    }
-
-                    if (!config_.timeline_enabled) {
-                        break;  // no anchor to maintain — nothing to feed
-                    }
-
-                    // The tracker wants our *monotonic* clock reading at
-                    // receipt: it combines it with the monotonic origin to
-                    // place our own clock on the peer's wall-clock timeline
-                    // (ADR-017 §"Decision 4").  Passing a wall-clock reading
-                    // here would double-count the epoch and make the skew
-                    // meaningless.
-                    impl_->timeline.sr_tracker.on_sender_report(sr.value(),
-                                                      detail::steady_now_us());
-                }
-                break;
+    impl_->rtcp.on_rtcp_datagram(
+        core::ByteSpan(view.data(), view.size()),
+        impl_->rtcp.inbound_audio_ssrc(),
+        config_.timeline_enabled,
+        // The Sender Report the timeline seam anchors on.  The report is
+        // handed over as an opaque pointer so the collaborator's header
+        // stays free of the concrete `rtp::` types; the callback is the
+        // only place that names them.
+        [this](const void* sr, std::int64_t recv_us) noexcept {
+            // The tracker wants our *monotonic* clock reading at
+            // receipt: it combines it with the monotonic origin to
+            // place our own clock on the peer's wall-clock timeline
+            // (ADR-017 §"Decision 4").  Passing a wall-clock reading
+            // here would double-count the epoch and make the skew
+            // meaningless.
+            if (sr != nullptr) {
+                impl_->timeline.sr_tracker.on_sender_report(
+                    *static_cast<const rtp::SenderReport*>(sr), recv_us);
             }
+        },
+        // The Receiver Reference Time block our next DLRR answers
+        // (RFC 3611 §4.5) is handled by the plane itself — it owns the
+        // DLRR it has to build.
+        observed);
 
-            case rtp::RtcpBlockKind::kReceiverReport:
-                // The receiver-side network feedback goes to the collector,
-                // which aggregates it into one snapshot (v1.2.0 M1, F1/F2).
-                // The collector decides what it understands — the payload
-                // type and the FMT are handed over so it can tell a REMB
-                // from a PLI and a transport-cc from a NACK.
-                if (net_feedback_) {
-                    net_feedback_->on_rtcp_block(blk.payload_type, blk.fmt,
-                                                 blk.packet, now);
-                    ++impl_->feedback.net_feedback_blocks;
-                }
-                break;
-
-            case rtp::RtcpBlockKind::kRtpFeedback:
-                // The RTPFB packet type carries several feedback
-                // messages, told apart by the FMT (RFC 4585 §6.4):
-                // NACK (1), TMMBR (3), TMMBN (4), transport-cc (15).
-                //
-                // A TMMBR is *not* receiver-side network feedback: it
-                // is the peer telling us how much we may send, so it
-                // goes to the TMMBR path (v1.2.0, session plan X5)
-                // rather than to the bandwidth collector.  Everything
-                // else (NACK, transport-cc) is the collector's business.
-                if (blk.fmt == 3) {   // TMMBR — RFC 5104 §4.2.1
-                    handle_inbound_tmmbr(blk.packet);
-                    break;
-                }
-                // Phase 4.2 / D2: a NACK (RFC 4585 §6.2.1) is the peer
-                // asking us to retransmit packets it lost.  The feedback
-                // describes the **outbound** stream (what we sent), so it
-                // is recorded on the outbound sink — the inbound sink
-                // would say the *peer's* receive quality is bad, which is
-                // not what a NACK tells us.
-                if (blk.fmt == 1) {
-                    impl_->video_state.video_stats.on_rtcp_feedback_tx(
-                        detail::VideoFeedbackKind::kNACK);
-                    // Plan Track S / S4: the per-type breakdown.  A NACK
-                    // is the peer saying "some of your packets arrived
-                    // damaged" — a *packet*-level complaint about our
-                    // outbound stream, not a frame-level one.
-                    ++impl_->video_state.video_feedback_rx_nack;
-                } else if (blk.fmt == 15) {
-                    // A transport-cc message
-                    // (draft-holmer-rmcat-transport-wide-cc-extensions-01)
-                    // is the peer's *congestion* signal: it reports the
-                    // arrival times of our packets, so it says how much
-                    // of the path is actually usable right now.  It is
-                    // counted separately from a NACK because the two
-                    // call for different fixes: a NACK says "these
-                    // specific packets are missing", a transport-cc says
-                    // "the path is congested".
-                    ++impl_->video_state.video_feedback_rx_transport_cc;
-                }
-                if (net_feedback_) {
-                    net_feedback_->on_rtcp_block(blk.payload_type, blk.fmt,
-                                                 blk.packet, now);
-                    ++impl_->feedback.net_feedback_blocks;
-                }
-                break;
-
-            case rtp::RtcpBlockKind::kPayloadSpecificFeedback:
-                // The receiver-side network feedback goes to the collector,
-                // which aggregates it into one snapshot (v1.2.0 M1, F1/F2).
-                // The collector decides what it understands — the payload
-                // type and the FMT are handed over so it can tell a REMB
-                // from a PLI and a transport-cc from a NACK.
-                //
-                // Phase 4.2 / D2: a PLI (FMT 1) or a FIR (FMT 4) is the
-                // peer saying "I lost picture data, send me a key frame".
-                // It describes the **outbound** stream (what we sent), so
-                // it is recorded on the outbound sink: the peer could not
-                // decode our stream because a reference frame was lost on
-                // the way to it.
-                if (blk.fmt == 1) {   // PLI — RFC 4585 §6.3.1
-                    impl_->video_state.video_stats.on_rtcp_feedback_tx(
-                        detail::VideoFeedbackKind::kPLI);
-                    // Plan Track S / S4: a PLI is the strongest signal a
-                    // peer can send about our stream — it could not
-                    // decode a *reference* frame, so everything after it
-                    // is undecodable until the next IDR.
-                    ++impl_->video_state.video_feedback_rx_pli;
-                    // The rate controller's third input (v1.2 plan E6).
-                    //
-                    // A peer that asks for a keyframe is a peer that
-                    // cannot decode what it is getting.  The usual
-                    // cause is a geometry change whose parameter sets
-                    // did not travel with the frame, and the remedy is
-                    // to give the peer a *smaller* picture — which is
-                    // exactly what `on_keyframe_requested()` does: it
-                    // steps the ladder down (video plan B7).
-                    //
-                    // This is the third of the controller's three
-                    // inputs, and the only one the engine never fed
-                    // it: `on_bandwidth_estimate()` (the link's
-                    // opinion) and `on_measured_bitrate()` (the
-                    // encoder's opinion) were the other two, and the
-                    // third was simply absent.
-                    notify_video_keyframe_requested();
-                } else if (blk.fmt == 4) {   // FIR — RFC 5104 §4.3.1
-                    impl_->video_state.video_stats.on_rtcp_feedback_tx(
-                        detail::VideoFeedbackKind::kFIR);
-                    ++impl_->video_state.video_feedback_rx_fir;
-                    // A FIR says the same thing a PLI does, and more
-                    // insistently (it names the sequence number it
-                    // wants the IDR at).  The controller's remedy is
-                    // the same one.
-                    notify_video_keyframe_requested();
-                } else if (blk.fmt == 15) {
-                    // A REMB (draft-alvestrand-rmcat-remb-03) is the
-                    // peer's *bandwidth estimate*, not a complaint about a
-                    // frame: it says how much it thinks the path can
-                    // carry.  It is counted separately so a host can tell
-                    // "the peer needs less bandwidth" from "the peer lost
-                    // a frame" — the two call for different fixes.
-                    ++impl_->video_state.video_feedback_rx_remb;
-                }
-                if (net_feedback_) {
-                    net_feedback_->on_rtcp_block(blk.payload_type, blk.fmt,
-                                                 blk.packet, now);
-                    ++impl_->feedback.net_feedback_blocks;
-                }
-                break;
-
-            case rtp::RtcpBlockKind::kExtendedReport:
-                // The RFC 3611 extended report goes to the XR consumer,
-                // which decodes the report blocks for the host (v1.2.0,
-                // session capability plan X1).  The consumer decides
-                // what it understands — a PT that is not 207 is never
-                // its business.
-                if (xr_report_) {
-                    xr_report_->on_rtcp_block(blk.payload_type, blk.packet, now);
-                    ++impl_->feedback.xr_report_blocks;
-                }
-                // The Receiver Reference Time block (BT = 4) is the
-                // one block that needs the *engine's* attention: our
-                // next DLRR answers it (RFC 3611 §4.5).  The consumer
-                // decodes it for the host; the engine remembers it so
-                // the DLRR can carry the right LRR / DLRR pair.
-                note_peer_reference_time(blk.packet);
-                break;
-
-            default:
-                // SDES, BYE, APP and anything this build does not know
-                // about: not ours.
-                break;
-        }
+    // The video feedback the plane observed is recorded on the *outbound*
+    // sink: the feedback describes the stream **we** sent, so an inbound
+    // counter would say the *peer's* receive quality is bad, which is
+    // not what a NACK / PLI / FIR tells us.
+    if (observed.nack > 0) {
+        impl_->video_state.video_stats.on_rtcp_feedback_tx(
+            detail::VideoFeedbackKind::kNACK);
+        // Plan Track S / S4: the per-type breakdown.  A NACK is the peer
+        // saying "some of your packets arrived damaged" — a *packet*-
+        // level complaint about our outbound stream, not a frame-level
+        // one.
+        impl_->video_state.video_feedback_rx_nack += observed.nack;
+    }
+    if (observed.pli > 0) {
+        impl_->video_state.video_stats.on_rtcp_feedback_tx(
+            detail::VideoFeedbackKind::kPLI);
+        // Plan Track S / S4: a PLI is the strongest signal a peer can
+        // send about our stream — it could not decode a *reference*
+        // frame, so everything after it is undecodable until the next
+        // IDR.
+        impl_->video_state.video_feedback_rx_pli += observed.pli;
+    }
+    if (observed.fir > 0) {
+        impl_->video_state.video_stats.on_rtcp_feedback_tx(
+            detail::VideoFeedbackKind::kFIR);
+        impl_->video_state.video_feedback_rx_fir += observed.fir;
+    }
+    if (observed.remb > 0) {
+        // A REMB (draft-alvestrand-rmcat-remb-03) is the peer's
+        // *bandwidth estimate*, not a complaint about a frame: it says
+        // how much it thinks the path can carry.  It is counted
+        // separately so a host can tell "the peer needs less bandwidth"
+        // from "the peer lost a frame" — the two call for different
+        // fixes.
+        impl_->video_state.video_feedback_rx_remb += observed.remb;
+    }
+    if (observed.transport_cc > 0) {
+        impl_->video_state.video_feedback_rx_transport_cc +=
+            observed.transport_cc;
+    }
+    if (observed.net_feedback_blocks > 0) {
+        impl_->feedback.net_feedback_blocks += observed.net_feedback_blocks;
+    }
+    if (observed.xr_report_blocks > 0) {
+        impl_->feedback.xr_report_blocks += observed.xr_report_blocks;
     }
 }
 
@@ -3486,7 +3365,7 @@ void NimRTCEngine::maybe_update_audio_bitrate() noexcept {
     // engine would encode above the ceiling it promised in the TMMBN.
     //
     // A limit of 0 means "no limit" (the peer has not sent a TMMBR).
-    const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
+    const std::uint32_t peer_limit = impl_->rtcp.peer_tmmbr_limit_bps();
 
     // ---- Rate limit: one step per `audio_bitrate_update_interval_ms` ----
     const auto now = std::chrono::steady_clock::now();
@@ -4671,7 +4550,7 @@ void NimRTCEngine::append_audio_stream_stats(
         // on.  The pipeline publishes one aggregate (there is one audio
         // receiver), so the aggregate is attributed to the source the
         // pipeline is actually handling.
-        const std::uint32_t inbound_ssrc = impl_->audio_state.audio_rx.ssrc;
+        const std::uint32_t inbound_ssrc = impl_->rtcp.inbound_audio_ssrc();
         s.inbound_ssrc = inbound_ssrc;
         if (inbound_ssrc != 0) {
             const auto it = state.inbound.find(inbound_ssrc);

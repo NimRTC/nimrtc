@@ -208,7 +208,75 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **The v1.4 plan's drift detector reported two rows as stale forever,
+- **The RTCP plane now has one named owner (v1.4 plan A3, ADR-025
+  Decision 4).**
+  RTCP was spread across **four** engine translation units — the
+  compound-packet demultiplex in `engine_media.cpp`, the receiver
+  report in `engine_rtcp.cpp`, the RFC 3611 extended report and the
+  RFC 5104 TMMBR / TMMBN exchange in `engine_rtcp_xr.cpp`, and the
+  sender report in `engine_timeline.cpp` — with **no** single place
+  where the plane's behaviour could be read, and no way to test it
+  without standing up a whole `NimRTCEngine` (which needs ICE, DTLS
+  and SRTP).
+
+  What landed:
+
+  - **`nimrtc::engine::detail::RtcpProcessor`** — a private
+    collaborator that owns the RTCP *behaviour* and the state it
+    needs: the RFC 3550 Appendix A.1 sequence bookkeeping, the Sender
+    Report (RFC 3550 §6.4.1), the Receiver Report (§6.4.2), the RFC
+    3611 extended report, and the RFC 5104 TMMBR / TMMBN exchange.
+    Its external dependencies — the outbound sink, the SRTCP
+    protector, the clock and the downstream consumers — are
+    **injected**, so the plane can be driven without an engine.
+
+  - **The engine kept only what only it knows**: the feature gates
+    (`rtcp_xr_enabled` / `tmmbr_enabled` / `disable_tmmbr`), the
+    ICE-connected gate, the bandwidth estimate the TMMBR reports, and
+    the observability accessors.  Those now live in
+    `engine_rtcp.cpp`, which absorbed `engine_rtcp_xr.cpp` — the RTCP
+    plane has **one** engine-side owner rather than two.
+    `engine_xr_state.hpp` is gone; its state moved into the
+    collaborator.
+
+  - **A symbol-level guard**, mirroring ADR-025 Decision 4's shape for
+    the outbound RTP side.  The concrete `rtp::` RTCP vocabulary —
+    `demux_rtcp`, `RtcpBlockKind`, `SrBuilder`, `RrBuilder`,
+    `ReportBlock`, `XrBlock`, `build_xr`, `parse_xr_packet`,
+    `build_tmmbr`, `build_tmmbn`, `parse_tmmbr_message` — may now be
+    named in `rtcp_processor.cpp` and nowhere else in the engine.
+    The guard's self-test proves it can still go red.
+
+  **No public API changed.**  The collaborator is private; every
+  `NIMRTC_API_*` signature is exactly as it was.
+
+  See `specs/slices/v1-rtcp-processor-collaborator.md`.
+
+### Fixed
+
+- **The engine's outbound RTCP could put the wrong bytes on the wire,
+  and the symptom was a rare, timing-dependent TMMBN that never
+  arrived (2026-11-30, slice `v1-rtcp-processor-collaborator`).**
+  `RtcpProcessor::send_rtcp_packet()` protected the packet into a
+  local buffer **scoped inside** the `if (protector_)` block, then
+  pointed a non-owning `core::ByteSpan` at it and used that span
+  **after** the block closed — so the span dangled into freed memory
+  by the time the transport copied the bytes out.
+
+  The corruption only showed when the allocator happened to reuse the
+  freed block, which is why it was rare and timing-dependent: in the
+  reproduction, roughly one run in eight put an SRTP-protected video
+  RTP packet on the wire where a TMMBN (RFC 5104 §4.2.2) belonged, so
+  the peer's acknowledgement never arrived and the RFC 5104
+  `AnInboundTmmbrIsAnsweredWithATmmbn` / `TheTmmbnGoesOutAsImmediateFeedback`
+  tests failed intermittently.
+
+  The buffer now lives for the whole call.  The same pattern in
+  `engine_media.cpp`'s video-feedback path was already correct and is
+  unchanged.
+
+### Changed
+
   and a permanent false alarm is how a checker teaches people to ignore
   it (2026-11-26).**
   `tools/check_v14_plan_status.py` executes the v1.4 plan's §10

@@ -73,6 +73,11 @@ NimRTCEngine::NimRTCEngine(EngineConfig config)
     impl_->audio_state.audio_ssrc = config_.audio_ssrc != 0
                             ? config_.audio_ssrc
                             : next_random_audio_ssrc();
+    // v1.4 plan A3: the RTCP plane needs to know our own outbound
+    // media SSRC — an inbound TMMBR's tuple names the media source it
+    // applies to (RFC 5104 §4.2.1.2), and a tuple about a source we do
+    // not send is somebody else's problem.
+    impl_->rtcp.set_outbound_media_ssrc(impl_->audio_state.audio_ssrc);
     // Phase 3: the ref-frame registry is a fixed-size open-addressed
     // table.  It is sized once (in the table's own constructor) so that
     // recording a frame never allocates (the old `std::map` +
@@ -179,6 +184,11 @@ uint32_t NimRTCEngine::init_modules_once() noexcept {
     if (const uint32_t rc = init_transport_strategy();   rc != 0) return rc;
     if (const uint32_t rc = init_transport_session();    rc != 0) return rc;
     init_bwe_scheduler();
+    // v1.4 plan A3: the RTCP plane's seams (the outbound sink, the SRTCP
+    // protector, the clock and the downstream consumers) are installed
+    // here, because the net-feedback collector and the XR consumer are
+    // resolved by `init_bwe_scheduler()` just above.
+    install_rtcp_plane();
     init_audio_modules();
     // v1.2.0 (session capability plan D1): the RFC 4733 codec.
     // Resolution is not fatal — a missing codec only disables the DTMF

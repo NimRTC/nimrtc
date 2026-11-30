@@ -53,7 +53,7 @@ void NimRTCEngine::deliver_audio_frame_info(
     // wire: the frame itself does not carry it, and the pipeline
     // handles one stream per receiver.
     info.capture_time_us = audio_capture_time_us(impl_ != nullptr
-                                                      ? impl_->audio_state.audio_rx.ssrc
+                                                      ? impl_->rtcp.inbound_audio_ssrc()
                                                       : 0,
                                                   frame.rtp_timestamp);
 

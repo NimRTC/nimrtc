@@ -6415,6 +6415,17 @@ private:
      *  This is the controller's third input, and the only one that
      *  arrives on the RTCP path rather than on the tick. */
     void notify_video_keyframe_requested() noexcept;
+    /** Install the RTCP plane's outbound sink, its SRTCP protector, its
+     *  clock and its downstream consumers (v1.4 plan A3).
+     *
+     *  The plane (`detail::RtcpProcessor`) reaches the world through
+     *  narrow seams — it does not know about ICE, SRTP or the plugin
+     *  registry.  This method is where the engine hands it those seams.
+     *
+     *  It is called after the plugins are resolved, so a missing
+     *  net-feedback collector or XR consumer is simply an absent
+     *  consumer rather than a fatal error. */
+    void install_rtcp_plane() noexcept;
     /** Encode the pending receiver feedback as RTCP and put it on the wire
      *  (v1.1 Q3).  The bytes are produced by the receiver plugin — the
      *  engine only protects them (SRTCP) and sends them. */

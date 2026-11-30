@@ -3256,6 +3256,55 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # ---------------------------------------------------------------------------
+# v1.4 plan A3 — the engine's RTCP plane (`detail::RtcpProcessor`).
+#
+# The RTCP behaviour used to be spread over four engine translation
+# units with no named owner, and it could not be tested without a whole
+# `NimRTCEngine` (ICE + DTLS + SRTP).  It is now a collaborator whose
+# dependencies are injected, so the plane is driven directly here: no
+# engine, no transport, no crypto, and a *virtual* clock so the report
+# cadences are exercised without sleeping.
+#
+# The test asserts the promises the slice specification enumerates —
+# one test per promise — because a mechanical move fails in exactly one
+# way: a promise that was true of the old code quietly stops being true
+# of the new code, and nothing notices because the code still looks
+# right.
+#
+# Where the test checks the *bytes*, it checks them against the `rtp`
+# module's own builders and parsers: the module is the reference, the
+# collaborator is the thing under test.  The same shape
+# `test_rtp_packetizer` uses for the outbound half.
+#
+# The test compiles the engine's *private* header directory into its
+# include path (constraint L4).
+# ---------------------------------------------------------------------------
+add_executable(test_rtcp_processor
+    test_rtcp_processor.cpp
+    # The TU under test, compiled straight into the test — the
+    # collaborator is engine-private and the test is its unit test.
+    "${CMAKE_SOURCE_DIR}/src/engine/src/rtcp_processor.cpp")
+target_link_libraries(test_rtcp_processor PRIVATE
+    nimrtc::core
+    nimrtc::rtp
+    GTest::gtest_main)
+target_include_directories(test_rtcp_processor PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_rtcp_processor PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_rtcp_processor LENIENT)
+add_test(NAME test_rtcp_processor
+    COMMAND $<TARGET_FILE:test_rtcp_processor>)
+set_tests_properties(test_rtcp_processor PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_rtcp_processor
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()
+
+# ---------------------------------------------------------------------------
 # WP-A (remote-desktop plan A1 / E1) — the decoded-frame delivery-path
 # rule and the frozen capture-capability semantics.
 #

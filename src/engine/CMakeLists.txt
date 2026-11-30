@@ -24,6 +24,12 @@ add_library(nimrtc_engine STATIC
     # lookup for the audio frames (WP-9, spec B-17).  Both are private
     # engine TUs — they add no public symbol beyond what engine.hpp
     # already declares.
+    #
+    # v1.4 plan A3: this TU is now the engine's *single* RTCP owner — it
+    # installs the RTCP plane's seams and forwards the engine-level
+    # gates into `detail::RtcpProcessor`.  The XR / TMMBR half that used
+    # to live in `engine_rtcp_xr.cpp` was folded in here, so the plane
+    # has one engine-side owner rather than two.
     src/engine_rtcp.cpp
     src/engine_capture.cpp
     src/engine_audio_frames.cpp
@@ -37,12 +43,15 @@ add_library(nimrtc_engine STATIC
     # slot here, and the send / receive paths of the in-band event
     # stream live in this TU.
     src/engine_dtmf.cpp
-    # v1.2.0 (session capability plan X2–X5): the RFC 3611 RTCP XR
-    # report and the RFC 5104 TMMBR / TMMBN plane.  This is the one
-    # engine TU that links the XR / TMMBR parsers and builders (the
-    # public header stays free of concrete module includes —
-    # Layout Invariant 4).
-    src/engine_rtcp_xr.cpp
+    # v1.4 plan A3 (ADR-025 Decision 4): the RTCP plane's *behaviour* —
+    # the parsing, the Sender Report, the Receiver Report, the RFC 3611
+    # Extended Report and the RFC 5104 TMMBR / TMMBN exchange — lives in
+    # `detail::RtcpProcessor`.  This is the ONE engine TU that names the
+    # concrete RTCP vocabulary of the `rtp` module on the *receive* side,
+    # exactly as `rtp_packetizer.cpp` is the one that names it on the
+    # *send* side.  `tools/check_engine_layering.py` enforces that
+    # concentration at the symbol level.
+    src/rtcp_processor.cpp
     # v1.3 (remote-desktop plan A10): the capture → engine pump.  The
     # engine pops frames from the capture device's bounded queue and
     # drives them through the encoder ON THE TICK THREAD, so a capture
@@ -85,6 +94,12 @@ add_library(nimrtc_engine STATIC
     # concrete `rtp::` type for *outbound* packets, so the engine's
     # exemption from Layout Invariant 4 has a visible boundary.
     src/rtp_packetizer.cpp
+    # v1.4 plan A3 (Gate A item A3): the RTCP plane.  This TU is the ONE
+    # place the engine names a concrete `rtp::` type for the *RTCP*
+    # vocabulary (the demux, the report builders, the RFC 3611 / RFC 5104
+    # parsers), so the engine's exemption from Layout Invariant 4 has a
+    # visible boundary on the receive side too (ADR-025 Decision 4).
+    src/rtcp_processor.cpp
     # v1.2.0 (plan Track S / S5): the transport-plane statistics
     # projection -- the ICE agent's state and nominated candidate pair,
     # the DTLS session's state and role, the SRTP counters and the

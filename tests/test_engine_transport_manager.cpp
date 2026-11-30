@@ -134,7 +134,6 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
     plugins::IICETransport* ice = nullptr;
     std::string dc_factory_id;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
     const bool is_open_state = false;
     plugins::BufferView dummy;
 
@@ -1897,8 +1896,10 @@ TEST(TransportManagerTick, PushBweEstimateToSchedulerSkipsZeroOrNull) {
         auto* rb = static_cast<RecordingBwe*>(bwe.get());
         auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
         rb->est.target_bitrate_bps = 0;
-        const std::uint32_t peer_limit = 40'000u;
-        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, peer_limit);
+        // A *different* limit than the outer scope's, so the name is
+        // not reused: -Wshadow rejects a local that hides an outer one.
+        const std::uint32_t peer_limit_with_cap = 40'000u;
+        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, peer_limit_with_cap);
         ASSERT_EQ(rs->bwe_updates.size(), 1u);
         EXPECT_EQ(rs->bwe_updates[0], 40'000u);
     }
@@ -2566,7 +2567,6 @@ TEST(TransportManagerIce, OnTransportRecvDropsWhenClosed) {
     ScriptedIce ice;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
     const auto pkt = make_rtp_packet();
     int rtcp_calls = 0, rtp_calls = 0, ctl_calls = 0;
 
@@ -2588,7 +2588,6 @@ TEST(TransportManagerIce, OnTransportRecvDemuxesRtcpAndRtp) {
     ScriptedIce ice;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
     int rtcp_calls = 0, rtp_calls = 0;
 
     auto recv = [&](const std::vector<std::uint8_t>& pkt) {
@@ -2615,7 +2614,6 @@ TEST(TransportManagerIce, OnTransportRecvDropsDtlsWhenSessionExpired) {
     ScriptedIce ice;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
     h.dtls_w.reset();  // engine closed — the weak_ptr is expired
     const std::vector<std::uint8_t> pkt = {22, 1, 2, 3, 4, 5};
     int rtp_calls = 0;
@@ -2637,7 +2635,6 @@ TEST(TransportManagerIce, OnTransportRecvFeedsDtlsAndDrainsWhenConnected) {
     ScriptedIce ice;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
     const std::vector<std::uint8_t> pkt = {22, 1, 2, 3, 4, 5};
     int ctl_calls = 0;
 
@@ -2664,7 +2661,6 @@ TEST(TransportManagerIce, OnTransportRecvProcessesChangeCipherSpec) {
     ScriptedIce ice;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
     const std::vector<std::uint8_t> pkt = {20, 1, 2, 3};
 
     h.transport.on_transport_recv(
@@ -2738,7 +2734,6 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsReturnsZeroWithoutSession) {
     ScriptedIce ice;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
     int fail_calls = 0;
 
     h.dtls_w.reset();
@@ -2757,7 +2752,6 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsSendsOutboundRecordsAndAppData) {
     ScriptedIce ice;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     nimrtc::dtls::DtlsRecord rec1;
     rec1.bytes = {1, 2, 3};
@@ -2792,7 +2786,6 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsReportsFailureWhenDtlsFails) {
     ScriptedIce ice;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
     h.dtls->state_val = nimrtc::dtls::DtlsState::Failed;
     NimRTCEngine::CallFailure last_failure = NimRTCEngine::CallFailure::kNone;
     std::string last_reason;
@@ -2814,7 +2807,6 @@ TEST(TransportManagerDtlsSrtp, MaybeInstallSrtpKeysSkipsWithoutSessionOrKeys) {
     IceHarness h;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     // No DTLS session at all.
     h.dtls_w.reset();
@@ -2839,7 +2831,6 @@ TEST(TransportManagerDtlsSrtp, MaybeInstallSrtpKeysInstallsKeysWhenConnected) {
     IceHarness h;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
     h.dtls->keying_material = make_keying_material();
@@ -2917,7 +2908,6 @@ TEST(TransportManagerSrtpProfile,
     IceHarness h;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
@@ -2948,7 +2938,6 @@ TEST(TransportManagerSrtpProfile,
     IceHarness h;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
@@ -2985,7 +2974,6 @@ TEST(TransportManagerSrtpProfile, TheAeadSaltIsCutToTwelveBytes) {
     IceHarness h;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>(
         "recording-srtp");
@@ -3037,7 +3025,6 @@ TEST(TransportManagerSrtpProfile, TheAesCmSaltKeepsItsFourteenBytes) {
     IceHarness h;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>(
         "recording-srtp");
@@ -3069,7 +3056,6 @@ TEST(TransportManagerSrtpProfile, AZeroLengthSaltRefusesToInstallTheKeys) {
     IceHarness h;
     SessionState state;
     std::shared_ptr<plugins::IVideoEncoder> video_encoder;
-    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;

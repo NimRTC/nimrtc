@@ -854,7 +854,15 @@ jobs:
   docs:
     name: docs / markdown links
     runs-on: ubuntu-22.04
-    timeout-minutes: 5
+    # 这个 job 的 checkout 是 fetch-depth: 0 的全量历史克隆（下面有
+    # 原因），而全量克隆本身就要 3–4 分钟，网络抖动时能到 4m20s。
+    # 5 分钟的 job 上限让真正的守卫步骤 —— 尤其是那个要走 API 读
+    # live ruleset 的步骤 —— 常常在开始前就被掐掉（2026-11-30 的
+    # PR #204 就是这样：checkout 慢了 57 秒，job 在第 27 步被
+    # timeout 取消，看起来像失败，其实是超时）。上限给到 15 分钟，
+    # 让守卫真的跑完；真正的卡死由每个 step 自己的失败来报，
+    # 而不是靠 job 级的总时长去猜。
+    timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-docs
       cancel-in-progress: true

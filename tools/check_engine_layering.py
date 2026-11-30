@@ -523,6 +523,22 @@ def check_concentration(root: Path) -> list[tuple[Path, int, str, str]]:
                     continue
                 if re.search(r"\b" + re.escape(symbol) + r"\b", line):
                     violations.append((path, lineno, symbol, allowed))
+            # The video plane's vocabulary (v1.4 plan A1) has one owner per
+            # symbol, exactly like the `rtp::` vocabulary above.  This check
+            # lives here -- not in the transport rule -- because it scans
+            # every engine source, headers included: the owners are mostly
+            # `.hpp` files, and an `.hpp` that named one of these types
+            # would be a violation too.
+            for symbol, allowed in VIDEO_CONCENTRATED_SYMBOLS.items():
+                if name in allowed:
+                    continue
+                # A symbol that is a *prefix* of a longer one must not
+                # match the longer one: `video_frame::VideoFrameBuffer`
+                # must not fire on `video_frame::VideoFrameBufferPool`.
+                # The lookahead is what tells them apart.
+                tail = "" if symbol.endswith("::") else r"(?!\w)"
+                if re.search(re.escape(symbol) + tail, line):
+                    violations.append((path, lineno, symbol, allowed[0]))
     return violations
 
 
@@ -556,16 +572,6 @@ def check_transport_concentration(root: Path) -> list[tuple[Path, int, str, str]
                     continue
                 if re.search(r"\b" + re.escape(symbol) + r"\b", line):
                     violations.append((path, lineno, symbol, allowed))
-            for symbol, allowed in VIDEO_CONCENTRATED_SYMBOLS.items():
-                if name in allowed:
-                    continue
-                # A symbol that is a *prefix* of a longer one must not
-                # match the longer one: `video_frame::VideoFrameBuffer`
-                # must not fire on `video_frame::VideoFrameBufferPool`.
-                # The lookahead is what tells them apart.
-                tail = "" if symbol.endswith("::") else r"(?!\w)"
-                if re.search(re.escape(symbol) + tail, line):
-                    violations.append((path, lineno, symbol, allowed[0]))
     return violations
 
 

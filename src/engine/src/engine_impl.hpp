@@ -42,8 +42,8 @@
  *
  * The plan §4.3 collaborators (a `VideoPipeline`, an `AudioPipeline`, …)
  * are introduced one at a time, each in its own reviewable slice:
- * `detail::RtcpProcessor` first (v1.4 plan §11.4.1 A3),
- * `detail::VideoPipeline` second (A1).
+ * `detail::RtcpProcessor` first (v1.4 plan §11.4.1 A3), then
+ * `detail::VideoPipeline` (A1).
  *
  * ## The `detail` namespace
  *
@@ -100,7 +100,7 @@
 #include "transport_manager.hpp"   // transport collaboration facade (v1-transport-manager-facade)
 #include "video_codec_config.hpp"
 #include "video_negotiation.hpp"
-#include "video_pipeline.hpp"      // video collaboration facade (A1, v1-video-pipeline-collaborator)
+#include "video_pipeline.hpp"      // A1: v1-video-pipeline-collaborator
 #include "video_stats_bridge.hpp"
 
 #include <array>
@@ -390,11 +390,10 @@ struct NimRTCEngine::Impl {
     // See `engine_timeline_state.hpp` for the field-by-field rationale.
     detail::TimelineState timeline;
 
-    // ---- Outbound Sender Report state ----------------------------------
-    // The SR body reports the audio stream's sender info (RFC 3550
-    // §6.4.1); video joins via report blocks only while a video sender
-    // is active.  The SR timestamp itself lives in `TimelineState`.
-
+    // The outbound SR body reports the audio stream's sender info (RFC
+    // 3550 §6.4.1); video joins via report blocks only while a video
+    // sender is active.  The SR timestamp lives in `TimelineState`.
+    //
     // ---- Transport collaboration (A4b1) --------------------------------
     // Facade over the transport members above: references, no ownership.
     detail::TransportManager transport_manager{dtls, srtp, session, security, feedback};

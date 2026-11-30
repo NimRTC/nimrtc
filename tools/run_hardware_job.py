@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # Copyright (c) 2026 NimRTC contributors.
 # SPDX-License-Identifier: MIT
 """Run the v1.3 plan's Q7 hardware evidence job without any external action.
@@ -311,7 +311,21 @@ def publish(records: list[Path], summary_path: Path | None,
         def msg(text: str) -> str:
             return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
-        anchor = "build/hardware"
+        # The anchor MUST be a file that exists in the tree at the
+        # commit the run checks out: GitHub drops an annotation whose
+        # `file=` does not exist, and it drops it SILENTLY -- the job
+        # still succeeds, the step summary still carries the record,
+        # and the check run simply has no annotations.  That is what
+        # happened with `build/hardware`: `build*/` is gitignored, so
+        # the directory never exists in a checked-out tree, and every
+        # annotation anchored there was discarded.  The evidence was
+        # produced and published, and the reader found nothing.
+        #
+        # `tools/run_hardware_job.py` is the file that writes the
+        # annotation, so it exists in every tree that runs it -- and it
+        # is the right thing to point at, because the annotation is
+        # about that tool's output.
+        anchor = "tools/run_hardware_job.py"
         lines = ["::error title=nimrtc hardware evidence,file=%s,line=1::%s"
                  % (prop(anchor), msg(line))
                  for line in body.splitlines() if line.strip()]
@@ -587,7 +601,7 @@ def self_test() -> int:
         check(len(ann_lines) == 2, "one annotation line per record")
         check(ann_lines[0].startswith("::error title=nimrtc hardware evidence,"),
               "an annotation line starts with the runner's marker")
-        check("file=build/hardware,line=1::" in ann_lines[0],
+        check("file=tools/run_hardware_job.py,line=1::" in ann_lines[0],
               "the annotation anchors on a tree file and line")
         check(ann_lines[0].count('"verdict":"PASS"') == 1,
               "the annotation carries the record")

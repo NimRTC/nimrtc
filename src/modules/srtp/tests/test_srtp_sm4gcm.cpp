@@ -97,23 +97,13 @@ const std::vector<std::uint8_t> kMasterKey =
 const std::vector<std::uint8_t> kMasterSalt =
     unhex("517569642070726F2071756F");
 
-// RFC 3711 Appendix B.3's master key and master salt.  B.3 uses a
-// 14-octet master salt -- the AES-CM layout -- and publishes the
-// intermediate `x` and `x * 2^16` values, which is what pins down the
-// PRF's byte alignment.
-const std::vector<std::uint8_t> kB3MasterKey =
-    unhex("E1F97A0D3E018BE0D64FA32C06DE4139");
+// RFC 3711 Appendix B.3's master salt.  B.3 uses a 14-octet master
+// salt -- the AES-CM layout -- and publishes the intermediate `x` and
+// `x * 2^16` values, which is what pins down the PRF's byte alignment.
 const std::vector<std::uint8_t> kB3MasterSalt =
     unhex("0EC675AD498AFEEBB6960B3AABE6");
 
 constexpr std::uint32_t kSsrc = 0x5501A0B2u;
-
-// The RTP packet from RFC 7714 §16.1.
-const std::vector<std::uint8_t> kRfcRtpHeader =
-    unhex("8040F17B8041F8D35501A0B2");
-const std::vector<std::uint8_t> kRfcRtpPayload =
-    unhex("47616C6C696120657374206F6D6E69732064697669736120"
-          "696E207061727465732074726573");
 
 // The RTCP packet from RFC 7714 §17.1.
 const std::vector<std::uint8_t> kRfcRtcpHeader =

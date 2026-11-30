@@ -131,10 +131,29 @@ EXTERN_DECL = re.compile(
 # a comment is not a reference.
 LINE_COMMENT = re.compile(r"//[^\n]*")
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
-STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"')
+STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"')
+# A character literal.  The scanner has to know about these: a char
+# literal like `'"'` contains a double quote, and a scanner that only
+# knows about string literals reads that quote as the *start* of a
+# string.  The string then runs until the next unescaped double quote
+# somewhere further down the file, and every literal boundary after
+# that point is shifted by one -- so a constant that is read later in
+# the file looks unread and is reported.
+#
+# The escaped forms `'\''` and `'\\'` are handled by the same
+# alternation as in a string literal.
+CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\\n])*'")
 
 # Vendored trees and build output are not NimRTC's code.
-SKIP_PARTS = ("third_party", "googletest", "wolfssl", "build")
+#
+# `.zelto` holds zelto's own runtime state, and the worktrees under it
+# (`.zelto/worktrees/`, `.zelto/version-worktrees/`) are *checkouts of
+# this repository* -- they are another copy of the same sources, not
+# part of this tree.  A CI runner does not have them, so a defect the
+# gate reports there is a defect in the branch that worktree is on, and
+# it is that branch's gate run that must report it.  Scanning them here
+# would report the same file twice.
+SKIP_PARTS = ("third_party", "googletest", "wolfssl", "build", ".zelto")
 
 # Lines that may sit between the `[[maybe_unused]]` attribute and the
 # declaration it annotates.
@@ -159,10 +178,25 @@ def _blank(match: "re.Match[str]") -> str:
 
 
 def strip_noise(text: str) -> str:
-    """Remove comments and string literals so mentions do not count."""
+    """Remove comments and string literals so mentions do not count.
+
+    The order matters, and so does the *set* of things that are removed:
+
+    * character literals go first: a char literal may contain a double
+      quote (`'"'`), and a scanner that does not know about them reads
+      that quote as the start of a string literal;
+    * then string literals, so a `//` inside a string literal is not
+      mistaken for the start of a comment -- a file may legitimately
+      contain the literal `"//"` (a scanner that looks for a comment
+      marker does).  Stripping comments first would blank out the rest
+      of that line, including the literal's closing quote;
+    * then the comments, which are now unambiguous.
+    """
+    text = CHAR_LITERAL.sub("''", text)
+    text = STRING_LITERAL.sub('""', text)
     text = BLOCK_COMMENT.sub(_blank, text)
     text = LINE_COMMENT.sub(_blank, text)
-    return STRING_LITERAL.sub('""', text)
+    return text
 
 
 def strip_extern_decls(text: str) -> str:

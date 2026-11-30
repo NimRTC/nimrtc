@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Fetch the vendored submodules, retrying the ones that get cut off.
 
 `actions/checkout` with `submodules: recursive` clones every submodule
@@ -161,6 +161,12 @@ def mirror_candidates(root: str) -> list[str]:
     the network is down.  Each candidate is checked before it is used,
     so one that does not exist, or is not a clone of this repository,
     is simply passed over.
+
+    `D:\\MyOpen\\nimrtc-v14` is in the list because it is the clone
+    that carries the branch under test: the other two are on other
+    branches, so a run dispatched on a feature branch finds its ref in
+    neither of them, and the vendored trees come off a link that drops
+    long transfers.
     """
     root = os.path.abspath(root)
     parent = os.path.dirname(root)
@@ -175,6 +181,7 @@ def mirror_candidates(root: str) -> list[str]:
     except OSError:
         pass
     for extra in (os.environ.get("NIMRTC_MIRROR", ""),
+                  "D:" + os.sep + "MyOpen" + os.sep + "nimrtc-v14",
                   "D:" + os.sep + "MyOpen" + os.sep + "NimRTC",
                   "D:" + os.sep + "MyOpen" + os.sep + "NimRTC-followup"):
         if extra:

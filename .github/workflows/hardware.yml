@@ -138,6 +138,23 @@ jobs:
         shell: powershell
         run: |
           $ref = "${{ inputs.ref || github.sha }}"
+          # A *branch* is a moving target, and the mirror resolves it
+          # to whatever tip it happens to have at this instant -- which
+          # is not necessarily the commit GitHub assigned to this run.
+          # A run that measured a different commit than the one it was
+          # dispatched for produces a record about the wrong tree, and
+          # the release check, which requires the evidence to be on the
+          # tree being tagged, correctly refuses it.
+          #
+          # So the commit is taken from the run itself, which is
+          # immutable: `github.sha` is the commit the run was created
+          # for.  The `ref` input is honoured only when it *is* a
+          # commit; as a branch it names a tree, and the tree this run
+          # measures is the one GitHub recorded.
+          if ($ref -notmatch '^[0-9a-f]{40}$') {
+            Write-Host ("the ref {0} is a branch; measuring the run's commit {1}" -f $ref, "${{ github.sha }}")
+            $ref = "${{ github.sha }}"
+          }
           $url = "https://github.com/${{ github.repository }}.git"
           cd $env:GITHUB_WORKSPACE
 
@@ -177,7 +194,14 @@ jobs:
           # point -- each one is *checked* before it is used, so a
           # candidate that does not exist, or does not have the ref,
           # is simply passed over.
+          #
+          # `D:\MyOpen\nimrtc-v14` is in the list because it is the
+          # clone that carries the branch under test: the other two
+          # are on other branches, so a run dispatched on a feature
+          # branch finds its ref in neither of them, and the job goes
+          # to a link that drops long transfers.
           $candidates = @(
+            "D:\MyOpen\nimrtc-v14",
             "D:\MyOpen\NimRTC",
             "D:\MyOpen\NimRTC-followup",
             "C:\actions-runner\_work\nimrtc\nimrtc"

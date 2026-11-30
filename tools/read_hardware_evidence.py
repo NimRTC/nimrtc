@@ -161,9 +161,13 @@ def remote_records(candidate: str) -> tuple[list[dict], str, str]:
         return [], "no successful hardware run", ""
     chosen = next((r for r in ok if r.get("head_sha") == candidate), ok[0])
     run_id = str(chosen["id"])
-    # The annotations come with the job objects of *this* run, and are
-    # served by the same endpoint -- one call, and it is the one the
-    # `actions:read` scope grants.
+    # The job list gives the job *ids*; the annotations are served by
+    # the check-run endpoint, one call per job.  The job objects used
+    # to carry an `annotations` array themselves, and the reader used
+    # to read them from there -- but that array is no longer part of
+    # the job payload, so a reader that looks there finds nothing on
+    # a run whose annotations are perfectly visible at
+    # `GET /check-runs/{job_id}/annotations`.
     runs_api = gh(["repos/%s/actions/runs/%s/jobs?per_page=100"
                    % (REPO, run_id)])
     if runs_api.returncode != 0:
@@ -173,6 +177,20 @@ def remote_records(candidate: str) -> tuple[list[dict], str, str]:
     except json.JSONDecodeError:
         return [], "run %s: the job list is unparseable" % run_id, ""
     records = annotation_records(jobs)
+    for job in jobs:
+        job_id = job.get("id")
+        if not job_id:
+            continue
+        ann_api = gh(["repos/%s/check-runs/%s/annotations?per_page=100"
+                      % (REPO, job_id)])
+        if ann_api.returncode != 0:
+            continue
+        try:
+            anns = json.loads(ann_api.stdout)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(anns, list):
+            records.extend(annotation_records([{"annotations": anns}]))
     if not records:
         return [], ("run %s: no evidence annotation (the run predates "
                     "the annotation copy, or the job failed before the "
@@ -219,6 +237,30 @@ def self_test() -> int:
     pick = newest_pass([older, newer, no_commit])
     check(pick is not None and pick["git_commit"] == "b" * 40,
           "the newest PASS record with a commit is chosen")
+
+    # 6. The record about the tree being tagged wins over a newer one
+    #    about another tree.
+    #
+    #    The runner's work directory survives from one job to the next,
+    #    so the archive the workflow publishes holds records for
+    #    several commits.  "The newest PASS record" is the wrong answer
+    #    to "is there evidence about *this* tree?" -- the newest one may
+    #    be about a tree that is not the one being tagged.
+    tagged = dict(found[0], git_commit="c" * 40, date="2026-11-20",
+                  timestamp_utc="2026-11-20T00:00:00Z") if found else {}
+    about_other = dict(found[0], git_commit="d" * 40, date="2026-12-01",
+                       timestamp_utc="2026-12-01T00:00:00Z") if found else {}
+    both = [about_other, tagged]
+    match = pass_for_commit(both, "c" * 40)
+    check(match is not None and match["git_commit"] == "c" * 40,
+          "the record about the tagged tree wins over a newer other one")
+    check(pass_for_commit(both, "e" * 40) is None,
+          "a tree with no record has no match")
+    check(pass_for_commit(both, "") is None,
+          "an unknown candidate has no match")
+    dirty_other = dict(about_other, git_dirty=True)
+    check(pass_for_commit([dirty_other], "d" * 40) is not None,
+          "a dirty record still matches its own tree")
     if failures:
         print("FAIL -- the self-test caught a misclassification:")
         for f in failures:
@@ -235,6 +277,32 @@ def newest_pass(records: list[dict]) -> dict | None:
         return None
     passes.sort(key=lambda e: (e.get("date", ""), e.get("timestamp_utc", "")))
     return passes[-1]
+
+
+def pass_for_commit(records: list[dict], candidate: str) -> dict | None:
+    """The PASS record measured on `candidate`, if there is one.
+
+    The release check asks one question: *is there a hardware-encode
+    record measured on the tree being tagged?*  "The newest PASS
+    record" is the wrong answer to it, because the newest record may
+    be about a **different tree** -- the runner's work directory
+    survives from one job to the next, so its archive holds records
+    for several commits, and the hardware workflow publishes them
+    all.
+
+    So the record about the tree in question wins over every other
+    one, however new it is.  Only when there is no record for
+    `candidate` does this fall back to the newest PASS, and the caller
+    reports that as "another tree", which the check refuses -- the
+    same refusal it makes for a dirty tree.
+    """
+    if not candidate:
+        return None
+    for entry in records:
+        if (entry.get("status") == "PASS"
+                and entry.get("git_commit") == candidate):
+            return entry
+    return None
 
 
 def emit(**fields) -> None:
@@ -275,10 +343,28 @@ def main(argv: list[str]) -> int:
         emit(source=source, detail=detail, run=run_id,
              commit="", date="", dirty="unknown", **{"pass": 0})
         return 0
+
+    # The record about the tree being tagged wins over every other one.
+    #
+    # "The newest PASS record" is the wrong answer to the question the
+    # release check asks: the runner's work directory survives from one
+    # job to the next, so the archive it publishes holds records for
+    # several commits, and the newest of them may be about a tree that
+    # is not the one being tagged.  A record about another tree is
+    # reported as such -- the check then refuses it, exactly as it
+    # refuses a dirty tree.
+    matched = pass_for_commit(records, candidate)
+    if matched is not None:
+        entry = matched
+    elif candidate:
+        entry = dict(entry)
+        entry["_other_tree"] = True
+
     emit(source=source, detail=detail, run=run_id,
          commit=entry.get("git_commit", ""),
          date=entry.get("date", ""),
          dirty="yes" if entry.get("git_dirty") else "no",
+         tree="candidate" if not entry.get("_other_tree") else "other",
          **{"pass": 1})
     return 0
 

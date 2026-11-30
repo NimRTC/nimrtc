@@ -177,7 +177,14 @@ jobs:
           # point -- each one is *checked* before it is used, so a
           # candidate that does not exist, or does not have the ref,
           # is simply passed over.
+          #
+          # `D:\MyOpen\nimrtc-v14` is in the list because it is the
+          # clone that carries the branch under test: the other two
+          # are on other branches, so a run dispatched on a feature
+          # branch finds its ref in neither of them, and the job goes
+          # to a link that drops long transfers.
           $candidates = @(
+            "D:\MyOpen\nimrtc-v14",
             "D:\MyOpen\NimRTC",
             "D:\MyOpen\NimRTC-followup",
             "C:\actions-runner\_work\nimrtc\nimrtc"

@@ -21,6 +21,217 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **新增 SM4-GCM SRTP 后端（自有 profile `SRTP_SM4_GCM`，见 ADR-081）**
+  （v1-gm-srtp-backend，A6/A7）。
+  新增 `srtp::Sm4GcmBackend` / `srtp::Sm4GcmBackendFactory`，
+  实现 `plugins::ISrtpSessionBackend` 这个 seam，
+  后端 id = **`"gmssl-sm4"`**，注册 id **默认不出现**——
+  它只在 `NIMRTC_ENABLE_SRTP_SM4_GCM=ON` 时被编进去。
+  > **构建开关默认 OFF。** 默认构建产物**逐字节不变**，
+  > 默认 `ctest` 不跑 SM4 的用例（与 ADR-013 对 GmSSL DTLS 后端的
+  > 同一条纪律）。
+  密码学语义按 ADR-081 §2 / §4：
+  - **PRF**：RFC 3711 §4.3.3 的 AES-CM PRF 结构，块密码换成 SM4。
+    `x = key_id XOR master_salt`（**右对齐**，两个操作数都在 128 位
+    块里靠右），`IV = x * 2^16`（低 16 位恒为 0），
+    然后按 128 位递增连续取块。
+    PRF 的初始 counter 是**自己填的**，不是把 GmSSL 的
+    `sm4_ctr_encrypt_blocks` 当 PRF 用（它接受任意初始 ctr）。
+  - **包保护**：RFC 7714 §8.1 / §9.1 的 GCM 形态。
+    SRTP nonce = `salt[12] XOR (0x0000‖SSRC‖ROC‖SEQ)`，
+    SRTCP nonce = `salt[12] XOR (0x0000‖SSRC‖0x0000‖0+index[31])`；
+    AAD 是 RTP 头（RTCP 侧是 8 字节 RTCP 头 + 4 字节 ESRTCP 字）；
+    tag 128 bit。
+  - **master salt 是 12 字节**（GCM 系的 `cipher_salt_length` = 96 bit，
+    RFC 7714 Table 2），长度不对直接 `InvalidArgument`，
+    **不**静默接受 14 字节。
+  > **互通范围：NimRTC ↔ NimRTC。** 本条**只**说明
+  > 「新增了 SM4-GCM SRTP 后端」。**不**声称与第三方国密产品互通，
+  > **不**声称符合任何 GM/T 标准 —— SM4-GCM 在 IANA 的 SRTP
+  > Protection Profile 注册表里**没有 id**，且 ADR-081 §Open questions
+  > 第 1 条已定「互通对象是同样跑 NimRTC 的对端」。
+  > A7 的向量证明的是**本实现自洽且可复现**，
+  > **不是**与外部产品的互通证明。
+- **`EngineConfig::srtp_profile` —— SRTP 保护 profile 的公开配置面**
+  （v1-gm-srtp-profile，A8b；ADR-081 §5）。
+  新增一个 `std::string` 字段，默认 `"SRTP_AES128_CM_SHA1_80"`
+  （RFC 5764 的强制 profile），取值是**协议上的 wire profile 名**
+  （不是后端 id、不是 seam id）：
+  `SRTP_AES128_CM_SHA1_80` / `SRTP_AES128_CM_SHA1_32` /
+  `SRTP_AES128_GCM` / `SRTP_AES256_CM_SHA1_80` / `SRTP_SM4_GCM`。
+  引擎用一张**穷举解析表**把名字解析成 `(后端 id, CryptoSuite)`，
+  并把结果**一路传到 DTLS 的 profile 协商** —— 引擎选的 profile 与
+  握手协商出的 profile 是**同一个**，不是两个各自独立的断言。
+  **失败闭合**：未知名 / 拼错的变体（`""`、`"sm4-gcm"`、
+  `"srtp_sm4_gcm"`、`"SRTP-SM4-GCM"` —— 匹配是**精确**的，wire profile
+  名是协议字符串，不做大小写不敏感匹配）→ `open()` 返回
+  `kEngineInvalidParam` 并触发 `on_error_`，
+  **不**静默回落到 AES-128-CM（「声明用了国密、实际保护是 AES」
+  是 fail-open，比直接失败严重得多）。
+  > **设了 `srtp_profile` 时，`srtp_backend_name` 对已知的 profile 无效。**
+  > profile 赢：引擎无法区分「用户显式设了 `libsrtp`」与
+  > 「用户没动它」，所以不做矛盾检测，而是**让 profile 决定后端**。
+  > `srtp_backend_name` 只对引擎不认识的 profile 有意义。
+  > 选 `SRTP_SM4_GCM` 时若 `gmssl-sm4` SRTP 后端未注册，
+  > `open()` 在后端解析处失败（`kEngineInvalidParam`）。
+  > **互通范围：NimRTC ↔ NimRTC。** `SRTP_SM4_GCM` 用的是
+  > **NimRTC 私有**的 DTLS-SRTP profile id（`0xFF01`）——
+  > SM4-GCM 在 IANA 的 SRTP Protection Profile 注册表里**没有 id**。
+  > 它只在 NimRTC 自己的 `use_srtp` 协商层上协商得出来，
+  > **不**与 wolfSSL / Chrome / Firefox 互通。AES-* 各 profile 的
+  > 互通性不变。
+- **DTLS 握手里的 SRTP 保护 profile 现在是真的「协商出来」的**
+  （v1-gm-srtp-negotiation，A8a；ADR-082）。
+  GmSSL 3.x 在 `tls_extension_name(14)` 里认得 `"use_srtp"` 这个名字，
+  但**从不格式化、从不发出、从不解析** —— 所以 DTLS 侧的
+  `Config::srtp_profile` 之前在 GmSSL 后端上被**完全忽略**。
+  现在 GmSSL 能收发 RFC 5764 §4.1 的 `use_srtp` 扩展，
+  **失败闭合**：对端不支持所报的 profile 时握手**失败**
+  （`handshake_failure`），**不**静默回落到 AES-CM ——
+  「声明用了国密、实际保护是 AES」是 fail-open，比直接失败严重得多。
+  默认路径**逐字节不变**：默认 profile `SRTP_AES128_CM_SHA1_80`
+  **不发出**该扩展（扩展缺席即意味着它），所以既有握手字节不变。
+  顺带修掉一个既存缺陷：`SrtpKeyingMaterial.profile`
+  之前**从来没被赋过值**。
+  > **互通范围：NimRTC ↔ NimRTC。** 本片**不**与 wolfSSL / Chrome /
+  > Firefox 互通 —— wolfSSL 收侧硬性要求 `profile_value < 16`，
+  > 私有 profile id 协商不出去。**不得**据此推断可与外部端点互通。
+- **GmSSL 的改动以版本化补丁承载，不 fork**
+  （v1-gm-srtp-negotiation，A8a；ADR-082）。
+  GmSSL 是 git submodule，父仓只记一个 40 字节的 gitlink，
+  直接改在它工作树里的东西**不存在于本仓**（clone 一份就丢）。
+  所以改动以 `src/third_party/gmssl/patches/0001-use-srtp-extension.patch`
+  存在于本仓，由 `tools/apply_gmssl_patches.py` 在**构建时**施加，
+  且 `nimrtc_vendor_gmssl` **依赖**它 —— 于是
+  `git submodule update --init --force` 之后的下一次构建会**自动**重新施加，
+  而不是一个「找不到 `tls_ctx_set_use_srtp_profiles`」的编译错误。
+  补丁施加工具**幂等**（`git apply --reverse --check` 判重）且**严格**
+  （不合就硬失败，不静默错合）。
+  `src/third_party/vendor.json` 的 pin 与 gitlink **不变**，
+  `tools/check_vendor.py` 仍通过。
+- **传输策略 / 会话 / DTLS 握手搬进 `detail::TransportManager`
+  （v1-transport-manager-session，A4b2）。** 只搬家，**行为不变**：
+  `init_transport_strategy`（策略名 → `TransportRequirements` 的 Selector 运行）、
+  `init_transport_session`（TransportSession 接线 + ICE 预打开配置 +
+  peer-restart 转发）、`init_datachannel_registry`（DataChannel 后端分发与
+  工厂校验）与 `init_dtls_handshake`（SRTP 后端解析 + DTLS open + ICE
+  回调安装）从 `engine_transport.cpp` 整段搬入 `transport_manager.cpp` 的
+  真实实现；`engine_transport.cpp` 里对应成员缩减为**转发桩**（函数体
+  ≤ 3 行），成功 0 / 失败非 0 的返回码语义原样保留。引擎成员
+  （`EngineConfig`、错误 / ICE-restart / peer-restart 回调、`ice_t_` 句柄、
+  引擎方法钩子）改由转发桩以参数传入。`engine_impl.hpp` 与公共头
+  `engine.hpp` 零改动；后续 A4b3~A4b6 每片只需改 `engine_transport.cpp`
+  与 `transport_manager.cpp`。
+
+- **BWE / 调度搬进 `detail::TransportManager`（v1-transport-manager-bwe，
+  A4b3）。** 只搬家，**行为不变**：`init_bwe_scheduler`（BWE /
+  net-feedback / XR 消费者 / scheduler 四个插件的解析、创建、打开与注入
+  ICE）、`feed_bwe_from_net_feedback`（快照 → `BweFeedback` 的转换、按
+  时间戳去重、transport-cc 不可用的「响亮失败」上报）与
+  `shutdown_bwe_scheduler`（插件关闭 + `set_bwe(nullptr)` /
+  `set_scheduler(nullptr)` 解绑）从 `engine_transport.cpp` 整段搬入
+  `transport_manager.cpp` 的真实实现；`engine_transport.cpp` 里对应成员
+  缩减为**转发桩**（函数体 ≤ 3 行）。引擎成员（`EngineConfig`、
+  `on_error_`、`ice_t_`、四个插件 `unique_ptr` 槽位）改由转发桩以参数
+  传入（A4b2 的「参数传入」模式），`impl_->feedback` 走 `feedback_state()`
+  窄访问器。`engine_impl.hpp` 与公共头 `engine.hpp` 零改动。
+
+- **节奏控制 / 码率分配搬进 `detail::TransportManager`
+  （v1-transport-manager-pacing，A4b4）。** 只搬家，**行为不变**：
+  `update_pacing_rates`（音频 / 视频 class 速率拆分：BWE 估计经 peer
+  TMMBR 限速钳制，编码器当前速率优先于分配额、peer 限速压过两者）、
+  `feed_video_measured_bitrate`（默认流 + 每路扩展流的实测码率 fan-out，
+  按各自 `RateWindow` 的一秒窗口观测）与 `compute_video_stream_shares`
+  （reserved-audio / elastic-video 的 `allocate_bandwidth` 拆分与每流
+  `share_bps` 写回）从 `engine_transport.cpp` 整段搬入
+  `transport_manager.cpp` 的真实实现；`engine_transport.cpp` 里对应成员
+  缩减为**纯转发桩**（单条转发语句，无逻辑）。引擎成员（`EngineConfig`、
+  `scheduler_` / `bwe_` / `video_codec_` / `video_bitrate_controller_`、
+  `audio_bitrate_current_bps_`）改由转发桩以参数传入；音频码率上限
+  `resolve_audio_bitrate_ceiling()` 抽成自由函数
+  `detail::resolve_audio_bitrate_ceiling`（`engine_audio_bitrate_ceiling.{hpp,cpp}`，
+  引擎旧方法转发、`TransportManager` 直接调用 —— 单一实现不漂移）。
+  `engine_impl.hpp` 与公共头 `engine.hpp` 零改动。**ADR-080 跨 TU 布局一致**
+  （`docs/adr/ADR-080-cross-tu-layout-consistency.md`）：`detail::VideoState`
+  经 `video_stats_bridge.hpp` 牵出 `NIMRTC_HAS_VIDEO_STATS` 条件编译，跨
+  engine/test TU 传 `VideoState&` 是 ODR 违规 —— `transport_manager.hpp`
+  不再 include `engine_video_state.hpp`，方法签名收窄为无条件编译的
+  `VideoStreamSet&` + `video_bytes_sent` + `RateWindow&`；同时
+  `NIMRTC_HAS_VIDEO_STATS=1` 由 `PRIVATE` 改 `PUBLIC`（布局一致传染给
+  所有消费者）。
+
+- **ICE 恢复 / 通话状态 / ICE 发送闸 / 入站 demux / SRTP 搬进
+  `detail::TransportManager`（v1-transport-manager-ice，A4b5）。**
+  只搬家，**行为不变**：`poll_ice_flap_for_rehandshake`（NAT-rebinding 的
+  DTLS rehandshake 触发）、`poll_ice_recovery` / `execute_ice_recovery_restart`
+  （ADR-031 引擎驱动重连机 + budget 记账）、`ice_recovery_active`、
+  `poll_call_state`（ADR-035 D7 通话状态机）、`update_ice_send_gate`（Q5
+  传输断开停发闸）、`on_transport_recv` / `dispatch_media_inbound` /
+  `feed_media_inbound`（入站 demux：DTLS / CCS / SRTP(SRTCP) / RTP-RTCP）、
+  `drain_dtls`、`maybe_install_srtp_keys`（RFC 5764 密钥安装）与
+  `feed_srtp_inbound` 从 `engine_transport.cpp` 整段搬入
+  `transport_manager.cpp` 的真实实现；`engine_transport.cpp` 里这 12 个成员
+  缩减为**纯转发桩**（单条转发语句，无逻辑）。4 个对外发报告的成员
+  （`fire_ice_recovery_report` / `report_ice_recovery_terminal` /
+  `fail_call_state` / `fire_call_state`）按 A3 戒律留在 `engine_transport.cpp`
+  作为**引擎侧回调入口**，只把判定逻辑下沉到 4 个新 helper
+  （`build_ice_recovery_report` / `begin_terminal_episode` /
+  `try_fail_call_state` / `attach_call_state_context`）。引擎成员（
+  `SessionState&`、`ice_t_` 句柄、`video_codec_`、`is_open()` /
+  `is_ice_connected()` / `handle_rtcp` / `handle_rtp` 等引擎方法）改由转发桩
+  以参数或 `std::function` 钩子传入（A4b2 的「参数传入」模式）。`engine_impl.hpp`
+  与公共头 `engine.hpp` 零改动。
+
+- **tick() 收口 + TransportManager 分层守则（v1-transport-manager-tick，
+  A4b6）。** 只搬家，**行为不变**：`tick()` 里最后三个 transport 步骤
+  （`push_bwe_estimate_to_scheduler` / `compute_video_stream_shares_from_bwe`
+  / `drain_scheduler`）改为委托 `detail::TransportManager`，`tick()` 体
+  406 → 254 行（-37%）；`engine_transport.cpp` 的其余 transport 成员全部
+  为**纯转发桩**或引擎侧入口。分层守则落地到
+  `tools/check_engine_layering.py`：具体后端类型（`ice::IceTransport` /
+  `DtlsSessionWolfSSL` / `DtlsSession` / `SrtpContext`）只能命名于
+  `transport_manager.cpp`（只扫 `.cpp`，`.hpp` 前置声明豁免；唯一豁免
+  `engine_transport_stats.cpp` 的 `DtlsSession`）。`engine_impl.hpp` 与
+  公共头 `engine.hpp` 零改动。
+
+### Fixed
+
+- **`to_libsrtp_profile(CryptoSuite::Sm4Gcm)` returned
+  `srtp_profile_aes128_cm_sha1_80` — a fail-open**
+  （v1-gm-srtp-backend，A6/A7；ADR-081 §3 / §6）。
+  `CryptoSuite::Sm4Gcm` 这个枚举值在 A5 就存在，但**树里没有任何
+  SM4-GCM 行为** —— 这个公共 API 把 SM4-GCM 映射到 AES-128-CM，
+  于是调用方以为「协商了国密」，实际保护用的是 AES。
+  现在它返回**保留值** `kLibsrtpProfileUnsupported`（`0xFFFFFFFF`，
+  签名不变 —— 改签名就是 MAJOR），调用方可以检查它。
+  libsrtp 后端收到 `suite_id == 4` 也**失败得更准**：
+  错误信息区分「不是 seam id」与「是 seam id 但本后端装不了」
+  （后者指名 `"gmssl-sm4"` 后端），且拒绝发生在
+  **profile 转换之前**，保留值不会漏进 `to_lib_profile` 的
+  `default:` 分支。
+  > 这条不是「顺手改的」：**「声明用了国密、实际保护是 AES」
+  > 是 fail-open，比直接失败严重得多。
+
+- **The wolfSSL DTLS backend read past the end of the exported keying
+  material whenever the negotiated SRTP profile was an AEAD one**
+  (v1-gm-srtp-profile，A8b).
+  `export_srtp_keys()` hard-coded the 60-byte RFC 5764 §4.2 layout
+  (16-byte keys + **14-byte** salts) and copied the server salt from
+  offset 46 unconditionally.  But an AEAD profile (AES-GCM, SM4-GCM)
+  uses a **12-byte** master salt (RFC 7714 Table 2), so wolfSSL exports
+  **56** bytes for it: the copy read past the end of the buffer and the
+  server salt landed at the wrong offset.  The export length is now
+  computed from the negotiated profile (`srtp_master_salt_len()` /
+  `srtp_keying_material_len()`), and a short export is an explicit
+  failure instead of an over-read.
+
+  The GmSSL backend had the mirror-image problem — it exported 60 bytes
+  unconditionally, which is right for AES-CM and wrong for the AEAD
+  profiles — and now derives its export length from the profile too.
+  `SrtpKeyingMaterial` gained a `master_salt_len` field so the SRTP
+  layer knows how many bytes of the fixed-size salt array are meaningful.
+
+
 - **The engine now runs the audio device layer (v1.4 D1, ADR-029).**
   The audio device module was complete, buildable and tested — but the
   **engine never touched it**: there was no `IAudioSource` / `IAudioSink`
@@ -1085,6 +1296,32 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **新增 `detail::TransportManager` 协作类骨架（v1-transport-manager-scaffold，A4a）。**
+  声明 `src/engine/src/transport_manager.{hpp,cpp}`：header 只暴露 ICE / DTLS / SRTP
+  编排的方法签名，**不含任何具体后端类型**（不点名 `ice::IceTransport` /
+  `DtlsSessionWolfSSL` / libsrtp 类型）、不 include 只读 `engine_impl.hpp`、
+  不命名 `NimRTCEngine::Impl`，跨协作类状态以 `detail::SessionState&` 参数传入；
+  `.cpp` 是每个方法的空实现，保证 engine target 仍可编译。**不搬任何传输逻辑**——
+  传输编排的搬移见 `v1-transport-manager-wireup`（A4b，本片的依赖方）。
+
+- **`TransportManager` 获得指向引擎传输状态的窄访问器（v1-transport-manager-facade，A4b1）。**
+  只加门面，**状态不搬家**，**行为不变**：`Impl` 里的 5 个传输成员
+  （`dtls` / `srtp` / `session` / `security` / `feedback`）原地不动，其它引用
+  这些成员的 TU 一行不改；`TransportManager` 改为注入式构造——持有这 5 个成员的
+  **引用**（不拥有），并暴露 `dtls_session()` / `srtp_context()` /
+  `transport_session()` / `security_state()` / `feedback_state()` 五个可写访问器。
+  后续 A4b2~A4b6 每片只需改 `engine_transport.cpp` 与 `transport_manager.cpp`。
+
+- **RTCP 行为收进 `RtcpProcessor` 协作类，行为不变（v1-rtcp-processor-collaborator）。**
+  `engine_media.cpp` 不再既管音视频又管 RTCP：接收端序列 / jitter 记账
+  （RFC 3550 A.1）、接收报告（§6.4.2）、入站解复用、XR / TMMBR 编码
+  （RFC 3611 / RFC 5104）与视频反馈排队，全部收进
+  `src/engine/src/rtcp_processor.{hpp,cpp}`；`engine_rtcp.cpp` /
+  `engine_rtcp_xr.cpp` 缩减为引擎转发桩。具体 `rtp::` RTCP 类型只在
+  `rtcp_processor.cpp` 里命名（ADR-025 Decision 4 的 RTCP 半边，
+  `tools/check_engine_layering.py` 守则化）。wire 格式、cadence、计数语义
+  与 SRTCP 保护路径均未改动。
+
 - **`tools/check_workflow_powershell.py` — a guard against PowerShell
   syntax errors in workflow steps.**
   The YAML parses and the script reads as valid text, so a
@@ -1297,6 +1534,26 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a picture of `SPS | PPS | bare slice` must reach the decoder with a
   start code ahead of **every** NAL unit — the slice included.
 
+- **`examples/conference/` — a multi-party (mesh) conference sample
+  (2026-11-26, slice v5-n6-conference-sample).**
+  N processes join the same `--room` through a room-hub glue
+  (`conference_signalling.py`, reusing the read-only
+  `remote-desktop/wsproto.py` protocol stack) and form a full mesh:
+  the engine is single-remote-peer, so the sample assembles the mesh
+  itself with **one `NimRTCEngine` per remote peer**.  Every party
+  receives audio + video from all other parties and exchanges control
+  messages addressed to a specific peer; `video_sink_name = "auto"`
+  picks a real render backend or degrades to headless with a reason.
+  The sample is thread-free — all engines are driven by the one
+  `tick()` loop — and each process ends with a parseable
+  `[conference] summary` line (per-peer receive counts, alive-peer
+  count `rc`, chosen sink).  Built against the installed `NimRTC`
+  package (`find_package(NimRTC REQUIRED CONFIG)` + `nimrtc::engine`),
+  exactly like `examples/sdk-sample`.  Acceptance:
+  `tests/acceptance/v5-n6-conference-sample/` covers mesh media fan-out,
+  targeted control, partial failure (killing one peer leaves the rest
+  talking), the no-per-peer-threads shape, and the write-set boundary.
+
 ### Fixed
 
 - **A `$var:` in a PowerShell workflow step is a parse error, and the
@@ -1468,6 +1725,13 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   Verified on the runner's own workspace: all fourteen vendored trees
   come up at the recorded commit.
+
+- **`CryptoSuite` 增加 `Sm4Gcm` 枚举值（v1-gm-srtp-suite；国密 SRTP 后端见后续切片）。**
+  `nimrtc::srtp::CryptoSuite` 在末尾追加 `Sm4Gcm`（底层值 4），已有四个 AES
+  套件的名字、顺序与底层值不变（RELEASING.md §1.1：加枚举值是 MINOR 增量）。
+  本片只落套件标识，不实现任何 SM4-GCM 加密 / 解密行为——后端由
+  `v1-gm-srtp-backend`（A6）承接，引擎 profile 配置面由
+  `v1-gm-srtp-profile`（A8）承接。
 
 ## [1.3.1] - 2026-11-24
 

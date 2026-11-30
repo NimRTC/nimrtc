@@ -918,4 +918,178 @@ TEST(RtcpProcessor, AFailedProtectionDropsThePacket) {
     EXPECT_TRUE(h.sent.empty());
 }
 
+// ---------------------------------------------------------------------------
+// The RFC 3550 Appendix A.1 arithmetic.
+//
+// The promises above are about the *plane* — the demux, the cadences, the
+// consumers.  These are about the **arithmetic** the receiver report is
+// built from: the sequence bookkeeping and the interarrival jitter.
+//
+// The arithmetic was moved into this collaborator from
+// `engine_media.cpp` / `engine_rtcp_xr.cpp` without being rewritten, so the
+// danger is a silent arithmetic change: the code still looks right, but the
+// loss / jitter figures a host sees in `chrome://webrtc-internals` are
+// wrong.  These tests pin the exact arithmetic, observed through the
+// **wire bytes** of the receiver report — the report block is what the peer
+// actually reads, so a test that read the internals instead would pass
+// even if the report carried the wrong number.
+//
+// The report block's layout (RFC 3550 §6.4.1, RFC 3550 A.3):
+//
+//   offset  0 ..  3   the report block's SSRC
+//   offset  4          the fraction lost (8 bits)
+//   offset  5 ..  7   the cumulative packets lost (24-bit signed)
+//   offset  8 .. 11   the extended highest sequence number received
+//   offset 12 .. 15   the interarrival jitter
+//   offset 16 .. 19   the LSR
+//   offset 20 .. 23   the DLSR
+//
+// The report block starts at offset 8 of the RTCP packet (the 4-byte
+// header + the 4-byte reporter SSRC).
+
+/** The report block of the last receiver report the plane sent. */
+ByteBuffer report_block(const Harness& h) {
+    ByteBuffer rr;
+    if (!find_rtcp(h.sent.back().bytes, 201, &rr)) return {};
+    // Skip the header (4) and the reporter's SSRC (4).
+    return ByteBuffer(rr.begin() + 8, rr.end());
+}
+
+TEST(RtcpProcessor, TheSequenceBookkeepingCountsWhatItReceived) {
+    Harness h;
+    // Ten packets in order, 20 ms apart (48000 Hz -> 960 media ticks).
+    // The arrival instants are offset from the harness's own clock so the
+    // *transit* times are constant: the jitter is the variance of the
+    // transit times, and a constant-rate stream has none.
+    for (std::uint16_t i = 0; i < 10; ++i) {
+        h.note_inbound_audio(static_cast<std::uint16_t>(0x1000 + i),
+                             static_cast<std::uint32_t>(i) * 960u,
+                             h.now_us + static_cast<std::int64_t>(i) * 20000);
+    }
+
+    h.advance_us(2'000'000);
+    ASSERT_TRUE(h.plane().maybe_send_receiver_report());
+
+    const ByteBuffer rb = report_block(h);
+    ASSERT_EQ(rb.size(), 24u);
+
+    // The extended highest sequence number: base 0x1000 plus the nine
+    // packets that followed, so 0x1009.
+    EXPECT_EQ(read_u32(rb, 8), 0x1009u)
+        << "the extended highest sequence number must count every packet "
+           "that arrived";
+    // No packet was lost, so the cumulative loss is zero.
+    EXPECT_EQ(read_u32(rb, 5) & 0x00FFFFFFu, 0u);
+    // A constant-rate stream has no jitter (RFC 3550 §6.4.1).
+    EXPECT_EQ(read_u32(rb, 12), 0u)
+        << "a constant-rate stream must report zero jitter";
+}
+
+TEST(RtcpProcessor, TheSequenceSpaceWrapsIntoTheNextCycle) {
+    Harness h;
+    // 0xFFFE, 0xFFFF, 0x0000, 0x0001: the 16-bit space wraps, and the
+    // *extended* highest sequence number must enter the next cycle
+    // exactly once — otherwise every report after the wrap reports a
+    // cumulative loss of ~65535 packets.
+    const std::uint16_t seqs[] = {0xFFFE, 0xFFFF, 0x0000, 0x0001};
+    for (std::uint16_t seq : seqs) {
+        h.note_inbound_audio(seq, static_cast<std::uint32_t>(seq) * 960u);
+    }
+
+    h.advance_us(2'000'000);
+    ASSERT_TRUE(h.plane().maybe_send_receiver_report());
+
+    const ByteBuffer rb = report_block(h);
+    ASSERT_EQ(rb.size(), 24u);
+
+    // Low 16 bits = 1 (the last packet), high 16 bits = 1 (one cycle).
+    EXPECT_EQ(read_u32(rb, 8), 0x10001u)
+        << "a wrap must bump the cycle counter, not reset it";
+    // Four packets, all accounted for: no loss.
+    EXPECT_EQ(read_u32(rb, 5) & 0x00FFFFFFu, 0u)
+        << "a wrap is not a loss";
+}
+
+TEST(RtcpProcessor, AReplayedDuplicateBumpsTheExtendedMaximum) {
+    Harness h;
+    // A clean run 0, 1, 2.
+    h.note_inbound_audio(0, 0);
+    h.note_inbound_audio(1, 960);
+    h.note_inbound_audio(2, 1920);
+
+    // A replayed duplicate (seq 1) is not a restart: the A.1 else branch
+    // runs, and because 1 is *below* the low 16 bits of the maximum (2),
+    // the extended maximum is wrap-bumped one cycle.  This is the
+    // engine's actual pre-existing arithmetic, recorded in the slice
+    // spec's §实施发现 — so it is pinned here, and a deliberate change
+    // has to update this test consciously.
+    h.note_inbound_audio(1, 960);
+
+    h.advance_us(2'000'000);
+    ASSERT_TRUE(h.plane().maybe_send_receiver_report());
+
+    const ByteBuffer rb = report_block(h);
+    ASSERT_EQ(rb.size(), 24u);
+
+    EXPECT_EQ(read_u32(rb, 8), 0x10001u)
+        << "the engine's pre-existing wrap-bump arithmetic must be pinned";
+}
+
+TEST(RtcpProcessor, AStreamRestartResetsTheCounters) {
+    Harness h;
+    for (std::uint16_t i = 0; i < 10; ++i) {
+        h.note_inbound_audio(i, static_cast<std::uint32_t>(i) * 960u);
+    }
+
+    // A jump past RFC 3550's MAX_DROPOUT (3000) is a *stream restart*,
+    // not a reorder: the counters reset to the new source's first
+    // packet.  Keeping the old counters would report a cumulative loss
+    // of minus ten packets.
+    h.note_inbound_audio(static_cast<std::uint16_t>(10 + 3000),
+                         static_cast<std::uint32_t>(3010) * 960u);
+
+    h.advance_us(2'000'000);
+    ASSERT_TRUE(h.plane().maybe_send_receiver_report());
+
+    const ByteBuffer rb = report_block(h);
+    ASSERT_EQ(rb.size(), 24u);
+
+    // The counters restarted: the maximum is the new first packet, and
+    // the cumulative loss is zero (not minus ten).
+    EXPECT_EQ(read_u32(rb, 8), 3010u)
+        << "a restart must reset the sequence bookkeeping";
+    EXPECT_EQ(read_u32(rb, 5) & 0x00FFFFFFu, 0u)
+        << "a restart must not leave the old cumulative loss behind";
+}
+
+TEST(RtcpProcessor, ABurstRaisesTheJitterAndItDecays) {
+    Harness h;
+    // A steady 20 ms-per-packet stream (48000 Hz -> 960 media ticks).
+    for (std::uint16_t i = 0; i < 3; ++i) {
+        h.note_inbound_audio(i, static_cast<std::uint32_t>(i) * 960u,
+                             static_cast<std::int64_t>(i) * 20000);
+    }
+
+    // One packet arrives 25 ms late: its transit is +1200 media ticks.
+    h.note_inbound_audio(3, 3u * 960u, 3 * 20000 + 25000);
+
+    h.advance_us(2'000'000);
+    ASSERT_TRUE(h.plane().maybe_send_receiver_report());
+    const std::uint32_t peak = read_u32(report_block(h), 12);
+    EXPECT_GT(peak, 0u) << "a late packet must raise the jitter estimate";
+
+    // The EWMA decays as |D| returns to zero: J += (|D| - J) / 16
+    // (RFC 3550 §6.4.1), so a second report after more steady packets
+    // reports a *smaller* jitter.
+    for (std::uint16_t i = 4; i < 25; ++i) {
+        h.note_inbound_audio(i, static_cast<std::uint32_t>(i) * 960u,
+                             static_cast<std::int64_t>(i) * 20000);
+    }
+
+    h.advance_us(2'000'000);
+    ASSERT_TRUE(h.plane().maybe_send_receiver_report());
+    EXPECT_LT(read_u32(report_block(h), 12), peak)
+        << "the jitter estimate must decay towards zero (RFC 3550 §6.4.1)";
+}
+
 }  // namespace

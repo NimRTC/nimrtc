@@ -1,0 +1,370 @@
+diff --git a/include/gmssl/tls.h b/include/gmssl/tls.h
+index 8194b39..ab10cee 100644
+--- a/include/gmssl/tls.h
++++ b/include/gmssl/tls.h
+@@ -971,6 +971,31 @@ typedef struct {
+ 	int renegotiation_info;
+ 	int empty_renegotiation_info_scsv;
+ 
++	// 14. use_srtp (DTLS-SRTP, RFC 5764)
++	//
++	// NimRTC-local patch (see src/third_party/gmssl/patches/).
++	// Upstream GmSSL 3.x declares the extension number but never
++	// formats, emits or parses it.  This block adds the configuration
++	// surface needed to negotiate an SRTP protection profile.
++	//
++	// `srtp_profiles` is an array of SRTPProtectionProfile
++	// identifiers (RFC 5764 Sec. 4.1.2), carried on the wire as 16-bit
++	// numbers.  It is NOT an array of profile names: the wire format
++	// carries numbers.
++	//
++	// The array is `int` rather than `uint16_t` to match the other
++	// extension lists in this struct (`supported_groups`,
++	// `signature_algorithms`), which are all `int` so that the shared
++	// `tls_type_is_in_list()` lookup applies unchanged.  The values are
++	// still 16-bit on the wire; the narrowing happens in the encoder.
++	//
++	// When `srtp_profiles_cnt` is 0 the extension is not sent at all,
++	// and a peer that sends it is rejected with an illegal_parameter
++	// alert -- exactly the behaviour upstream has for extensions it
++	// does not implement.
++	int srtp_profiles[16];
++	size_t srtp_profiles_cnt;
++
+ } TLS_CTX;
+ 
+ 
+@@ -1004,6 +1029,13 @@ int tls_ctx_init(TLS_CTX *ctx, int protocol, int is_client);
+ int tls_ctx_set_cipher_suites(TLS_CTX *ctx, const int *cipher_suites, size_t cipher_suites_cnt);
+ int tls_ctx_set_signature_algorithms(TLS_CTX *ctx, const int *sig_algs, size_t sig_algs_cnt);
+ int tls_ctx_set_ca_certificates(TLS_CTX *ctx, const char *cacertsfile, int depth);
++// NimRTC-local patch (RFC 5764 Sec. 4.1.1 use_srtp).
++//
++// `profiles` is an array of SRTPProtectionProfile ids, in descending
++// preference order.  The extension is emitted only when
++// `profiles_cnt` is non-zero.  Each id must fit in 16 bits.
++int tls_ctx_set_use_srtp_profiles(TLS_CTX *ctx, const int *profiles, size_t profiles_cnt);
++
+ int tls_ctx_set_certificate_and_key(TLS_CTX *ctx, const char *chainfile,
+ 	const char *keyfile, const char *keypass);
+ int tlcp_ctx_add_server_certificate_and_keys(TLS_CTX *ctx, const char *chainfile,
+@@ -1204,6 +1236,14 @@ typedef struct {
+ 	uint8_t key_block[96];
+ 	size_t key_block_len;
+ 
++	// NimRTC-local patch (RFC 5764 Sec. 4.1.1 use_srtp).
++	//
++	// The SRTP protection profile the two sides agreed on during the
++	// handshake.  Zero when no profile was negotiated.  The value is
++	// the id both sides sent on the wire, and it is what the SRTP key
++	// derivation must use.
++	uint16_t srtp_profile_selected;
++
+ 
+ 	uint8_t early_secret[32];
+ 	uint8_t client_early_traffic_secret[32];
+diff --git a/src/tls.c b/src/tls.c
+index 80e52b7..0c90345 100644
+--- a/src/tls.c
++++ b/src/tls.c
+@@ -3001,6 +3001,42 @@ int tls_ctx_set_signature_algorithms(TLS_CTX *ctx, const int *sig_algs, size_t s
+ 	return 1;
+ }
+ 
++// NimRTC-local patch (RFC 5764 Sec. 4.1.1 use_srtp).
++//
++// Upstream GmSSL 3.x has no way to offer SRTP protection profiles:
++// the `use_srtp` extension number exists in the extension enum but
++// nothing ever formats, emits or parses it.  This setter is the
++// configuration surface that the patched TLS 1.2 ClientHello /
++// ServerHello code reads.
++//
++// The array holds 16-bit SRTPProtectionProfile ids -- the wire
++// format of the `use_srtp` extension (RFC 5764 Sec. 4.1.2).  Profile
++// *names* are a local convention and never appear on the wire.
++int tls_ctx_set_use_srtp_profiles(TLS_CTX *ctx, const int *profiles, size_t profiles_cnt)
++{
++	size_t i;
++
++	if (!ctx || !profiles || !profiles_cnt) {
++		error_print();
++		return -1;
++	}
++	if (profiles_cnt > sizeof(ctx->srtp_profiles)/sizeof(ctx->srtp_profiles[0])) {
++		error_print();
++		return -1;
++	}
++	for (i = 0; i < profiles_cnt; i++) {
++		if (profiles[i] <= 0 || profiles[i] > 0xFFFF) {
++			error_print();
++			return -1;
++		}
++	}
++
++	memcpy(ctx->srtp_profiles, profiles, profiles_cnt * sizeof(profiles[0]));
++	ctx->srtp_profiles_cnt = profiles_cnt;
++
++	return 1;
++}
++
+ int tls_ctx_set_application_layer_protocol_negotiation(TLS_CTX *ctx,
+ 	char *protocols[], size_t protocols_cnt)
+ {
+diff --git a/src/tls12.c b/src/tls12.c
+index 71b86a7..5c8b875 100644
+--- a/src/tls12.c
++++ b/src/tls12.c
+@@ -935,6 +935,17 @@ int tls_send_client_hello(TLS_CONNECT *conn)
+ 	int ret;
+ 
+ 	if (!conn->recordlen) {
++		// NimRTC-local patch: the `use_srtp` extension carries the
++		// SRTP protection profiles this side is willing to use, as
++		// 16-bit ids (RFC 5764 Sec. 4.1.2).  It is emitted only when
++		// the context was configured with a non-empty profile list.
++		//
++		// The extension body is:
++		//   uint16 length_of_profiles;
++		//   SRTPProtectionProfile profiles[length_of_profiles / 2];
++		//   uint8  mki_length; uint8 mki[mki_length];
++		// with mki_length == 0 (no MKI) in the DTLS-SRTP profile
++		// used by WebRTC.
+ 		uint8_t exts[TLS_MAX_EXTENSIONS_SIZE];
+ 		uint8_t *pexts = exts;
+ 		size_t extslen = 0;
+@@ -994,6 +1005,26 @@ int tls_send_client_hello(TLS_CONNECT *conn)
+ 			}
+ 		}
+ 
++		// use_srtp
++		if (conn->ctx->srtp_profiles_cnt) {
++			uint8_t srtp_data[2 + 2 * 16 + 1];
++			uint8_t *psrtp = srtp_data;
++			size_t srtp_datalen = 0;
++			size_t i;
++
++			tls_uint16_to_bytes((uint16_t)(conn->ctx->srtp_profiles_cnt * 2), &psrtp, &srtp_datalen);
++			for (i = 0; i < conn->ctx->srtp_profiles_cnt; i++) {
++				tls_uint16_to_bytes((uint16_t)conn->ctx->srtp_profiles[i], &psrtp, &srtp_datalen);
++			}
++			srtp_data[srtp_datalen++] = 0; /* MKI length */
++
++			if (tls_ext_to_bytes(TLS_extension_use_srtp,
++				srtp_data, srtp_datalen, &pexts, &extslen) != 1) {
++				error_print();
++				return -1;
++			}
++		}
++
+ 		// renegotiation_info
+ 		if (conn->ctx->renegotiation_info) {
+ 			uint8_t ext_data[1] = { 0 };
+@@ -1074,6 +1105,10 @@ int tls_recv_server_hello(TLS_CONNECT *conn)
+ 	int trusted_ca_keys = 0;
+ 	int renegotiation_info = 0;
+ 
++	// NimRTC-local patch: the SRTP protection profile the server
++	// selected.  Non-zero only when the server echoed `use_srtp`.
++	uint16_t srtp_profile = 0;
++
+ 	if(conn->verbose)
+ 		tls_trace("recv ServerHello\n");
+ 
+@@ -1195,6 +1230,59 @@ int tls_recv_server_hello(TLS_CONNECT *conn)
+ 			renegotiation_info = 1;
+ 			conn->secure_renegotiation = 1;
+ 			break;
++		case TLS_extension_use_srtp:
++			// NimRTC-local patch: the server echoes the single
++			// profile it selected from the client's list
++			// (RFC 5764 Sec. 4.1.1).
++			//
++			// The client offered a profile list; a server that
++			// answers with a profile the client did not offer is a
++			// protocol error, and so is a server that selects
++			// nothing at all -- both leave the two sides without an
++			// agreed SRTP protection profile.
++			if (!conn->ctx->srtp_profiles_cnt) {
++				// This side offered no profiles, so the server must
++				// not select one.
++				error_print();
++				tls_send_alert(conn, TLS_alert_illegal_parameter);
++				return -1;
++			}
++			if (srtp_profile) {
++				error_print();
++				tls_send_alert(conn, TLS_alert_illegal_parameter);
++				return -1;
++			}
++			if (ext_datalen < 5) {
++				error_print();
++				tls_send_alert(conn, TLS_alert_decode_error);
++				return -1;
++			}
++			{
++				size_t profiles_len = (ext_data[0] << 8) | ext_data[1];
++				size_t i;
++
++				if (profiles_len != 2 || profiles_len + 3 > ext_datalen) {
++					error_print();
++					tls_send_alert(conn, TLS_alert_decode_error);
++					return -1;
++				}
++				for (i = 0; i < profiles_len / 2; i++) {
++					uint16_t id = (ext_data[2 + 2 * i] << 8) | ext_data[3 + 2 * i];
++
++					if (tls_type_is_in_list(id, conn->ctx->srtp_profiles,
++						conn->ctx->srtp_profiles_cnt) != 1) {
++						continue;
++					}
++					srtp_profile = id;
++					break;
++				}
++				if (!srtp_profile) {
++					error_print();
++					tls_send_alert(conn, TLS_alert_illegal_parameter);
++					return -1;
++				}
++			}
++			break;
+ 		default:
+ 			error_print();
+ 			tls_send_alert(conn, TLS_alert_illegal_parameter);
+@@ -1209,6 +1297,22 @@ int tls_recv_server_hello(TLS_CONNECT *conn)
+ 		return -1;
+ 	}
+ 
++	// NimRTC-local patch: remember the SRTP protection profile the
++	// server selected.  The SRTP key derivation reads it from here.
++	if (srtp_profile) {
++		conn->srtp_profile_selected = srtp_profile;
++	}
++
++	// NimRTC-local patch: the client offered profiles and the server
++	// selected none -- that is a protocol error, because the two
++	// sides would then protect the media with different profiles
++	// while believing they had agreed.
++	if (conn->ctx->srtp_profiles_cnt && !srtp_profile) {
++		error_print();
++		tls_send_alert(conn, TLS_alert_handshake_failure);
++		return -1;
++	}
++
+ 	if (ec_point_formats) {
+ 		if ((ret = tls_ec_point_formats_support_uncompressed(ec_point_formats, ec_point_formats_len)) < 0) {
+ 			error_print();
+@@ -2014,6 +2118,11 @@ int tls_recv_client_hello(TLS_CONNECT *conn)
+ 	const uint8_t *host_name = NULL;
+ 	size_t host_name_len = 0;
+ 
++	// NimRTC-local patch: the SRTP protection profile the client
++	// offered.  Non-zero only when the client sent `use_srtp` and
++	// this side had profiles configured to match against.
++	uint16_t srtp_profile = 0;
++
+ 
+ 	if(conn->verbose) tls_trace("recv ClientHello\n");
+ 
+@@ -2149,6 +2258,59 @@ int tls_recv_client_hello(TLS_CONNECT *conn)
+ 			renegotiation_info = ext_data;
+ 			renegotiation_info_len = ext_datalen;
+ 			break;
++		case TLS_extension_use_srtp:
++			// NimRTC-local patch: parse the client's SRTP profile
++			// list.  The extension carries 16-bit profile ids; the
++			// server selects one it also supports, and the selection
++			// is echoed in the ServerHello.
++			//
++			// A client that sends `use_srtp` to a server that has no
++			// profiles configured is rejected with an
++			// illegal_parameter alert: silently ignoring it would
++			// let the two sides end up protecting the media with
++			// different profiles.
++			if (!conn->ctx->srtp_profiles_cnt) {
++				error_print();
++				tls_send_alert(conn, TLS_alert_illegal_parameter);
++				return -1;
++			}
++			if (srtp_profile) {
++				error_print();
++				tls_send_alert(conn, TLS_alert_illegal_parameter);
++				return -1;
++			}
++			if (ext_datalen < 3) {
++				error_print();
++				tls_send_alert(conn, TLS_alert_decode_error);
++				return -1;
++			}
++			{
++				size_t profiles_len = (ext_data[0] << 8) | ext_data[1];
++				size_t i;
++
++				if (profiles_len % 2 || profiles_len + 3 > ext_datalen) {
++					error_print();
++					tls_send_alert(conn, TLS_alert_decode_error);
++					return -1;
++				}
++				for (i = 0; i < profiles_len / 2; i++) {
++					uint16_t id = (ext_data[2 + 2 * i] << 8) | ext_data[3 + 2 * i];
++
++					if (tls_type_is_in_list(id, conn->ctx->srtp_profiles,
++						conn->ctx->srtp_profiles_cnt) != 1) {
++						continue;
++					}
++					srtp_profile = id;
++					break;
++				}
++				if (!srtp_profile) {
++					// The client offered nothing this server supports.
++					error_print();
++					tls_send_alert(conn, TLS_alert_handshake_failure);
++					return -1;
++				}
++			}
++			break;
+ 		default:
+ 			warning_print();
+ 		}
+@@ -2185,6 +2347,12 @@ int tls_recv_client_hello(TLS_CONNECT *conn)
+ 		conn->secure_renegotiation = 1;
+ 	}
+ 
++	// NimRTC-local patch: remember the negotiated SRTP profile so the
++	// ServerHello can echo it back.
++	if (srtp_profile) {
++		conn->srtp_profile_selected = srtp_profile;
++	}
++
+ 	if (ec_point_formats) {
+ 		if ((ret = tls_ec_point_formats_support_uncompressed(ec_point_formats, ec_point_formats_len)) < 0) {
+ 			error_print();
+@@ -2392,6 +2560,29 @@ int tls_send_server_hello(TLS_CONNECT *conn)
+ 			}
+ 		}
+ 
++		// use_srtp
++		//
++		// NimRTC-local patch: the ServerHello echoes the single
++		// profile the server selected from the client's list
++		// (RFC 5764 Sec. 4.1.1 -- the server's `use_srtp` carries
++		// exactly one profile).
++		if (conn->srtp_profile_selected) {
++			uint8_t srtp_data[2 + 2 + 1];
++			uint8_t *psrtp = srtp_data;
++			size_t srtp_datalen = 0;
++
++			tls_uint16_to_bytes(2, &psrtp, &srtp_datalen);
++			tls_uint16_to_bytes((uint16_t)conn->srtp_profile_selected, &psrtp, &srtp_datalen);
++			srtp_data[srtp_datalen++] = 0; /* MKI length */
++
++			if (tls_ext_to_bytes(TLS_extension_use_srtp,
++				srtp_data, srtp_datalen, &pexts, &extslen) != 1) {
++				error_print();
++				tls_send_alert(conn, TLS_alert_internal_error);
++				return -1;
++			}
++		}
++
+ 		// renegotiation_info
+ 		if (conn->secure_renegotiation) {
+ 			uint8_t ext_data[1] = { 0 };

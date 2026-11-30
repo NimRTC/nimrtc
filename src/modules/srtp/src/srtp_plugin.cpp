@@ -39,6 +39,10 @@
 #include <nimrtc/core/registry.hpp>
 #include <nimrtc/srtp/libsrtp_backend.hpp>
 
+#if defined(NIMRTC_HAS_SRTP_SM4_GCM)
+#include <nimrtc/srtp/sm4gcm_backend.hpp>
+#endif
+
 namespace nimrtc::srtp {
 
 namespace detail {
@@ -54,6 +58,13 @@ namespace detail {
 // On first call: construct a single `LibsrtpBackendFactory` (Meyer
 // singleton) and publish it under the seam id "libsrtp" through the
 // typed registry hook.
+//
+// v1.4 (ADR-081): when the SM4-GCM backend is compiled in
+// (NIMRTC_ENABLE_SRTP_SM4_GCM=ON), a second factory is published under
+// the id "gmssl-sm4".  It is registered unconditionally when compiled
+// — an available backend that nothing selects is harmless, while a
+// backend that is selected but not registered is a hard failure at
+// open() time.
 
 void do_register_default_plugins() noexcept {
     static const struct Registrar {
@@ -67,6 +78,18 @@ void do_register_default_plugins() noexcept {
             nimrtc::core::log::Logger::instance().info(
                 std::string("nimrtc::srtp: default SRTP backend registered (id=") +
                 std::string(f->id()) + ")");
+
+#if defined(NIMRTC_HAS_SRTP_SM4_GCM)
+            static const Sm4GcmBackendFactory sm4_factory{};
+            const plugins::ISrtpBackendFactory* sm4_f = &sm4_factory;
+
+            nimrtc::core::PluginRegistry::instance().register_srtp_backend(
+                std::string_view{sm4_f->id()}, sm4_f);
+
+            nimrtc::core::log::Logger::instance().info(
+                std::string("nimrtc::srtp: SM4-GCM SRTP backend registered (id=") +
+                std::string(sm4_f->id()) + ")");
+#endif
         }
     } s_registrar;
     (void)s_registrar;

@@ -140,6 +140,25 @@ option(NIMRTC_ENABLE_DTLS_GMSSL
 option(NIMRTC_GMSSL_USE_SYSTEM
        "Link GMSSL from the system install ($ENV{GMSSL_ROOT}) instead of the vendored submodule. Requires NIMRTC_ENABLE_DTLS_GMSSL=ON to take effect."
        OFF)
+# v1.4 (ADR-081, A6): the SM4-GCM SRTP backend (id "gmssl-sm4").
+# Declared HERE (not in src/modules/srtp/CMakeLists.txt) for the same
+# reason as NIMRTC_ENABLE_DTLS_GMSSL: the vendored GmSSL wrapper
+# (src/third_party/gmssl/CMakeLists.txt) reads the cache variables
+# before src/third_party is added, and it must build the upstream
+# static library when *either* consumer needs it.
+#
+# The two options are independent: the SRTP backend needs GmSSL's
+# SM4/SM4-GCM primitives, the DTLS backend needs GmSSL's TLCP stack.
+# Either one alone is enough to pull in the vendored library.
+option(NIMRTC_ENABLE_SRTP_SM4_GCM
+       "Build the SM4-GCM SRTP backend (id gmssl-sm4, ADR-081). Requires the vendored GmSSL submodule at src/third_party/gmssl/src (pin v3.2.0); set NIMRTC_GMSSL_USE_SYSTEM=ON to use a system install instead. When OFF (default) the backend is not built and the default artifacts are unchanged."
+       OFF)
+# v1.4 (ADR-081 route A): apply the NimRTC-local GmSSL patches from
+# src/third_party/gmssl/patches/ at configure time.  Turn OFF only
+# when the submodule tree has already been patched by hand.
+option(NIMRTC_GMSSL_APPLY_PATCHES
+       "Apply the NimRTC-local GmSSL patches (src/third_party/gmssl/patches/) at configure time."
+       ON)
 option(NIMRTC_MODULE_OPUS "Build Opus codec module"                   ON)
 option(NIMRTC_MODULE_AUDIO_RX "Build audio receive pipeline module"  ON)
 option(NIMRTC_MODULE_SCHED "Build unified sending scheduler module"  ON)

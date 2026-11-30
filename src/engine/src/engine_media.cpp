@@ -19,19 +19,47 @@
 // is the session's *reserved* stream.
 #include "bandwidth_allocation.hpp"
 
+// v1-transport-manager-pacing (A4b4): the audio bitrate ceiling rule,
+// now shared by the audio adaptation and the TransportManager pacing
+// split — one implementation, the two cannot drift.
+#include "engine_audio_bitrate_ceiling.hpp"
+
+// Remote-desktop plan B12 / B13: the ONE place the engine computes the
+// encoder's parameter set.
+#include "engine_video_params.hpp"
+
+// Remote-desktop plan H1 / H2: the staging step is shared by every
+// video send path (the default stream's and each extra stream's), so
+// the colour-space rule lives in one header rather than in this
+// translation unit's anonymous namespace.
+#include "engine_video_staging.hpp"
+
+// ADR-025 Decision 4: the outbound RTP packet building is concentrated in
+// the `detail::RtpPacketizer` collaborator, and the RTCP wire handling is
+// concentrated in `detail::RtcpProcessor` (v1-rtcp-processor-collaborator).
+// This file names exactly one concrete `rtp::` type — the read-only
+// `rtp::SenderReport` it rebuilds to feed the timeline tracker; the
+// processing itself lives in the processor.
 #include "rtp_packetizer.hpp"
+
+// The RTCP behaviour collaborator (v1-rtcp-processor-collaborator): the
+// `rtp::` RTCP types are concentrated in its .cpp; this file only sees
+// the plain-scalar `detail::RtcpProcessor` API.
+#include "rtcp_processor.hpp"
+
+// The video behaviour collaborator (A1, v1-video-pipeline-collaborator):
+// the video source / codec / sender / receiver / sink orchestration lives
+// in `detail::VideoPipeline`; this file keeps only the engine-level glue.
+#include "video_pipeline.hpp"
+
+// The QoE collector's sharpness proxy reads a **luma plane**, so the
+// engine has to know which decoded layouts actually have one (the
+// planar YUV 4:2:0 family does; BGRA / RGB24 do not).
+#include <nimrtc/video_frame/frame.hpp>
 
 namespace nimrtc::engine {
 
 namespace {
-
-/** Default audio encoder bitrate for a mono stream, in bits per second.
- *
- *  The engine is the policy layer for the audio path, so it owns the
- *  default bitrate the codec plugin is configured with.  32 kbps is the
- *  mono number every browser negotiates; 64 kbps is the stereo one. */
-constexpr int kDefaultAudioBitrateMonoBps   = 32000;
-constexpr int kDefaultAudioBitrateStereoBps = 64000;
 
 /** Size of the SRTP authentication tag (RFC 3711 §3.5 — the default
  *  AES_CM_128_HMAC_SHA1_80 profile appends a 10-byte tag).
@@ -997,8 +1025,8 @@ void NimRTCEngine::handle_rtcp(plugins::BufferView view) noexcept {
     //
     // This runs *before* the RTCP plane's own demultiplex: the feedback
     // loop is a media quality feature, not a timeline feature, and it
-    // must work with `timeline_enabled = false` (which only disables the
-    // SR / abs-send-time seam).
+    // must work with `timeline_enabled = false` (which only disables
+    // the SR / abs-send-time seam).
     //
     // The sender plugin knows how to answer a NACK (retransmit) and how
     // to answer a PLI / FIR (arm the key-frame marker).  The engine owns
@@ -1422,10 +1450,10 @@ void NimRTCEngine::flush_video_feedback() noexcept {
 // its statistics survive the step.
 
 int NimRTCEngine::resolve_audio_bitrate_ceiling() const noexcept {
-    if (config_.audio_bitrate_bps > 0) return config_.audio_bitrate_bps;
-    // The codec default: 32 kbps for mono, 64 kbps for stereo.
-    return config_.pcm_channels >= 2 ? kDefaultAudioBitrateStereoBps
-                                     : kDefaultAudioBitrateMonoBps;
+    // The rule lives in one place (engine_audio_bitrate_ceiling.cpp),
+    // shared with the TransportManager pacing split — the two cannot
+    // drift (v1-transport-manager-pacing, A4b4).
+    return detail::resolve_audio_bitrate_ceiling(config_);
 }
 
 void NimRTCEngine::maybe_update_audio_bitrate() noexcept {

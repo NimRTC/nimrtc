@@ -260,7 +260,12 @@ public:
             // Slice 7.5 follow-up: read cfg fields to populate role / srtp_profile.
             dtls::Config dcfg;
             dcfg.role         = dtls::DtlsRole::Server;
-            dcfg.srtp_profile = dtls::SrtpProfile::Aes128CmSha1_80;
+            // The SRTP protection profile the engine resolved from
+            // `EngineConfig::srtp_profile` (v1-gm-srtp-profile).  The DTLS
+            // handshake must negotiate **this** profile: the SRTP layer
+            // installs the derived keys under the matching suite, so the
+            // two have to agree or the media is undecryptable.
+            dcfg.srtp_profile = cfg.srtp_profile;
             stack->set_dtls(
                 std::unique_ptr<dtls::IDtlsSession>(f->create(dcfg)));
             NIMRTC_LOG_INFO("transport: WebRtcClassicStackFactory resolved DTLS: "

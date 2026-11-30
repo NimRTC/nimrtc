@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 #include <nimrtc/core/registry.hpp>
 
@@ -281,6 +282,58 @@ std::vector<plugins::CaptureDevice>
 CameraCapture::enumerate_devices() const noexcept {
     if (!source_) return {};
     return source_->enumerate_cameras();
+}
+
+std::vector<plugins::CaptureDeviceChangeEvent>
+CameraCapture::take_device_changes() noexcept {
+    if (!source_) return {};
+
+    const std::vector<plugins::CaptureDevice> devices =
+        source_->enumerate_cameras();
+
+    // The first call seeds the snapshot; the seed is not a change.
+    if (!device_ids_seeded_) {
+        known_devices_.clear();
+        for (const auto& d : devices) known_devices_.emplace(d.id, d.name);
+        device_ids_seeded_ = true;
+        return {};
+    }
+
+    std::vector<plugins::CaptureDeviceChangeEvent> events;
+
+    // Removed first (oldest-first order): a device that was known last
+    // call and is not there any more.
+    for (const auto& [id, last_name] : known_devices_) {
+        bool found = false;
+        for (const auto& d : devices) {
+            if (d.id == id) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            plugins::CaptureDeviceChangeEvent ev;
+            ev.change      = plugins::CaptureDeviceChange::kRemoved;
+            ev.device_id   = id;
+            ev.device_name = last_name;
+            events.push_back(std::move(ev));
+        }
+    }
+
+    // Added: a device that is there now and was not known last call.
+    for (const auto& d : devices) {
+        if (known_devices_.count(d.id) != 0) continue;
+        plugins::CaptureDeviceChangeEvent ev;
+        ev.change      = plugins::CaptureDeviceChange::kAdded;
+        ev.device_id   = d.id;
+        ev.device_name = d.name;
+        ev.kind        = d.kind;
+        events.push_back(std::move(ev));
+    }
+
+    known_devices_.clear();
+    for (const auto& d : devices) known_devices_.emplace(d.id, d.name);
+    return events;
 }
 
 std::vector<plugins::CaptureFormat>

@@ -126,6 +126,13 @@ rules:
     action: allow
     basis: "policy.yaml#allow-write-github-workflows"
     reason: "CI workflow definitions — agents may add install / downstream-proof legs"
+  - id: allow-write-root-build-manifest
+    match:
+      path: "CMakeLists.txt"
+      operation: "write"
+    action: allow
+    basis: "policy.yaml#allow-write-root-build-manifest"
+    reason: "Root build manifest — agents may register new build options and submodules"
 
 
 

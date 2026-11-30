@@ -81,7 +81,45 @@ inline void key_val(std::string& out, char key, std::string_view value) {
 
 // Media-level attribute emission in RFC 8829 §5 order ------------------------
 
-void emit_media_attrs(std::string& out, const MediaDescription& m) {
+/** Return true and fill `is_tcp` / `has_tcptype` when `body` is a candidate
+ *  line far enough to name its transport and tcptype (RFC 8445 §5.1,
+ *  RFC 6544 §4.1).  A body that is not a candidate line returns false and
+ *  is emitted verbatim. */
+bool candidate_tcp_info(std::string_view body, bool* is_tcp,
+                        bool* has_tcptype) noexcept {
+    auto sv = body;
+    auto next = [&sv]() -> std::string_view {
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
+            sv.remove_prefix(1);
+        }
+        if (sv.empty()) return {};
+        const auto pos = sv.find(' ');
+        auto token = sv.substr(0, pos);
+        sv = (pos == std::string_view::npos) ? std::string_view{} : sv.substr(pos + 1);
+        return token;
+    };
+    (void)next();  // foundation
+    (void)next();  // component-id
+    const auto transport = next();
+    if (transport.empty()) return false;
+    (void)next();  // priority
+    (void)next();  // connection-address
+    (void)next();  // port
+    if (next() != "typ") return false;
+    (void)next();  // cand-type
+    *is_tcp = transport == "tcp" || transport == "TCP";
+    *has_tcptype = false;
+    if (next() == "tcptype") {
+        (void)next();  // tcptype value
+        *has_tcptype = true;
+    }
+    return true;
+}
+
+/** Emit a media description's attributes.  Returns an error message on
+ *  failure (empty string on success), so a malformed candidate cannot
+ *  silently reach the wire. */
+std::string emit_media_attrs(std::string& out, const MediaDescription& m) {
     // ICE credentials first
     if (!m.ice_ufrag.empty())
         attr(out, "a=ice-ufrag:", m.ice_ufrag);
@@ -212,6 +250,17 @@ void emit_media_attrs(std::string& out, const MediaDescription& m) {
 
     // ICE candidates
     for (auto& cand : m.candidates) {
+        // RFC 6544 §4.5 — every TCP candidate MUST carry a tcptype; writing
+        // one without would leave the peer unable to tell "active" from
+        // "passive".  The parser enforces the same rule on read-back, so
+        // this only fires for a programmatically built description.
+        bool is_tcp = false;
+        bool has_tcptype = false;
+        if (candidate_tcp_info(cand, &is_tcp, &has_tcptype) && is_tcp &&
+            !has_tcptype) {
+            return "refusing to emit a TCP candidate without a tcptype: " +
+                   cand;
+        }
         out += "a=candidate:";
         out += cand;
         out += "\r\n";
@@ -228,6 +277,8 @@ void emit_media_attrs(std::string& out, const MediaDescription& m) {
         }
         out += "\r\n";
     }
+
+    return {};
 }
 
 } // anonymous namespace
@@ -395,7 +446,10 @@ core::Result<std::string> Munger::to_sdp(const SessionDescription& sdp) const {
         out += "\r\n";
 
         // Media-level attributes in RFC 8829 §5 order
-        emit_media_attrs(out, m);
+        if (const auto err = emit_media_attrs(out, m); !err.empty()) {
+            return core::Result<std::string>::fail(core::ErrorCode::ProtocolError,
+                                                   err);
+        }
     }
 
     return core::Result<std::string>::ok(std::move(out));

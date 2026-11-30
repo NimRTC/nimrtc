@@ -64,6 +64,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -71,6 +72,7 @@
 #include <thread>
 #include <vector>
 
+#include <nimrtc/plugins/capture_device_events.hpp>
 #include <nimrtc/plugins/hw_seam.hpp>
 #include <nimrtc/plugins/video_capture.hpp>
 #include <nimrtc/video_capture/capture_queue.hpp>
@@ -254,10 +256,17 @@ public:
  * honours — so the engine's pump does not need to know whether it is
  * pumping a screen or a camera.
  *
+ * It also implements the optional `plugins::ICaptureDeviceEventSource`
+ * seam (v4-d4-camera-hotplug): a camera can report *which* devices
+ * appeared or disappeared since the last call, so the engine's hot-plug
+ * poll can react to a physical camera being unplugged or plugged back
+ * in without diffing the enumeration itself.
+ *
  * The device owns its own thread: the engine's tick thread only ever
  * touches the bounded queue (RD-6).
  */
-class NIMRTC_API_STABLE CameraCapture final : public plugins::IVideoCapture {
+class NIMRTC_API_STABLE CameraCapture final : public plugins::IVideoCapture,
+                                              public plugins::ICaptureDeviceEventSource {
 public:
     /**
      * @brief Construct a camera capture device.
@@ -328,6 +337,31 @@ public:
         return camera_hw_backend(opts_.backend);
     }
 
+    // ---- ICaptureDeviceEventSource --------------------------------------
+
+    /**
+     * @brief The device-list changes since the last call (cleared on
+     *        return).
+     *
+     * The camera *seam* owns the diff (v4-d4-camera-hotplug): each call
+     * re-enumerates the platform's cameras through `ICameraFrameSource`
+     * and compares the result against the previous snapshot.  The first
+     * call only seeds the snapshot — it is not a change.
+     *
+     * A camera that was unplugged comes back as a `kRemoved` event; a
+     * camera that was plugged back in (or plugged in for the first
+     * time) comes back as a `kAdded` event.  The engine's capture pump
+     * polls this from `tick()` and counts each event in
+     * `video_capture_device_changes`.
+     *
+     * The layer reports a lost device through `CaptureStats::device_errors`
+     * as well (the capture thread stops on a source error), and the
+     * engine's **reconnect backoff** (bounded: 100 ms doubling, 5 s cap,
+     * at most 20 attempts) drives the reopen once the device is back.
+     */
+    [[nodiscard]] std::vector<plugins::CaptureDeviceChangeEvent>
+    take_device_changes() noexcept override;
+
 private:
     void capture_loop() noexcept;
     void stop_thread() noexcept;
@@ -357,6 +391,15 @@ private:
 
     std::uint32_t next_seq_ = 0;
     bool open_ = false;
+
+    // ---- The device-list snapshot (ICaptureDeviceEventSource) ------------
+    //
+    // Written by `take_device_changes()` on the caller's thread (the
+    // engine's tick thread) and kept across close()/open() cycles — the
+    // engine's hot-plug poll must see a device that left *and* came back
+    // while the camera was down, so the snapshot is not reset on close.
+    std::map<std::string, std::string> known_devices_;  // id -> last name
+    bool device_ids_seeded_ = false;
 };
 
 // ---------------------------------------------------------------------------

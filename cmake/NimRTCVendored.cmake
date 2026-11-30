@@ -278,20 +278,35 @@ function(nimrtc_link_wolfssl target)
 endfunction()
 
 # ADR-013: link GMSSL v3.x native library.
-# v1.1 X1: vendored-first.  When NIMRTC_ENABLE_DTLS_GMSSL=ON and the
-# submodule at src/third_party/gmssl/src is populated, the vendored
-# STATIC `gmssl` target (via nimrtc_vendor_gmssl) is used and no system
-# probing happens.  The find_path/find_library path below is retained
+# v1.1 X1: vendored-first.  When the GmSSL submodule at
+# src/third_party/gmssl/src is populated, the vendored STATIC `gmssl`
+# target (via nimrtc_vendor_gmssl) is used and no system probing
+# happens.  The find_path/find_library path below is retained
 # ONLY as a fallback for environments that set NIMRTC_GMSSL_USE_SYSTEM=ON
 # explicitly (e.g. a distro package that cannot vendor the source tree).
 # Default builds (OFF) never reach this function.
+#
+# v1.4 (ADR-081, A6): this helper is now used by **two** consumers —
+# the DTLS backend and the SM4-GCM SRTP backend.  So the
+# `NIMRTC_HAS_DTLS_GMSSL` define it used to set unconditionally is
+# WRONG for an SRTP-only build: that define means "the GmSSL **DTLS
+# backend** is compiled in", and the DTLS module's own
+# `NIMRTC_HAS_DTLS_GMSSL` guard (src/modules/dtls/src/dtls_plugin.cpp)
+# would then register a DTLS factory that was never compiled — a link
+# error, or worse, a factory that exists but cannot handshake.
+#
+# The define is therefore derived from the *option*, not from "we are
+# linking GmSSL at all".  `NIMRTC_USE_GMSSL` (the vendor library is in
+# use) stays unconditional.
 function(nimrtc_link_gmssl target)
     if(TARGET nimrtc_vendor_gmssl AND EXISTS "${CMAKE_SOURCE_DIR}/src/third_party/gmssl/src/CMakeLists.txt" AND NOT NIMRTC_GMSSL_USE_SYSTEM)
         target_link_libraries(${target} PRIVATE nimrtc_vendor_gmssl)
         target_compile_definitions(${target} PRIVATE
-            NIMRTC_USE_GMSSL=1
-            NIMRTC_HAS_DTLS_GMSSL=1)
-        message(STATUS "GMSSL DTLS backend: vendored submodule (v1.1 X1)")
+            NIMRTC_USE_GMSSL=1)
+        if(NIMRTC_ENABLE_DTLS_GMSSL)
+            target_compile_definitions(${target} PRIVATE NIMRTC_HAS_DTLS_GMSSL=1)
+        endif()
+        message(STATUS "GMSSL: vendored submodule (v1.1 X1)")
         return()
     endif()
     # Propagate the GMSSL_ROOT hint from the caller (or the environment).
@@ -339,8 +354,10 @@ function(nimrtc_link_gmssl target)
 
     target_link_libraries(${target} PRIVATE gmssl_imported)
     target_compile_definitions(${target} PRIVATE
-        NIMRTC_USE_GMSSL=1
-        NIMRTC_HAS_DTLS_GMSSL=1)
+        NIMRTC_USE_GMSSL=1)
+    if(NIMRTC_ENABLE_DTLS_GMSSL)
+        target_compile_definitions(${target} PRIVATE NIMRTC_HAS_DTLS_GMSSL=1)
+    endif()
 endfunction()
 
 # v1.2.0 (plan E7): the planned `nimrtc_link_usrsctp()` helper is gone with

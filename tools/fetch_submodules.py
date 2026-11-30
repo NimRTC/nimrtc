@@ -230,6 +230,38 @@ def submodule_name(root: str, path: str) -> str:
     return ""
 
 
+def restore_canonical_url(root: str, name: str, path: str) -> bool:
+    """Put the submodule's URL back to what `.gitmodules` says.
+
+    `copy_from_mirror` writes the mirror's own path into
+    `submodule.<name>.url`, because that is where the copied cache can
+    be fetched from.  That URL must not outlive the job: the runner's
+    work directory is reused, and the next job's `git submodule update`
+    reads it.  Left in place, it makes the next job fetch from a
+    directory that no longer holds the recorded commit, and the fetch
+    fails with 'not our ref' against a *historical* pin -- which reads
+    like a broken pin rather than a stale URL.
+
+    So the URL is restored from `.gitmodules`, which is the tree's own
+    statement of where the submodule comes from.  A submodule that
+    `.gitmodules` does not describe is left alone: there is nothing
+    canonical to restore it to.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", root, "config", "-f", ".gitmodules",
+             "--get", "submodule.%s.url" % name],
+            capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    url = out.stdout.decode("utf-8", "replace").strip()
+    if not url:
+        return False
+    rc = run(["git", "-C", root, "config", "submodule.%s.url" % name, url],
+             timeout=60)
+    return rc == 0
+
+
 def _clear_readonly_and_retry(func: object, path: str, _exc: object) -> None:
     """`shutil.rmtree`'s error handler: clear the read-only bit, retry.
 
@@ -541,6 +573,24 @@ def copy_from_mirror(root: str, path: str, mirror: str) -> bool:
     # reports 'could not get a repository handle for submodule' and
     # the status line keeps its '-', which reads as 'not initialised'
     # and sends the job to the network.
+    #
+    # The URL recorded here is the MIRROR's path, not the upstream's,
+    # because that is the remote the copied cache can actually be
+    # fetched from.  It must not survive the job: the runner's work
+    # directory is reused, and the next job's `git submodule update`
+    # reads this URL -- so a stale mirror path left behind makes the
+    # *next* job fetch from a directory that no longer holds the
+    # recorded commit, and the fetch fails with 'not our ref'.
+    #
+    # That is not hypothetical: it is what the queued hardware run hit.
+    # Every submodule failed with 'not our ref' against historical
+    # pins, because the previous job had rewritten these URLs to the
+    # mirror's working tree.
+    #
+    # So the canonical URL is restored once the copy is done -- from
+    # `.gitmodules`, which is the tree's own statement of where the
+    # submodule comes from.  The copied cache is a *transport* detail
+    # of this job; the URL is part of the tree's state.
     rc = run(["git", "-C", root, "config", "submodule.%s.url" % name,
               src.replace(os.sep, "/")], timeout=60)
     if rc != 0:
@@ -579,6 +629,12 @@ def copy_from_mirror(root: str, path: str, mirror: str) -> bool:
     if not os.path.isdir(dest) or not os.listdir(dest):
         print("  %s: the mirror brought up an empty tree" % path, flush=True)
         return False
+
+    # Put the canonical URL back (see the note where it was written).
+    # The copy is done; the transport it used is no longer needed, and
+    # leaving it in place is what breaks the *next* job on this runner.
+    restore_canonical_url(root, name, path)
+
     print("  %s: brought up from the local mirror" % path, flush=True)
     return True
 
@@ -725,5 +781,91 @@ def main() -> int:
     return 0
 
 
+def self_test() -> int:
+    """Confirm the URL a mirror copy leaves behind is the canonical one.
+
+    The bug this guards against is the reason the queued hardware run
+    failed: `copy_from_mirror` writes the mirror's own path into
+    `submodule.<name>.url`, and that URL outlived the job.  The runner's
+    work directory is reused, so the *next* job's `git submodule update`
+    fetched from the mirror's working tree instead of from upstream --
+    and the fetch failed with 'not our ref' against a historical pin,
+    which reads like a broken pin rather than a stale URL.
+
+    The test builds a repository with one submodule, points the
+    parent's config at a mirror path the way the copy does, and checks
+    that `restore_canonical_url` puts `.gitmodules`' URL back.
+    """
+    import shutil
+    import tempfile
+
+    failures: list[str] = []
+
+    def check(cond: bool, msg: str) -> None:
+        if not cond:
+            failures.append(msg)
+
+    tmp = tempfile.mkdtemp(prefix="nimrtc-fetch-submodules-selftest-")
+    try:
+        root = os.path.join(tmp, "repo")
+        os.makedirs(os.path.join(root, "vendored"))
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", HOME=tmp)
+
+        def git(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-C", root] + list(args),
+                                  capture_output=True, env=env)
+
+        git("init", "-q", ".")
+        with open(os.path.join(root, "vendored", "f.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("x\n")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@e", "commit",
+            "-q", "-m", "init")
+        with open(os.path.join(root, ".gitmodules"), "w",
+                  encoding="utf-8") as handle:
+            handle.write('[submodule "vendored"]\n'
+                         "\tpath = vendored\n"
+                         "\turl = https://example.invalid/vendored.git\n")
+
+        name = submodule_name(root, "vendored")
+        check(name == "vendored",
+              "the submodule's name is read from .gitmodules")
+
+        # The mirror copy writes its own path here.
+        git("config", "submodule.vendored.url",
+            "D:/somewhere/mirror/vendored")
+        check("D:/somewhere/mirror/vendored" in
+              git("config", "submodule.vendored.url").stdout.decode(),
+              "the mirror's URL is in place before the restore")
+
+        ok = restore_canonical_url(root, name, "vendored")
+        check(ok, "restore_canonical_url succeeds")
+        after = git("config", "submodule.vendored.url").stdout.decode().strip()
+        check(after == "https://example.invalid/vendored.git",
+              "the URL is restored to what .gitmodules says (got %r)" % after)
+
+        # A submodule .gitmodules does not describe is left alone: there
+        # is nothing canonical to restore it to.
+        git("config", "submodule.vendored.url", "D:/somewhere/mirror/vendored")
+        check(not restore_canonical_url(root, "not-in-gitmodules", "vendored"),
+              "a submodule with no .gitmodules entry is not restored")
+        after2 = git("config", "submodule.vendored.url").stdout.decode().strip()
+        check(after2 == "D:/somewhere/mirror/vendored",
+              "an unknown submodule's URL is left as it was")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if failures:
+        print("FAIL -- the self-test caught a misclassification:")
+        for f in failures:
+            print("  - " + f)
+        return 1
+    print("PASS -- the self-test confirms every classification.")
+    return 0
+
+
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        sys.exit(self_test())
     sys.exit(main())

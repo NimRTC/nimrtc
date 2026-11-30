@@ -71,12 +71,30 @@ namespace nimrtc::plugins {
  *       `NIMRTC_API_UNSTABLE`, so the semantic change is allowed;
  *       `srtp::CryptoSuite` has the same ordering, so the conversion is
  *       a static_cast.
+ *
+ * @note v1.4.0 (ADR-081, A6): `kSm4Gcm` was appended.  The existing
+ *       four members keep their names, order, and underlying values.
+ *       Adding a member is **non-breaking** on an `UNSTABLE` seam —
+ *       but it does mean a backend that only knows the first four must
+ *       **reject** id 4 rather than default it to something else.
+ *       `kSm4Gcm` is a *NimRTC-private* profile: SM4-GCM has no entry
+ *       in the IANA SRTP Protection Profile registry, so it is
+ *       interoperable only between two NimRTC endpoints that both
+ *       implement ADR-081's semantics.
  */
 enum class NIMRTC_API_UNSTABLE SrtpCryptoSuite : std::uint32_t {
     kAes128CmSha1_80 = 0,   ///< AES-128-CM, HMAC-SHA1-80 auth (default)
     kAes128CmSha1_32 = 1,   ///< AES-128-CM, HMAC-SHA1-32 auth
     kAes128Gcm_128   = 2,   ///< AES-128-GCM (AEAD)
     kAes256CmSha1_80 = 3,   ///< AES-256-CM, HMAC-SHA1-80 auth
+    /// SM4-GCM (AEAD, national crypto) — ADR-081.
+    ///
+    /// Installed by the `"gmssl-sm4"` backend.  A backend that cannot
+    /// provide it must return a failure from `init_outbound` /
+    /// `init_inbound`; it must **never** silently fall back to an AES
+    /// profile (that would protect the stream with the wrong cipher
+    /// while the caller believes it negotiated SM4-GCM).
+    kSm4Gcm          = 4,
 };
 
 // ---------------------------------------------------------------------------

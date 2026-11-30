@@ -198,6 +198,51 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # -----------------------------------------------------------------------------
+# v1-gm-srtp-profile (A8b) — tests of the private SRTP profile resolution
+# table.
+#
+# `engine_srtp_profile.hpp` is a **private** engine TU header (same shape as
+# `engine_connectivity_profile.hpp`), so the include path needs
+# `src/engine/src`.  The table's TU (`engine_srtp_profile.cpp`) lives in the
+# engine library, which the tests link.
+# -----------------------------------------------------------------------------
+add_executable(test_engine_srtp_profile
+    test_engine_srtp_profile.cpp
+    )
+
+if(WIN32)
+    target_link_libraries(test_engine_srtp_profile PRIVATE ws2_32)
+endif()
+
+target_link_libraries(test_engine_srtp_profile PRIVATE
+    nimrtc::engine
+    nimrtc::core
+    nimrtc::plugins
+    GTest::gtest_main)
+
+target_include_directories(test_engine_srtp_profile PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src"
+    "${CMAKE_SOURCE_DIR}/src/modules/dtls/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/srtp/include")
+
+if(WIN32)
+    target_compile_definitions(test_engine_srtp_profile PRIVATE _WIN32_WINNT=0x0601)
+endif()
+
+nimrtc_apply_options(test_engine_srtp_profile LENIENT)
+
+nimrtc_copy_msquic_dll(test_engine_srtp_profile)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_srtp_profile
+        DISCOVERY_MODE PRE_TEST
+        PROPERTIES TIMEOUT 60
+        DISCOVERY_TIMEOUT 10)
+endif()
+
+# -----------------------------------------------------------------------------
 # v1-ice-recovery (N3) — tests of the private ICE-recovery state machine.
 #
 # `engine_ice_recovery.hpp` is a **private** engine TU header (same shape as

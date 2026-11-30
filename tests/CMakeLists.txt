@@ -475,6 +475,12 @@ if(NIMRTC_ENABLE_DTLS_GMSSL)
         nimrtc_copy_wolfssl_certs(${name})
     endfunction()
     add_dtls_gmssl_test(test_dtls_gmssl_tlcp test_dtls_gmssl_tlcp.cpp)
+    # ADR-081 route A: the `use_srtp` negotiation added by the
+    # NimRTC-local GmSSL patch (src/third_party/gmssl/patches/).
+    # Verifies that two GmSSL sessions negotiate a matching non-default
+    # SRTP profile, that a mismatch FAILS the handshake (no silent
+    # fallback to AES-CM), and that the default path is unchanged.
+    add_dtls_gmssl_test(test_dtls_gmssl_use_srtp test_dtls_gmssl_use_srtp.cpp)
 endif()
 
 # ----------------------------------------------------------------------------
@@ -1552,6 +1558,55 @@ add_test(NAME test_engine_rate_window
 set_tests_properties(test_engine_rate_window PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
     gtest_discover_tests(test_engine_rate_window
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 60)
+endif()
+
+# ----------------------------------------------------------------------------
+# v1-transport-manager-scaffold (A4a) — the detail::TransportManager skeleton.
+#
+# The class is an engine-private collaborator (like rtcp_processor / the
+# feedback guard): its header lives in `src/engine/src` and its empty
+# implementation ships inside `nimrtc_engine`, so the test includes the
+# engine's private header directory directly and links the engine for the
+# symbols `transport_manager.cpp` defines.  A4a verifies only the surface —
+# construct + call every method (the empty bodies must not crash) and the
+# header discipline (spec acceptance §一) — there is no behaviour to pin.
+# ----------------------------------------------------------------------------
+add_executable(test_engine_transport_manager
+    test_engine_transport_manager.cpp
+    )
+if(WIN32)
+    target_link_libraries(test_engine_transport_manager PRIVATE ws2_32)
+endif()
+target_link_libraries(test_engine_transport_manager PRIVATE
+    nimrtc::engine
+    nimrtc::core
+    nimrtc::plugins
+    GTest::gtest_main)
+target_include_directories(test_engine_transport_manager PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src"
+    "${CMAKE_SOURCE_DIR}/src/modules/dtls/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/sdp/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/srtp/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/transport/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/web_transport/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/video_sdp_attributes/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/video_stats/include")
+target_compile_definitions(test_engine_transport_manager PRIVATE
+    NIMRTC_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+if(WIN32)
+    target_compile_definitions(test_engine_transport_manager PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_engine_transport_manager LENIENT)
+add_test(NAME test_engine_transport_manager
+    COMMAND $<TARGET_FILE:test_engine_transport_manager>)
+set_tests_properties(test_engine_transport_manager PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_transport_manager
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

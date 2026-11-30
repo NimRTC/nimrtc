@@ -27,7 +27,22 @@
 # supported test for this backend is tests/test_dtls_gmssl_tlcp.
 # =============================================================================
 
-if(NOT NIMRTC_ENABLE_DTLS_GMSSL)
+# v1.4 (ADR-081, A6): the wrapper builds the upstream static library when
+# *either* consumer needs it:
+#
+#   - NIMRTC_ENABLE_DTLS_GMSSL=ON  -> the GmSSL TLCP/DTLS backend;
+#   - NIMRTC_ENABLE_SRTP_SM4_GCM=ON -> the SM4-GCM SRTP backend.
+#
+# The two are independent: the SRTP backend needs GmSSL's SM4/SM4-GCM
+# primitives, the DTLS backend needs GmSSL's TLCP stack.  Before this
+# slice only the DTLS option was consulted, so an SRTP-only build would
+# have linked against the empty INTERFACE stub below and failed to
+# compile with an undefined reference to `sm4_gcm_encrypt`.
+#
+# The upstream static library is the same in both cases — it is the
+# upstream default feature set (SM4 modes / SM9 / CMS / ... all ON), so
+# there is nothing to trim per consumer.
+if(NOT NIMRTC_ENABLE_DTLS_GMSSL AND NOT NIMRTC_ENABLE_SRTP_SM4_GCM)
     if(NOT TARGET nimrtc_vendor_gmssl)
         add_library(nimrtc_vendor_gmssl INTERFACE)
         add_library(nimrtc::vendor::gmssl ALIAS nimrtc_vendor_gmssl)
@@ -38,8 +53,73 @@ endif()
 set(_gmssl_root "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(NOT EXISTS "${_gmssl_root}/CMakeLists.txt")
     message(FATAL_ERROR
-        "NIMRTC_ENABLE_DTLS_GMSSL=ON but src/third_party/gmssl/src is not populated.\n"
+        "NIMRTC_ENABLE_DTLS_GMSSL=ON or NIMRTC_ENABLE_SRTP_SM4_GCM=ON but src/third_party/gmssl/src is not populated.\n"
         "  Run: git submodule update --init src/third_party/gmssl/src")
+endif()
+
+# ---------------------------------------------------------------------------
+# NimRTC-local patches (src/third_party/gmssl/patches/).
+#
+# GmSSL is a git submodule, so a change to it cannot live as an edit in
+# this repository -- the parent tree records a 40-byte gitlink and
+# `git submodule update --init` restores the pinned commit exactly.  The
+# delta therefore travels as a versioned patch, applied by
+# tools/apply_gmssl_patches.py.
+#
+# Currently one patch: the RFC 5764 `use_srtp` extension, which upstream
+# GmSSL 3.x declares in its extension enum but never formats, emits or
+# parses (ADR-081, route A).
+#
+# The patch is applied at BUILD time, not only at configure time, and it
+# is a dependency of the vendored library target rather than something
+# run once during configuration.  That ordering matters: a developer who
+# resets the submodule (`git submodule update --init --force`) between
+# two builds would otherwise get a confusing compile error about a
+# missing `tls_ctx_set_use_srtp_profiles` instead of the tree being
+# fixed for them.  The script is idempotent -- a patch that is already
+# present is skipped -- so running it on every build is cheap.
+#
+# A failure here is FATAL rather than a warning: without the patch the
+# GMSSL backend would build but the DTLS handshake would not be able to
+# negotiate an SRTP protection profile, and the failure would show up
+# later as a silent profile mismatch rather than as a build error.
+# ---------------------------------------------------------------------------
+find_package(Python3 COMPONENTS Interpreter QUIET)
+set(_gmssl_patch_command "")
+if(Python3_Interpreter_FOUND)
+    set(_gmssl_patch_command
+        "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/tools/apply_gmssl_patches.py")
+else()
+    message(WARNING
+        "Python3 not found: the NimRTC-local GmSSL patches cannot be applied "
+        "automatically.\n"
+        "The GMSSL backend will build, but the DTLS handshake cannot "
+        "negotiate an SRTP protection profile.\n"
+        "  Run: python tools/apply_gmssl_patches.py")
+endif()
+
+# A stamp file marks the patch set as applied.  The custom command
+# depends on it, so the patch is re-applied whenever the patch files
+# change; the script itself is a no-op when the patch is already in the
+# tree.
+set(_gmssl_patch_stamp "${CMAKE_CURRENT_BINARY_DIR}/gmssl_patches.stamp")
+set(_gmssl_patch_deps "")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/patches")
+    file(GLOB _gmssl_patch_files "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
+    list(APPEND _gmssl_patch_deps ${_gmssl_patch_files})
+endif()
+
+if(NIMRTC_GMSSL_APPLY_PATCHES AND _gmssl_patch_command)
+    add_custom_command(
+        OUTPUT "${_gmssl_patch_stamp}"
+        COMMAND ${_gmssl_patch_command}
+        COMMAND "${CMAKE_COMMAND}" -E touch "${_gmssl_patch_stamp}"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        DEPENDS ${_gmssl_patch_deps}
+        COMMENT "Applying the NimRTC-local GmSSL patches"
+        VERBATIM)
+    add_custom_target(nimrtc_gmssl_patches DEPENDS "${_gmssl_patch_stamp}")
 endif()
 
 # Mirror of the upstream default source set (see src/CMakeLists.txt in
@@ -176,6 +256,15 @@ list(TRANSFORM _gmssl_sources PREPEND "${_gmssl_root}/")
 add_library(nimrtc_vendor_gmssl STATIC ${_gmssl_sources})
 add_library(nimrtc::vendor::gmssl ALIAS nimrtc_vendor_gmssl)
 
+# The NimRTC-local patches must be in the tree before any of the
+# vendored sources is compiled: the patch adds a declaration to
+# include/gmssl/tls.h that the patched sources and the NimRTC backend
+# both rely on.  Making the library depend on the patch target turns a
+# reset submodule into a one-step fix instead of a compile error.
+if(TARGET nimrtc_gmssl_patches)
+    add_dependencies(nimrtc_vendor_gmssl nimrtc_gmssl_patches)
+endif()
+
 # Upstream default feature defines (the add_definitions(-DENABLE_*)
 # lines for every option that defaults to ON upstream).  PUBLIC so
 # consumer TUs see the same guarded declarations (sm4.h modes,
@@ -239,9 +328,20 @@ else()
 endif()
 
 # Consumer-facing flags (mirrors nimrtc_link_gmssl vendored branch).
+#
+# v1.4 (ADR-081, A6): `NIMRTC_HAS_DTLS_GMSSL` is NOT unconditional.
+# It means "the GmSSL **DTLS backend** is compiled in" — it gates the
+# DTLS module's factory registration
+# (src/modules/dtls/src/dtls_plugin.cpp).  Setting it here would make
+# an SRTP-only build (NIMRTC_ENABLE_SRTP_SM4_GCM=ON,
+# NIMRTC_ENABLE_DTLS_GMSSL=OFF) register a DTLS factory that was never
+# compiled.  `NIMRTC_USE_GMSSL` (the vendor library is in use) stays
+# unconditional.
 target_compile_definitions(nimrtc_vendor_gmssl PUBLIC
-    NIMRTC_USE_GMSSL=1
-    NIMRTC_HAS_DTLS_GMSSL=1)
+    NIMRTC_USE_GMSSL=1)
+if(NIMRTC_ENABLE_DTLS_GMSSL)
+    target_compile_definitions(nimrtc_vendor_gmssl PUBLIC NIMRTC_HAS_DTLS_GMSSL=1)
+endif()
 
 # `gmssl` CLI (EXCLUDE_FROM_ALL): tests/test_dtls_gmssl_tlcp.cpp shells
 # out to `gmssl sm2keygen` + `gmssl certgen` for SM2 fixtures, so the CLI

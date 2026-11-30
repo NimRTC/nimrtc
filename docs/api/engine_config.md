@@ -22,6 +22,8 @@ EngineConfig
 │   ├── audio3a_name                    = "webrtc_apm"
 │   ├── codec_name                      = "opus"
 │   ├── dtls_name                       = ""  → "wolfssl"
+│   ├── srtp_backend_name               = "libsrtp"
+│   ├── srtp_profile                    = "SRTP_AES128_CM_SHA1_80"  ← new in v1.4.0
 │   ├── bwe_name                        = "aimd"
 │   ├── scheduler_name                  = "strict_priority"
 │   ├── video_codec_name                = "h264"
@@ -163,6 +165,75 @@ Sets the DTLS backend by id. Built-in registrations:
 
 See [switching-dtls-backend.md](../guides/switching-dtls-backend.md)
 for the full switching guide and constraints.
+
+### 2.2a SRTP protection profile
+
+```cpp
+std::string srtp_backend_name = "libsrtp";   // backend seam id
+std::string srtp_profile      = "SRTP_AES128_CM_SHA1_80";  // wire profile name
+```
+
+`EngineConfig::srtp_profile` selects the **SRTP protection profile**
+that the DTLS handshake must negotiate (RFC 5764 `use_srtp`) and that
+the SRTP layer must install the derived keys under.
+
+**It is a wire profile name — not a backend id and not a seam id.**
+The three live in different namespaces:
+
+| wire profile name | seam id | backend id |
+|---|---|---|
+| `SRTP_AES128_CM_SHA1_80` | `kAes128CmSha1_80=0` | `"libsrtp"` |
+| `SRTP_AES128_CM_SHA1_32` | `kAes128CmSha1_32=1` | `"libsrtp"` |
+| `SRTP_AES128_GCM` | `kAes128Gcm_128=2` | `"libsrtp"` |
+| `SRTP_AES256_CM_SHA1_80` | `kAes256CmSha1_80=3` | `"libsrtp"` |
+| `SRTP_SM4_GCM` | `kSm4Gcm=4` | `"gmssl-sm4"` |
+
+**Accepted values are exactly the five names above.** Matching is
+**exact**: the wire profile name is a protocol-level string, so
+`"srtp_sm4_gcm"`, `"SRTP-SM4-GCM"` and `"sm4-gcm"` are all **unknown
+names**, not case variants.
+
+**Unknown name → hard failure.** `open()` returns non-zero
+(`kEngineInvalidParam`), `last_open_rc()` is set and `on_error_`
+fires. The engine does **not** silently fall back to AES-128-CM:
+"declared national crypto, actually AES" is fail-open, and far worse
+than a loud failure.
+
+**The profile wins over the backend.** When `srtp_profile` names a
+known profile, `srtp_backend_name` is **ignored** — the profile
+decides the backend. (The engine cannot tell "the user explicitly set
+`libsrtp`" from "the user left it at its default", so it does not
+attempt to detect a contradiction; `srtp_backend_name` only applies
+to profiles the engine does not know.) Concretely:
+
+| `srtp_profile` | `srtp_backend_name` | Result |
+|---|---|---|
+| default (`SRTP_AES128_CM_SHA1_80`) | default (`libsrtp`) | libsrtp + AES-128-CM |
+| `SRTP_SM4_GCM` | untouched (`libsrtp`) | **gmssl-sm4 + SM4-GCM** (profile wins) |
+| `SRTP_SM4_GCM` | `gmssl-sm4` | gmssl-sm4 + SM4-GCM |
+| `SRTP_SM4_GCM` | `libsrtp` | **gmssl-sm4 + SM4-GCM** (profile wins, *not* a failure) |
+| any | `""` (empty) | **no crypto backend resolved** (pre-existing contract: the host drives the SRTP layer itself) |
+| unknown name | any | **hard failure** |
+
+Selecting `SRTP_SM4_GCM` requires the `gmssl-sm4` SRTP backend to be
+registered; if it is not, `open()` fails at backend resolution with
+`kEngineInvalidParam`.
+
+**Interoperability scope.** The SM4-GCM profile uses a **NimRTC-private
+DTLS-SRTP profile id** (`0xFF01`) — SM4-GCM has no IANA-assigned SRTP
+Protection Profile id. It is negotiated exclusively over NimRTC's own
+DTLS `use_srtp` negotiation layer, so **`SRTP_SM4_GCM` interoperates
+with NimRTC peers only**: it does **not** negotiate with wolfSSL
+peers, Chrome or Firefox. The AES-* profiles remain interoperable as
+before.
+
+The profile is fixed at `open()` time; changing it requires rebuilding
+the engine (no mid-call re-negotiation).
+
+> See [ADR-081](../adr/ADR-081-sm4-gcm-srtp-profile.md) §5 for the
+> field semantics and
+> [ADR-082](../adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md)
+> for the negotiation route.
 
 ### 2.3 Audio pipeline
 

@@ -365,16 +365,25 @@ A8a 的代码**直接**在 `feat/v14-turn-tls` 上实现并提交（`6d42a28d`�
   `sign --revise` → `freeze --refreeze` → `gate` → `sign --approve`
   这一整圈，事件流里都在，不是事后补写的说明。
 
-**当前状态：已签字，未合并。**  Gate A 的条件是「signed **and** merged」，
-A8a 满足前半截、后半截还没有 —— 按 ADR-018，签字不自动合并，
-`zelto merge` 是显式的另一步。A8a 的状态因此是
-「**已签字，未合并**」，Gate A 的计数仍是「八分之三」。
+**当前状态：已签字，已合并。**  Gate A 的条件是「signed **and** merged」，
+两半都满足了 —— 按 ADR-018，签字不自动合并，`zelto merge` 是显式的另一步，
+这一步在 2026-11-30 单独跑了。
 
-这个区分不是形式主义：§11.3 整节就是在防
-「盘上有了」被读成「流程走完了」。把 A8a 标成 CLOSED 会造出那种漂移。
+合并落点是 `version/v6`。这里有一处**必须说清楚的技术细节**：A8a 的代码
+本来就是直接提交在 `feat/v14-turn-tls` 上的，而 `version/v6` 的基点
+（`8da3f739`）本身就包含这些提交 —— 于是合并走的是 **ADR-071 的空操作
+路径**：没有 `slice/<id>` 分支可合，但按写集路径核实，产物确实已经在目标
+分支上。事件流里记的是 `merge.completed`，`mode: 'noop'`、
+`target: 'version/v6'`。追溯链没有因为「这次没搬东西」而断。
+
+另外，合并时用了 `--strategy merge_commit` 显式覆盖默认策略。默认策略是
+`manual` —— 因为 A8a 与 A8b 的写集有交集（`CHANGELOG.md`、
+`src/modules/dtls/backends/gmssl/**`），而写集交集判定是**启发式**：
+它假设真有两个分支要合。空操作合并没有内容可冲突，走 `manual` 会被整段
+跳过 —— 那正好是 ADR-071 要防的「追溯链断在这里」。
 
 版本计划（`versions/plan-1795166129234.json`）的 `delivery` 块记着同一件事
-（`freezeGateSign: true`、`merged: false`）。
+（`freezeGateSign: true`、`merged: true`、`mergedInto: 'version/v6'`）。
 
 ## Out of scope
 

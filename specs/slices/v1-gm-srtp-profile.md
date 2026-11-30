@@ -593,9 +593,12 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 以及两个公开面门禁 `api_freeze_scan.js` / `check_api_manifest.py`），
 缺的只是人签字 —— owner 于 2026-11-30 签了字。
 
-**当前状态：已签字，未合并。**  Gate A 的条件是「signed **and** merged」，
-本片满足前半截、后半截还没有 —— 按 ADR-018，签字不自动合并，
-`zelto merge` 是显式的另一步。
+**当前状态：已签字，已合并。**  Gate A 的条件是「signed **and** merged」，
+两半都满足了——按 ADR-018，签字不自动合并，`zelto merge` 是显式的另一步，
+这一步在 2026-11-30 单独跑了。合并落点是 `version/v6`（基点 `8da3f739`，
+本身已含本片代码），走的是 ADR-071 的**空操作**路径（无 `slice/<id>`
+分支，按写集路径核实产物已在目标分支上）；事件流记 `merge.completed`，
+`mode: 'noop'`、`target: 'version/v6'`。
 
 **同样走了一遍「退回 → 重新冻结 → 重新门禁 → 重新签字」。**  规格里
 记下「已签字」这段之后，规格内容变了，而 `frozenHash` 是**签字时比对的

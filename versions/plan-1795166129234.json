@@ -495,7 +495,7 @@
             "branch": "feat/v14-turn-tls",
             "freezeGateSign": true,
             "signedAt": "2026-11-30",
-            "merged": false,
+            "merged": true,
             "gate": {
               "passed": true,
               "commands": [
@@ -504,7 +504,9 @@
               ],
               "acceptance": "tests/acceptance/v1-gm-srtp-negotiation"
             },
-            "note": "Evidence chain backfilled on 2026-11-30 (owner decision). The code had landed directly on feat/v14-turn-tls (6d42a28d), so what was missing was the evidence trail, not the implementation: zelto freeze -> gate -> sign was run against the existing commit. Two reconciliations were needed first: the root CMakeLists.txt was not covered by any policy allow rule (allow-write-root-build-manifest was added and policy/lock.json re-anchored), and the slice had no slice record at all (created with zelto create --from-spec). The gate is green (build exit 0, ctest exit 0, slice acceptance 22/22). After the spec was updated to record the backfill, the drift check caught the frozenHash mismatch; the slice was then sent back for rework (sign --revise), re-frozen, re-gated and re-signed so the signature covers the spec on disk. Merge is still pending (ADR-018: a signature does not merge)."
+            "note": "Evidence chain backfilled on 2026-11-30 (owner decision). The code had landed directly on feat/v14-turn-tls (6d42a28d), so what was missing was the evidence trail, not the implementation: zelto freeze -> gate -> sign was run against the existing commit. Two reconciliations were needed first: the root CMakeLists.txt was not covered by any policy allow rule (allow-write-root-build-manifest was added and policy/lock.json re-anchored), and the slice had no slice record at all (created with zelto create --from-spec). The gate is green (build exit 0, ctest exit 0, slice acceptance 22/22). After the spec was updated to record the backfill, the drift check caught the frozenHash mismatch; the slice was then sent back for rework (sign --revise), re-frozen, re-gated and re-signed so the signature covers the spec on disk. The merge was then run explicitly (ADR-018: a signature does not merge). Merged into version/v6 on 2026-11-30 as a noop merge (ADR-071): the code was already on the version branch, so there was no branch to merge — the trace chain records merge.completed with mode=noop and target=version/v6.",
+            "mergedInto": "version/v6",
+            "mergedAt": "2026-11-30"
           }
         },
         {
@@ -542,7 +544,7 @@
             "branch": "feat/v14-turn-tls",
             "freezeGateSign": true,
             "signedAt": "2026-11-30",
-            "merged": false,
+            "merged": true,
             "gate": {
               "passed": true,
               "commands": [
@@ -551,7 +553,9 @@
               ],
               "acceptance": "tests/acceptance/v1-gm-srtp-profile"
             },
-            "note": "Signed on 2026-11-30 (owner decision). The gate had already been run and green (build + ctest 2625 tests + the slice acceptance test 19/19), and both public-surface gates (api_freeze_scan.js, check_api_manifest.py) are green, so only the human signature was missing. The same spec-drift cycle was repeated here for the same reason: the spec was updated to record the signature, the drift check caught the frozenHash mismatch, and the slice was sent back for rework, re-frozen, re-gated and re-signed. Merge is still pending (ADR-018: a signature does not merge)."
+            "note": "Signed on 2026-11-30 (owner decision). The gate had already been run and green (build + ctest 2625 tests + the slice acceptance test 19/19), and both public-surface gates (api_freeze_scan.js, check_api_manifest.py) are green, so only the human signature was missing. The same spec-drift cycle was repeated here for the same reason: the spec was updated to record the signature, the drift check caught the frozenHash mismatch, and the slice was sent back for rework, re-frozen, re-gated and re-signed. The merge was then run explicitly (ADR-018: a signature does not merge). Merged into version/v6 on 2026-11-30 as a noop merge (ADR-071): the code was already on the version branch, so there was no branch to merge — the trace chain records merge.completed with mode=noop and target=version/v6.",
+            "mergedInto": "version/v6",
+            "mergedAt": "2026-11-30"
           }
         },
         {
@@ -597,7 +601,10 @@
         }
       ],
       "integrationTestDir": "tests/acceptance/v6/",
-      "status": "planned"
+      "status": "in_progress",
+      "baseCommit": "8da3f739fe2fab473f58f2b078d43d2eb41c5b07",
+      "adopted": true,
+      "adoptedAt": "2026-11-30T04:43:59.949Z"
     }
   ],
   "status": "confirmed",

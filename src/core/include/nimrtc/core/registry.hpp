@@ -87,6 +87,14 @@ class NIMRTC_API_STABLE IJBFactory;
 class NIMRTC_API_STABLE IAudio3AFactory;
 class NIMRTC_API_STABLE ICodecFactory;
 class NIMRTC_API_STABLE IVideoCodecFactory;
+// The split codec seam (v1.4, remote-desktop plan B1): the encode half
+// and the decode half have their own factory types, so a plugin that
+// implements only one direction registers only that one.  Forward-
+// declared like the other factory types so the registry's
+// TypedRegistry<> field can reference them without pulling the seam
+// header into core (Layout Invariant 1).
+class NIMRTC_API_STABLE IVideoEncoderFactory;
+class NIMRTC_API_STABLE IVideoDecoderFactory;
 class NIMRTC_API_STABLE IVideoSourceFactory;
 class NIMRTC_API_STABLE IVideoCaptureFactory;
 class NIMRTC_API_STABLE IVideoSinkFactory;
@@ -134,17 +142,19 @@ class NIMRTC_API_STABLE INetFeedbackFactory;
 // (Layout Invariant 1).
 class NIMRTC_API_STABLE IAudioDecoderFactory;
 class NIMRTC_API_STABLE IAudioReceiverFactory;
-// v1.4 (remote-desktop plan D1): the audio *device* seams -- the capture
-// half (microphone) and the playback half (loudspeaker).  Forward-declared
-// like the other factory types so the registry's TypedRegistry<> fields can
-// reference them without pulling the seam headers into core (Layout
-// Invariant 1).
-class NIMRTC_API_STABLE IAudioSourceFactory;
-class NIMRTC_API_STABLE IAudioSinkFactory;
 // v1.2.0 (session capability plan, N1 / T1): the session-model seam.
 // The engine drives renegotiation through this interface and never
 // includes `src/modules/session/`'s headers (Layout Invariant 4).
 class NIMRTC_API_STABLE ISessionFactory;
+// v1.4 D1 (ADR-040): the two audio-device seams -- the capture device
+// (microphone) and the playback device (loudspeaker).  The engine
+// resolves them through the registry so it never includes
+// `src/modules/audio_device/`'s headers (Layout Invariant 4).
+// Forward-declared like the other factory types so the registry's
+// TypedRegistry<> fields can reference them without pulling the seam
+// headers into core (Layout Invariant 1).
+class NIMRTC_API_STABLE IAudioSourceFactory;
+class NIMRTC_API_STABLE IAudioSinkFactory;
 // v1.2.0 (session capability plan, D1 / D2): the RFC 4733
 // (telephone-event) seam.  A telephone-event payload is *not* audio, so
 // it does not belong to the audio-decoder category -- it has its own
@@ -207,14 +217,6 @@ namespace rtp     { void register_default_plugins() noexcept; }
 namespace sdp     { void register_default_plugins() noexcept; }
 namespace jb      { void register_default_plugins() noexcept; }
 namespace audio3a { void register_default_plugins() noexcept; }
-// v1.4 (remote-desktop plan D1): the audio *device* module.  Its entry
-// point populates the registry's audio-source / audio-sink slots
-// (register_audio_source / register_audio_sink) so
-// `core::register_all_default_plugins()` can wire the built-in
-// PortAudio / synthetic backends through the unified table.
-#ifdef NIMRTC_HAS_AUDIO_DEVICE
-namespace audio_device { void register_default_plugins() noexcept; }
-#endif
 #ifdef NIMRTC_HAS_OPUS
 namespace opus    { void register_default_plugins() noexcept; }
 #endif
@@ -238,6 +240,13 @@ namespace video_source    { void register_default_plugins() noexcept; }
 // Remote-desktop plan A1: the capture-device module.
 #ifdef NIMRTC_HAS_VIDEO_CAPTURE
 namespace video_capture   { void register_default_plugins() noexcept; }
+#endif
+// v1.4 D1 (ADR-040): the audio-device module.  Its entry point
+// populates the registry's audio-source / audio-sink slots, so the
+// engine can resolve a device backend through the seam without naming
+// a concrete module (Layout Invariant 4).
+#ifdef NIMRTC_HAS_AUDIO_DEVICE
+namespace audio_device    { void register_default_plugins() noexcept; }
 #endif
 // Remote-desktop plan D1: the video rate controller module.
 #ifdef NIMRTC_HAS_VIDEO_BITRATE_CONTROL
@@ -656,6 +665,41 @@ public:
         return video_codec_.list_ids();
     }
 
+    // -- Video Encoder / Video Decoder (the split codec seam) ---------------
+    //
+    // The engine drives the two directions separately: an encoder is
+    // only ever asked to `encode()`, a decoder only ever to `decode()`.
+    // A plugin that implements both registers the *same* id in both
+    // slots; a plugin that implements one registers only that one, and
+    // the engine then has no half for that direction -- which is the
+    // honest answer for an asymmetric deployment (a camera gateway
+    // encodes and never decodes).
+    //
+    // These are *additional* slots, not replacements: the combined
+    // `video_codec_` slot above still exists and still resolves, so a
+    // host that registered only a combined factory keeps working.  The
+    // engine prefers the split slots and falls back to the combined one
+    // when the split ones are empty.
+    void register_video_encoder(std::string_view id,
+                                const plugins::IVideoEncoderFactory* f);
+    [[nodiscard]] const plugins::IVideoEncoderFactory*
+    get_video_encoder(std::string_view id) const {
+        return video_encoder_.get(id);
+    }
+    [[nodiscard]] std::vector<std::string> list_video_encoders() const {
+        return video_encoder_.list_ids();
+    }
+
+    void register_video_decoder(std::string_view id,
+                                const plugins::IVideoDecoderFactory* f);
+    [[nodiscard]] const plugins::IVideoDecoderFactory*
+    get_video_decoder(std::string_view id) const {
+        return video_decoder_.get(id);
+    }
+    [[nodiscard]] std::vector<std::string> list_video_decoders() const {
+        return video_decoder_.list_ids();
+    }
+
     // -- Video Source -------------------------------------------------------
     void register_video_source(std::string_view id,
                                const plugins::IVideoSourceFactory* f);
@@ -678,7 +722,25 @@ public:
         return video_capture_.list_ids();
     }
 
-    // -- Audio Source (remote-desktop plan F1, v1.4 D1) --------------------
+    // -- Video Sink ---------------------------------------------------------
+    void register_video_sink(std::string_view id,
+                             const plugins::IVideoSinkFactory* f);
+    [[nodiscard]] const plugins::IVideoSinkFactory*
+    get_video_sink(std::string_view id) const {
+        return video_sink_.get(id);
+    }
+    [[nodiscard]] std::vector<std::string> list_video_sinks() const {
+        return video_sink_.list_ids();
+    }
+
+    // -- Audio Source (v1.4 D1) --------------------------------------------
+    //
+    // The capture-device seam: the engine resolves the microphone
+    // through this slot (ADR-040), so it never names a concrete audio
+    // module (Layout Invariant 4).  The built-in module registers
+    // "portaudio", "synthetic", "system-audio" and
+    // "synthetic-system-audio"; the engine resolves it through
+    // `EngineConfig::audio_source_name`.
     void register_audio_source(std::string_view id,
                                const plugins::IAudioSourceFactory* f);
     [[nodiscard]] const plugins::IAudioSourceFactory*
@@ -689,7 +751,13 @@ public:
         return audio_source_.list_ids();
     }
 
-    // -- Audio Sink (remote-desktop plan F1, v1.4 D1) ----------------------
+    // -- Audio Sink (v1.4 D1) ----------------------------------------------
+    //
+    // The playback-device seam: the engine resolves the loudspeaker
+    // through this slot (ADR-040), so it never names a concrete audio
+    // module (Layout Invariant 4).  The built-in module registers
+    // "portaudio" and "synthetic"; the engine resolves it through
+    // `EngineConfig::audio_sink_name`.
     void register_audio_sink(std::string_view id,
                              const plugins::IAudioSinkFactory* f);
     [[nodiscard]] const plugins::IAudioSinkFactory*
@@ -698,17 +766,6 @@ public:
     }
     [[nodiscard]] std::vector<std::string> list_audio_sinks() const {
         return audio_sink_.list_ids();
-    }
-
-    // -- Video Sink ---------------------------------------------------------
-    void register_video_sink(std::string_view id,
-                             const plugins::IVideoSinkFactory* f);
-    [[nodiscard]] const plugins::IVideoSinkFactory*
-    get_video_sink(std::string_view id) const {
-        return video_sink_.get(id);
-    }
-    [[nodiscard]] std::vector<std::string> list_video_sinks() const {
-        return video_sink_.list_ids();
     }
 
     // -- Video bitrate controller (remote-desktop plan D1) ---------------
@@ -1076,6 +1133,11 @@ private:
     // "dtmf".
     TypedRegistry<plugins::IDtmfCodecFactory>    dtmf_{"dtmf"};
     TypedRegistry<plugins::IVideoCodecFactory>   video_codec_{"video-codec"};
+    // The split codec seam (v1.4, remote-desktop plan B1): the encode
+    // half and the decode half have their own registry slots, so the
+    // engine can resolve one direction without instantiating the other.
+    TypedRegistry<plugins::IVideoEncoderFactory> video_encoder_{"video-encoder"};
+    TypedRegistry<plugins::IVideoDecoderFactory> video_decoder_{"video-decoder"};
     TypedRegistry<plugins::IVideoSourceFactory>  video_source_{"video-source"};
     // Remote-desktop plan A1: the capture-*device* seam.  Distinct from
     // the source seam above: a source produces frames, a capture produces
@@ -1083,12 +1145,12 @@ private:
     // selection and dirty-rect metadata.
     TypedRegistry<plugins::IVideoCaptureFactory> video_capture_{"video-capture"};
     TypedRegistry<plugins::IVideoSinkFactory>    video_sink_{"video-sink"};
-    // v1.4 (remote-desktop plan D1): the audio *device* seams.  Distinct
-    // from the audio decoder / receiver seams above: a source captures
-    // PCM from a microphone, a sink plays PCM to a loudspeaker.  The
-    // built-in backends register under "portaudio" / "synthetic".
-    TypedRegistry<plugins::IAudioSourceFactory>  audio_source_{"audio-source"};
-    TypedRegistry<plugins::IAudioSinkFactory>    audio_sink_{"audio-sink"};
+    // v1.4 D1 (ADR-040): the audio-device slots.  They are separate
+    // slots rather than variants of one, because a capture device is
+    // not a playback device: a host that asks for the microphone never
+    // gets the system output by accident.
+    TypedRegistry<plugins::IAudioSourceFactory> audio_source_{"audio-source"};
+    TypedRegistry<plugins::IAudioSinkFactory>   audio_sink_{"audio-sink"};
     // Remote-desktop plan D1: the video rate controller slot.  The
     // built-in ladder controller registers under "video-bitrate-control".
     TypedRegistry<plugins::IVideoBitrateControllerFactory>
@@ -1322,6 +1384,34 @@ private:
             ::nimrtc::core::detail::Registrar::Category::kVideoCodec,     \
             #id, factory_ptr }
 
+/**
+ * Register the *encode half* of a video codec plugin.
+ *
+ * A plugin that implements both directions registers the same id in
+ * both this macro and NIMRTC_REGISTER_VIDEO_DECODER; a plugin that
+ * implements only one registers only that one.
+ */
+#define NIMRTC_REGISTER_VIDEO_ENCODER(id, factory_ptr)                   \
+    NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
+    static ::nimrtc::core::detail::Registrar                          \
+        NIMRTC_UNIQUE_NAME(_reg_video_encoder_){                         \
+            ::nimrtc::core::PluginRegistry::instance(),                \
+            ::nimrtc::core::detail::Registrar::Category::kVideoEncoder,  \
+            #id, factory_ptr }
+
+/**
+ * Register the *decode half* of a video codec plugin.
+ *
+ * @see NIMRTC_REGISTER_VIDEO_ENCODER
+ */
+#define NIMRTC_REGISTER_VIDEO_DECODER(id, factory_ptr)                   \
+    NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
+    static ::nimrtc::core::detail::Registrar                          \
+        NIMRTC_UNIQUE_NAME(_reg_video_decoder_){                         \
+            ::nimrtc::core::PluginRegistry::instance(),                \
+            ::nimrtc::core::detail::Registrar::Category::kVideoDecoder,  \
+            #id, factory_ptr }
+
 /** Register a video source plugin by ID and factory pointer. */
 #define NIMRTC_REGISTER_VIDEO_SOURCE(id, factory_ptr)                    \
     NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
@@ -1341,26 +1431,6 @@ private:
             ::nimrtc::core::detail::Registrar::Category::kVideoCapture,   \
             #id, factory_ptr }
 
-/** Register an audio *capture* device plugin by ID and factory pointer
- *  (remote-desktop plan F1, v1.4 D1). */
-#define NIMRTC_REGISTER_AUDIO_SOURCE(id, factory_ptr)                   \
-    NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
-    static ::nimrtc::core::detail::Registrar                          \
-        NIMRTC_UNIQUE_NAME(_reg_audio_source_){                          \
-            ::nimrtc::core::PluginRegistry::instance(),                \
-            ::nimrtc::core::detail::Registrar::Category::kAudioSource,   \
-            #id, factory_ptr }
-
-/** Register an audio *playback* device plugin by ID and factory pointer
- *  (remote-desktop plan F1, v1.4 D1). */
-#define NIMRTC_REGISTER_AUDIO_SINK(id, factory_ptr)                     \
-    NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
-    static ::nimrtc::core::detail::Registrar                          \
-        NIMRTC_UNIQUE_NAME(_reg_audio_sink_){                            \
-            ::nimrtc::core::PluginRegistry::instance(),                \
-            ::nimrtc::core::detail::Registrar::Category::kAudioSink,     \
-            #id, factory_ptr }
-
 /** Register a video sink plugin by ID and factory pointer. */
 #define NIMRTC_REGISTER_VIDEO_SINK(id, factory_ptr)                      \
     NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
@@ -1368,6 +1438,26 @@ private:
         NIMRTC_UNIQUE_NAME(_reg_video_sink_){                            \
             ::nimrtc::core::PluginRegistry::instance(),                \
             ::nimrtc::core::detail::Registrar::Category::kVideoSink,      \
+            #id, factory_ptr }
+
+/** Register an audio capture-device plugin by ID and factory pointer
+ *  (v1.4 D1, ADR-040). */
+#define NIMRTC_REGISTER_AUDIO_SOURCE(id, factory_ptr)                    \
+    NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
+    static ::nimrtc::core::detail::Registrar                          \
+        NIMRTC_UNIQUE_NAME(_reg_audio_source_){                          \
+            ::nimrtc::core::PluginRegistry::instance(),                \
+            ::nimrtc::core::detail::Registrar::Category::kAudioSource,   \
+            #id, factory_ptr }
+
+/** Register an audio playback-device plugin by ID and factory pointer
+ *  (v1.4 D1, ADR-040). */
+#define NIMRTC_REGISTER_AUDIO_SINK(id, factory_ptr)                      \
+    NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
+    static ::nimrtc::core::detail::Registrar                          \
+        NIMRTC_UNIQUE_NAME(_reg_audio_sink_){                            \
+            ::nimrtc::core::PluginRegistry::instance(),                \
+            ::nimrtc::core::detail::Registrar::Category::kAudioSink,     \
             #id, factory_ptr }
 
 /** Register a video rate-controller plugin by ID and factory pointer
@@ -1601,6 +1691,12 @@ class Registrar {
 public:
     enum class Category {
         kTransport, kICETransport, kRTP, kSDP, kJB, kAudio3A, kCodec, kVideoCodec,
+        // v1.4 (remote-desktop plan B1): the split codec seam -- the
+        // encode half and the decode half.  They have their own
+        // categories because a hardware encoder (NVENC) and a hardware
+        // decoder (NVDEC) are different libraries on different devices,
+        // and an asymmetric deployment has only one of them.
+        kVideoEncoder, kVideoDecoder,
         // v1.2.0 (audio pipeline): the two new audio seams -- the
         // codec-side decoder and the pipeline-side receiver.
         kAudioDecoder, kAudioReceiver,
@@ -1621,11 +1717,6 @@ public:
         // own category because a capture device is not a frame source:
         // it enumerates devices and negotiates a format.
         kVideoCapture,
-        // v1.4 (remote-desktop plan D1): the audio *device* seams.  They
-        // have their own categories because a capture / playback device
-        // is not a codec or a receiver: it enumerates devices and
-        // negotiates a format.
-        kAudioSource, kAudioSink,
         kBwe, kScheduler,
         // v1.2.0 M1 (F2): the receiver-side network-feedback collector
         // seam -- see register_net_feedback().
@@ -1656,7 +1747,12 @@ public:
         kWebTransport,
         // v1.2.0 (remediation plan B7 / Q3): the SRTP crypto backend
         // seam -- see register_srtp_backend().
-        kSrtpBackend
+        kSrtpBackend,
+        // v1.4 D1 (ADR-040): the two audio-device seams.  They have
+        // their own categories because a capture device and a playback
+        // device are different devices: a host that asks for the
+        // microphone must never get the system output by accident.
+        kAudioSource, kAudioSink
     };
 
     Registrar(core::PluginRegistry& reg, Category cat,
@@ -1710,6 +1806,14 @@ public:
                 reg.register_video_codec(id,
                     static_cast<const plugins::IVideoCodecFactory*>(factory));
                 break;
+            case Category::kVideoEncoder:
+                reg.register_video_encoder(id,
+                    static_cast<const plugins::IVideoEncoderFactory*>(factory));
+                break;
+            case Category::kVideoDecoder:
+                reg.register_video_decoder(id,
+                    static_cast<const plugins::IVideoDecoderFactory*>(factory));
+                break;
             case Category::kVideoSource:
                 reg.register_video_source(id,
                     static_cast<const plugins::IVideoSourceFactory*>(factory));
@@ -1717,14 +1821,6 @@ public:
             case Category::kVideoCapture:
                 reg.register_video_capture(id,
                     static_cast<const plugins::IVideoCaptureFactory*>(factory));
-                break;
-            case Category::kAudioSource:
-                reg.register_audio_source(id,
-                    static_cast<const plugins::IAudioSourceFactory*>(factory));
-                break;
-            case Category::kAudioSink:
-                reg.register_audio_sink(id,
-                    static_cast<const plugins::IAudioSinkFactory*>(factory));
                 break;
             case Category::kVideoSink:
                 reg.register_video_sink(id,
@@ -1797,6 +1893,14 @@ public:
             case Category::kSrtpBackend:
                 reg.register_srtp_backend(id,
                     static_cast<const plugins::ISrtpBackendFactory*>(factory));
+                break;
+            case Category::kAudioSource:
+                reg.register_audio_source(id,
+                    static_cast<const plugins::IAudioSourceFactory*>(factory));
+                break;
+            case Category::kAudioSink:
+                reg.register_audio_sink(id,
+                    static_cast<const plugins::IAudioSinkFactory*>(factory));
                 break;
         }
     }

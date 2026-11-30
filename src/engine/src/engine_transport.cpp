@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file src/engine/src/engine_transport.cpp
  * @brief Engine transport plane: forwarding stubs over `TransportManager`.
  *
@@ -304,7 +304,7 @@ int NimRTCEngine::tick() noexcept {
     // a target of 0 keeps the scheduler's previous budget.  Both pointers
     // may be null in the "transport" profile.
     impl_->transport_manager.push_bwe_estimate_to_scheduler(
-        bwe_, scheduler_, impl_->xr);
+        bwe_, scheduler_, impl_->rtcp.peer_tmmbr_limit_bps());
 
     // ---- The per-stream bandwidth split (remote-desktop plan D5) --------
     // The session budget is divided between the reserved audio and the
@@ -313,7 +313,7 @@ int NimRTCEngine::tick() noexcept {
     // which both consume the split — the pacer and the controllers read
     // the *same* numbers, because there is only one computation.
     impl_->transport_manager.compute_video_stream_shares_from_bwe(
-        bwe_, config_, video_codec_, impl_->xr,
+        bwe_, config_, video_encoder_, impl_->rtcp.peer_tmmbr_limit_bps(),
         impl_->video_state.video_streams);
 
     // ---- Split the estimate between the traffic classes (v1.2.0 M3, P2) -
@@ -340,7 +340,7 @@ int NimRTCEngine::tick() noexcept {
     if (bwe_) {
         const std::uint32_t estimate = bwe_->estimate().target_bitrate_bps;
         if (estimate > 0) {
-            const std::uint32_t peer_limit = impl_->xr.peer_tmmbr_limit_bps;
+            const std::uint32_t peer_limit = impl_->rtcp.peer_tmmbr_limit_bps();
             const std::uint32_t budget =
                 (peer_limit > 0 && estimate > peer_limit) ? peer_limit
                                                           : estimate;
@@ -499,7 +499,8 @@ int NimRTCEngine::tick() noexcept {
 
 void NimRTCEngine::update_pacing_rates() noexcept {
     impl_->transport_manager.update_pacing_rates(
-        config_, scheduler_, bwe_, audio_bitrate_current_bps_, impl_->xr);
+        config_, scheduler_, bwe_, audio_bitrate_current_bps_,
+        impl_->rtcp.peer_tmmbr_limit_bps());
 }
 
 // ---------------------------------------------------------------------------
@@ -601,7 +602,7 @@ void NimRTCEngine::feed_video_measured_bitrate() noexcept {
 void NimRTCEngine::compute_video_stream_shares(
     std::uint32_t estimate) noexcept {
     impl_->transport_manager.compute_video_stream_shares(
-        estimate, config_, video_codec_, impl_->xr,
+        estimate, config_, video_encoder_, impl_->rtcp.peer_tmmbr_limit_bps(),
         impl_->video_state.video_streams);
 }
 
@@ -760,7 +761,7 @@ void NimRTCEngine::on_transport_recv(const plugins::BufferView& pkt) noexcept {
         impl_->session_state, ice_t_, pkt,
         [this] { return is_open(); },
         [this] { return is_ice_connected(); },
-        video_codec_, state_ == State::kOpen,
+        video_encoder_, state_ == State::kOpen,
         [this](plugins::BufferView rtcp) { handle_rtcp(rtcp); },
         [this](const rtp::PacketView& packet) { handle_rtp(packet); },
         [this](NimRTCEngine::CallFailure failure, std::string_view reason) {
@@ -792,7 +793,7 @@ void NimRTCEngine::feed_media_inbound(const std::uint8_t* pkt,
 
 int NimRTCEngine::drain_dtls() noexcept {
     return impl_->transport_manager.drain_dtls(
-        impl_->session_state, ice_t_, video_codec_, state_ == State::kOpen,
+        impl_->session_state, ice_t_, video_encoder_, state_ == State::kOpen,
         [this](NimRTCEngine::CallFailure failure, std::string_view reason) {
             fail_call_state(failure, reason);
         },
@@ -804,7 +805,7 @@ int NimRTCEngine::drain_dtls() noexcept {
 
 void NimRTCEngine::maybe_install_srtp_keys() noexcept {
     impl_->transport_manager.maybe_install_srtp_keys(
-        impl_->session_state, video_codec_, state_ == State::kOpen);
+        impl_->session_state, video_encoder_, state_ == State::kOpen);
 }
 
 

@@ -24,6 +24,12 @@ add_library(nimrtc_engine STATIC
     # lookup for the audio frames (WP-9, spec B-17).  Both are private
     # engine TUs — they add no public symbol beyond what engine.hpp
     # already declares.
+    #
+    # v1.4 plan A3: this TU is now the engine's *single* RTCP owner — it
+    # installs the RTCP plane's seams and forwards the engine-level
+    # gates into `detail::RtcpProcessor`.  The XR / TMMBR half that used
+    # to live in `engine_rtcp_xr.cpp` was folded in here, so the plane
+    # has one engine-side owner rather than two.
     src/engine_rtcp.cpp
     src/engine_capture.cpp
     src/engine_audio_frames.cpp
@@ -37,12 +43,24 @@ add_library(nimrtc_engine STATIC
     # slot here, and the send / receive paths of the in-band event
     # stream live in this TU.
     src/engine_dtmf.cpp
-    # v1.2.0 (session capability plan X2–X5): the RFC 3611 RTCP XR
-    # report and the RFC 5104 TMMBR / TMMBN plane.  This is the one
-    # engine TU that links the XR / TMMBR parsers and builders (the
-    # public header stays free of concrete module includes —
-    # Layout Invariant 4).
-    src/engine_rtcp_xr.cpp
+    # v1.4 plan A3 (ADR-025 Decision 4): the RTCP plane's *behaviour* —
+    # the parsing, the Sender Report, the Receiver Report, the RFC 3611
+    # Extended Report and the RFC 5104 TMMBR / TMMBN exchange — lives in
+    # `detail::RtcpProcessor`.  This is the ONE engine TU that names the
+    # concrete RTCP vocabulary of the `rtp` module on the *receive* side,
+    # exactly as `rtp_packetizer.cpp` is the one that names it on the
+    # *send* side.  `tools/check_engine_layering.py` enforces that
+    # concentration at the symbol level.
+    src/rtcp_processor.cpp
+    # v1.4 plan A1 (ADR-025 Decision 4): the video plane's *behaviour* —
+    # the creation and wiring of the capture device, the sink, the
+    # bitrate controller, the source, the codec, the receiver / sender /
+    # RTX stream, and the pipeline callbacks — lives in
+    # `detail::VideoPipeline`.  This is the ONE engine TU that names the
+    # video plane's orchestration, so `engine_media.cpp` shrinks to
+    # forwarders.  The collaborator speaks only in the `plugins::I*`
+    # seams, so it adds no concrete module dependency.
+    src/video_pipeline.cpp
     # v1.3 (remote-desktop plan A10): the capture → engine pump.  The
     # engine pops frames from the capture device's bounded queue and
     # drives them through the encoder ON THE TICK THREAD, so a capture
@@ -50,12 +68,16 @@ add_library(nimrtc_engine STATIC
     # host ever calling send_video().  RD-6: no new thread — the
     # capture device owns its own, the engine only polls it.
     src/engine_video_pump.cpp
-    # Remote-desktop plan D1: the audio device → outbound pump plus the
-    # audio device open/close helpers.  The pump polls the audio source
-    # device's bounded queue on the tick thread and feeds the same
-    # outbound chain the host drives with send_audio() — without the
-    # host.  RD-6: no new thread.
-    src/engine_audio_device_pump.cpp
+    # v1.4 D1 (ADR-040): the audio device plane — the capture pump, the
+    # playback write and the AEC reference alignment.  The engine pulls
+    # PCM from the capture device's bounded queue ON THE TICK THREAD and
+    # hands it to `send_audio()`, so the 3A, the encoder and the RTP
+    # packetiser are reused verbatim; and it writes the decoded PCM to
+    # the playback device, reporting the device's *played* sample count
+    # to the 3A's render reference.  The devices are reached through the
+    # `plugins::IAudioSource` / `IAudioSink` seams, so the engine never
+    # includes the `audio_device` module's headers — Layout Invariant 4.
+    src/engine_audio_pump.cpp
     # Remote-desktop plan G1 / G2 / G6: the remote-desktop control
     # channel.  This TU owns the channel's engine-side plumbing — the
     # registry resolution (the seam), the transport selection (the DTLS
@@ -81,13 +103,11 @@ add_library(nimrtc_engine STATIC
     # concrete `rtp::` type for *outbound* packets, so the engine's
     # exemption from Layout Invariant 4 has a visible boundary.
     src/rtp_packetizer.cpp
-    # v1-rtcp-processor-collaborator (architecture remediation plan §4.3
-    # / D1 + ADR-025 Decision 4): the RTCP behaviour collaborator.  This
-    # TU is the ONE place the engine names the concrete `rtp::` RTCP
-    # types — the receiver report, the XR blocks and the TMMBR / TMMBN
-    # plane — the sibling of rtp_packetizer.cpp for the receive / report
-    # side.  `tools/check_engine_layering.py` enforces the concentration
-    # (the scratch buffer in engine_scratch.hpp is the one exemption).
+    # v1.4 plan A3 (Gate A item A3): the RTCP plane.  This TU is the ONE
+    # place the engine names a concrete `rtp::` type for the *RTCP*
+    # vocabulary (the demux, the report builders, the RFC 3611 / RFC 5104
+    # parsers), so the engine's exemption from Layout Invariant 4 has a
+    # visible boundary on the receive side too (ADR-025 Decision 4).
     src/rtcp_processor.cpp
     # v1.2.0 (plan Track S / S5): the transport-plane statistics
     # projection -- the ICE agent's state and nominated candidate pair,
@@ -101,6 +121,12 @@ add_library(nimrtc_engine STATIC
     # report's age live in one private collaborator, so the engine's
     # receive-side feedback has ONE visible owner.
     src/engine_feedback_guard.cpp
+    # v1.4 plan D6: the connectivity profile -- the named set of
+    # traversal defaults (STUN on/off, TURN/TLS eagerness, TCP
+    # fallback) and the built-in default STUN server.  It lives in its
+    # own private collaborator so the policy table has ONE visible
+    # owner and the transport setup does not grow a vocabulary.
+    src/engine_connectivity_profile.cpp
     # v1-device-policy D3: the per-platform default device policy.  The
     # platform backend table that used to live in the remote-desktop
     # example now lives here, in the engine core (private TU — the table
@@ -351,6 +377,16 @@ if(NIMRTC_MODULE_VIDEO_CAPTURE)
 endif()
 if(NIMRTC_MODULE_VIDEO_SINK)
     target_link_libraries(nimrtc_engine PRIVATE nimrtc::video_sink)
+endif()
+# v1.4 D1 (ADR-040): the audio-device module.  The engine reaches the
+# capture / playback devices through the `plugins::IAudioSource` /
+# `IAudioSink` seams — it never includes this module's headers
+# (Layout Invariant 4).  The link exists so the module's registrar entry
+# point (in `kDefaultRegistrars[]`) resolves at link time and its static
+# initialiser is not stripped (same pattern as the video_source /
+# video_capture entries above).
+if(NIMRTC_MODULE_AUDIO_DEVICE)
+    target_link_libraries(nimrtc_engine PRIVATE nimrtc::audio_device)
 endif()
 # v1.3 Q6 (remote-desktop plan R3): the render-clock module.  The engine
 # never includes its header -- the correction policy is reached through the

@@ -1,8 +1,8 @@
-# ADR-039: 安装树链接闭包 —— 「装好的 SDK 永远链得上」
+# ADR-041: 安装树链接闭包 —— 「装好的 SDK 永远链得上」
 
 | | |
 |---|---|
-| Number | 039 |
+| Number | 041 (renumbered from 039 — collided with ADR-039-viewport-window-opt-in) |
 | Status | **Proposed** |
 | Date | 2026-11-25 |
 | Phase | v1.4（打包层） |

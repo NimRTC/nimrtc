@@ -7,19 +7,10 @@
  * ## What this header holds (architecture remediation plan §4.3 / D1)
  *
  * The engine's internal state, shared by the engine translation units.
- * The header used to be a 1674-line catch-all that mixed three very
- * different things:
- *
- *   1. **free helper functions** — the SDP direction algebra, the
- *      payload-type parser, the base64 / hex decoders and the
- *      `a=rtcp-fb` / `a=rtcp-xr` parsers.  These are grouped by
- *      concern into `engine_sdp_helpers.hpp` and
- *      `engine_rtcp_helpers.hpp`.
- *   2. **the `Impl` state** — what this header is now: the per-session
- *      state the engine owns.
- *   3. **the `Impl` methods** — the ref-frame table's open-addressed
- *      hash table, which is self-contained and belongs with its own
- *      state; it now lives in `engine_ref_frame_table.hpp`.
+ * The header used to be a 1674-line catch-all mixing free helper
+ * functions, the `Impl` state and the `Impl` methods; the helpers now
+ * live in `engine_sdp_helpers.hpp` / `engine_rtcp_helpers.hpp` and the
+ * ref-frame table in `engine_ref_frame_table.hpp`.
  *
  * ## The state is grouped by concern
  *
@@ -36,7 +27,6 @@
  *   | `detail::SessionState`          | `engine_session_state.hpp`    |
  *   | `detail::ScratchBuffers`        | `engine_scratch.hpp`          |
  *   | `detail::TimelineState`         | `engine_timeline_state.hpp`   |
- *   | `detail::XrState`               | `engine_xr_state.hpp`         |
  *   | `detail::RefFrameTable`         | `engine_ref_frame_table.hpp`  |
  *   | `detail::RenderState`           | `engine_render_state.hpp`     |
  *   | `detail::ControlChannelInbox`   | `engine_control_inbox.hpp`    |
@@ -45,18 +35,15 @@
  *   | `detail::FeedbackState`         | `engine_feedback_state.hpp`   |
  *   | `detail::SecurityState`         | `engine_security_state.hpp`   |
  *   | `detail::DataChannelState`      | `engine_datachannel_state.hpp`|
+ *   | `detail::VideoPipeline`         | `video_pipeline.hpp`          |
  *
  * The rule is simple: a member that only one feature reads or writes
- * belongs to that feature's collaborator, not to `Impl`.  The engine's
- * own composition stays here.
+ * belongs to that feature's collaborator, not to `Impl`.
  *
- * The collaborators the plan §4.3 proposes (a `VideoPipeline`, an
- * `AudioPipeline`, an `RtpPacketizer`, …) are *not* introduced by this
- * change: each of them would move a coherent slice of behaviour *out*
- * of the engine, and doing that is a behavioural change that needs its
- * own review.  This change is the purely mechanical part — separating
- * the header's three kinds of content — so that the later moves are
- * reviewable in isolation.
+ * The plan §4.3 collaborators (a `VideoPipeline`, an `AudioPipeline`, …)
+ * are introduced one at a time, each in its own reviewable slice:
+ * `detail::RtcpProcessor` first (v1.4 plan §11.4.1 A3), then
+ * `detail::VideoPipeline` (A1).
  *
  * ## The `detail` namespace
  *
@@ -70,15 +57,13 @@
  * @file src/engine/src/engine.cpp
  * @brief NimRTCEngine — wires ICE + SDP + RTP + JB + Audio3A + DTLS + SRTP + Opus.
  *
- * P1.1 implementation:
- *   - open(): create ICE transport via PluginRegistry (id="ice" → IceTransport),
- *     SDP parser/munger, Audio3A, Opus codec, DTLS session, SRTP context.
- *   - create_offer: emit RFC 8829-compliant audio-only offer with Opus payload,
- *     BUNDLE, rtcp-mux, ICE credentials, candidates, DTLS fingerprint.
- *   - process_remote_sdp: parse remote SDP, apply ICE credentials + candidates,
- *     configure DTLS role + peer fingerprint, emit answer.
- *   - tick: drain transport.recv() + drain_dtls(); demux by first byte.
- *   - send_audio: 3A → Opus encode → RTP packetise → SRTP encrypt → ICE.send.
+ * P1.1 implementation: `open()` creates the ICE transport, the SDP
+ * parser/munger, Audio3A, the Opus codec, the DTLS session and the SRTP
+ * context; `create_offer()` emits an RFC 8829-compliant audio-only offer;
+ * `process_remote_sdp()` configures the ICE credentials, the DTLS role
+ * and the peer fingerprint; `tick()` drains the transport and the DTLS
+ * session and demuxes by first byte; `send_audio()` runs 3A → Opus
+ * encode → RTP packetise → SRTP encrypt → ICE.send.
  *
  * ICE-specific methods (state(), local_ufrag(), wait_for_gathering(),
  * gathered_local_candidates(), set_remote_description(), etc.) are accessed
@@ -110,11 +95,12 @@
 #include "engine_stats_state.hpp"
 #include "engine_timeline_state.hpp"
 #include "engine_video_state.hpp"
-#include "engine_xr_state.hpp"
-#include "rtcp_processor.hpp"   // RTCP behaviour collaborator (v1-rtcp-processor-collaborator)
+#include "engine_rtcp_adapters.hpp"
+#include "rtcp_processor.hpp"
 #include "transport_manager.hpp"   // transport collaboration facade (v1-transport-manager-facade)
 #include "video_codec_config.hpp"
 #include "video_negotiation.hpp"
+#include "video_pipeline.hpp"      // A1: v1-video-pipeline-collaborator
 #include "video_stats_bridge.hpp"
 
 #include <array>
@@ -314,13 +300,32 @@ struct NimRTCEngine::Impl {
     // RFC 3611 extended reports + RFC 5104 TMMBR/TMMBN in one collaborator:
     // the negotiated flags are the authority on what may be sent
     // (RFC 3611 §5.1, RFC 5104 §7.2).
-    detail::XrState xr;
-    detail::RtcpProcessor rtcp_processor;   // RTCP behaviour (v1-rtcp-processor-collaborator)
+    //
+    // v1.4 plan A3: the XR / TMMBR state moved into the RTCP
+    // collaborator (`rtcp_processor.hpp`), because the only thing that
+    // ever read it was the RTCP plane itself.
+    detail::RtcpProcessor rtcp;
+
+    // ---- The RTCP plane's downstream adapters --------------------------
+    // The plane reaches the net-feedback collector, the XR consumer and
+    // the key-frame request path through three narrow adapters (see
+    // `engine_rtcp_adapters.hpp`).  They are grouped into one member
+    // so the state header carries one collaborator, not three.
+    detail::RtcpAdapters rtcp_adapters;
 
     // ---- The feature-scoped state --------------------------------------
     // One member per feature; see the table in the file header.
     detail::AudioState   audio_state;
     detail::VideoState   video_state;
+
+    // ---- The video plane's *behaviour* ---------------------------------
+    //
+    // v1.4 plan A1: the video plane's orchestration (the capture device,
+    // the sink, the bitrate controller, the source, the codec, the
+    // receiver / sender / RTX stream and the pipeline callbacks) lives in
+    // `detail::VideoPipeline` (`video_pipeline.hpp`).  It *borrows* the
+    // plugin slots and the state — it owns neither.
+    detail::VideoPipeline video_pipeline;
     detail::InboundState inbound_state;
     detail::SessionState session_state;
     detail::ScratchBuffers scratch;
@@ -385,14 +390,12 @@ struct NimRTCEngine::Impl {
     // See `engine_timeline_state.hpp` for the field-by-field rationale.
     detail::TimelineState timeline;
 
-    // ---- Outbound Sender Report state ----------------------------------
-    // The SR body reports the audio stream's sender info (RFC 3550
-    // §6.4.1); video joins via report blocks only while a video sender
-    // is active.  The SR timestamp itself lives in `TimelineState`.
-
+    // The outbound SR body reports the audio stream's sender info (RFC
+    // 3550 §6.4.1); video joins via report blocks only while a video
+    // sender is active.  The SR timestamp lives in `TimelineState`.
+    //
     // ---- Transport collaboration (A4b1) --------------------------------
     // Facade over the transport members above: references, no ownership.
     detail::TransportManager transport_manager{dtls, srtp, session, security, feedback};
 };
-
 }  // namespace nimrtc::engine

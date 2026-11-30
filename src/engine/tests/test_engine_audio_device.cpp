@@ -723,13 +723,21 @@ TEST_F(EngineAudioDevice, PalResolverMatchesModuleFactories) {
 TEST(EngineAudioDeviceRegistry, CategoryValuesUnchanged) {
     static_assert(static_cast<int>(Registrar::Category::kTransport) == 0);
     // The pre-existing device slot keeps its value...
-    static_assert(static_cast<int>(Registrar::Category::kVideoCapture) == 17);
-    // ...and the two new audio slots are appended before kBwe.
-    static_assert(static_cast<int>(Registrar::Category::kAudioSource) == 18);
-    static_assert(static_cast<int>(Registrar::Category::kAudioSink) == 19);
+    static_assert(static_cast<int>(Registrar::Category::kVideoCapture) == 19);
+    // ...and the two new audio slots are appended after the pre-existing
+    // ones, so no pre-existing category shifts.
+    static_assert(static_cast<int>(Registrar::Category::kAudioSource) == 34);
+    static_assert(static_cast<int>(Registrar::Category::kAudioSink) == 35);
     static_assert(static_cast<int>(Registrar::Category::kAudioSource) <
                   static_cast<int>(Registrar::Category::kAudioSink));
-    static_assert(static_cast<int>(Registrar::Category::kAudioSink) <
+    // The spec (`specs/slices/v1-audio-device-engine.md`, §"枚举值既不是外部
+    // 契约") requires that adding the audio slots leaves every pre-existing
+    // category's value untouched.  The audio slots are therefore *appended*
+    // at the end of the enum rather than inserted next to `kVideoCapture`:
+    // inserting them mid-enum would renumber `kBwe` and the fourteen
+    // categories after it.
+    static_assert(static_cast<int>(Registrar::Category::kBwe) == 20);
+    static_assert(static_cast<int>(Registrar::Category::kAudioSink) >
                   static_cast<int>(Registrar::Category::kBwe));
 }
 

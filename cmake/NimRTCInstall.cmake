@@ -117,7 +117,7 @@ set(_nimrtc_install_shorts
   session
   assembly
   datachannel
-  # v1-install-tree-module-closure (ADR-039): the DTMF module (engine
+  # v1-install-tree-module-closure (ADR-041): the DTMF module (engine
   # PRIVATE, session-capability plan D1) and the video bitrate-control /
   # capture modules (engine PRIVATE).  video_capture links
   # nimrtc::video_frame, so it must come before video_frame on the flat
@@ -136,7 +136,7 @@ set(_nimrtc_install_shorts
   # dynamic-load or "unavailable" stubs off their host), so the install
   # rule needs no platform branch.
   #
-  # v1-install-tree-module-closure (ADR-039): the H.265 / AV1 / VP9 codec
+  # v1-install-tree-module-closure (ADR-041): the H.265 / AV1 / VP9 codec
   # modules also link `nimrtc::nvcodec` (shared NVENC / NVDEC backends), so
   # they must come before nvcodec too — grouped with h264, alphabetical
   # among the codecs.
@@ -151,7 +151,7 @@ set(_nimrtc_install_shorts
   rtx
   video_pipeline
   video_sink
-  # v1-install-tree-module-closure (ADR-039): the render-clock module
+  # v1-install-tree-module-closure (ADR-041): the render-clock module
   # (engine PRIVATE, remote-desktop plan R3).  It follows video_sink exactly
   # as the engine groups it.
   video_sync
@@ -191,7 +191,34 @@ unset(_short)
 #
 # v1.2.0 (plan E7): `nimrtc_vendor_usrsctp` used to be listed here too; the
 # usrsctp vendor tree was removed with the usrsctp backend.
-foreach(_vtgt opus)
+#
+# `nimrtc_vendor_portaudio` is the same shape: the wrapper in
+# src/third_party/portaudio/CMakeLists.txt compiles upstream's sources
+# directly and has no upstream install() rules, so without it the bundle
+# ships `nimrtc_audio_device.lib` with no `Pa_*` symbols behind it, and a
+# downstream host linking `nimrtc::engine` fails with 14 unresolved
+# externals (the PortAudio public API: Pa_GetHostApiCount,
+# Pa_OpenStream, Pa_StartStream, ...).  The audio-device module links the
+# vendor target PRIVATE, so the archive belongs on the consumer's final
+# link line exactly like the other vendored archives.
+#
+# `nimrtc_vendor_dav1d` and `nimrtc_vendor_libsamplerate` are the same
+# shape again, and they were MISSING here until 2026-11-28:
+#
+#   - dav1d: the wrapper compiles upstream's sources directly (upstream
+#     ships a Meson build, not CMake), so it has no upstream install()
+#     rules.  Without it the bundle ships `nimrtc_av1.lib` -- which
+#     carries the dav1d decoder object -- with no `dav1d_*` symbols
+#     behind it, and a downstream host linking `nimrtc::engine` fails
+#     with 8 unresolved externals (dav1d_open, dav1d_data_create,
+#     dav1d_data_unref, dav1d_get_picture, dav1d_send_data,
+#     dav1d_default_settings, dav1d_close, dav1d_picture_unref).
+#   - libsamplerate: likewise compiled from upstream's sources by the
+#     wrapper, so likewise no upstream install() rules.  Without it the
+#     bundle's `nimrtc_audio_device.lib` misses 5 externals
+#     (src_new, src_delete, src_get_name, src_process, src_set_ratio).
+foreach(_vtgt opus nimrtc_vendor_portaudio nimrtc_vendor_dav1d
+               nimrtc_vendor_libsamplerate)
   if(TARGET "${_vtgt}")
     get_target_property(_vtype "${_vtgt}" TYPE)
     if(_vtype STREQUAL "STATIC_LIBRARY")
@@ -202,6 +229,17 @@ foreach(_vtgt opus)
   endif()
 endforeach()
 unset(_vtgt)
+
+# `yuv` is upstream libyuv's OWN archive name: the wrapper's NimRTC
+# target is INTERFACE and links upstream's `yuv` target (upstream
+# creates both `yuv` and `yuv_shared`, and the wrapper only wants the
+# static one).  The wrapper suppresses upstream's install() rules -- it
+# needs EXCLUDE_FROM_ALL on the upstream directory -- so without this
+# the bundle's `nimrtc_video_frame.lib` misses `I420Scale`.
+if(TARGET yuv)
+  install(TARGETS yuv
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+endif()
 
 # --- 2c. WebRTC APM prebuilt archives ----------------------------------------
 # The APM is prebuilt out-of-tree with Meson and has no upstream install()

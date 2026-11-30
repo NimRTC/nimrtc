@@ -104,13 +104,6 @@ struct TransportStatsProjector {
 
     // ---- Connectivity diagnostics (v1.4 plan Track N / N4) ----------------
 
-    /** The gathering phase, lower-cased: "new", "gathering" or
-     *  "complete".
-     *
-     *  The gathering phase is independent of the ICE agent's state (an
-     *  agent can be Connected while gathering is still running), so the
-     *  two state machines are spelled separately on the surface. */
-    static const char* ice_gathering_state_name(ice::GatheringState state) noexcept;
 
     /** The TURN transport the relayed path uses, lower-cased: "udp",
      *  "tcp" or "tls". */

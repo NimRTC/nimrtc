@@ -31,6 +31,7 @@
 
 设计决策与理由见只读 `docs/adr/ADR-028-ice-over-tcp-nimrtc-side.md`。
 
+
 **SDP munger 不需要改。** 只读 `src/modules/sdp/src/munger.cpp` 的
 「ICE candidates」那段是把 `m.candidates` 里的候选体**原样**写回
 （`out += "a=candidate:"; out += cand;`）。它从不过滤候选体。
@@ -46,6 +47,7 @@
 
 只读参考（**不得修改**）：
 - 只读 `docs/adr/ADR-028-ice-over-tcp-nimrtc-side.md` —— 本片的设计依据
+
 - 只读 `src/modules/raw_udp/src/udp_socket.cpp` —— TCP socket 照它的形状建
 - 只读 `src/engine/src/engine_signaling.cpp` —— 候选怎么进 SDP 的
 - 只读 `src/third_party/libjuice/src/src/ice.c` —— 只读参考：libjuice 的 UDP-only 事实

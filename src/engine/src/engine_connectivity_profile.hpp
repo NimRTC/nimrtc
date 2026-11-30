@@ -1,28 +1,26 @@
 /**
  * @file src/engine/src/engine_connectivity_profile.hpp
- * @brief PRIVATE engine collaborator: the connectivity profile (D6).
+ * @brief The connectivity profile: a named set of traversal defaults.
  *
- * The v1.4 plan Track D / D6 connectivity profile: a named set of policy
- * defaults for STUN / TURN / TCP fallback, carried on
- * `EngineConfig::connectivity_profile` (default "auto", which is *on*).
+ * Plan v1.4 D6.  A profile is **not** a configuration value the host
+ * has to spell out — it is a named set of *defaults* that the engine
+ * fills in for the keys the host left alone.  The host's explicit
+ * settings always win.
  *
- * This header is PRIVATE: it is not installed and no public header includes
- * it (Layout Invariant 4).
+ * ## Why the profile is a policy and not a seam value
  *
- * ## What the profile is — and is not
- *
- * The profile carries **policy defaults, not seam values** (spec
- * §接口约定 2): a key the host sets explicitly — the STUN server, the TURN
- * servers added through `add_turn_server()` — always wins over the
- * profile.  The profile only fills in the keys the host left unset.
- *
- * The templates live in `profiles/connectivity/connectivity-profiles.json`, which is
- * deliberately **not** on the engine's profile loading path and not
- * managed by `profiles/schema/` (spec §接口约定 3).  This file is the
- * engine-side resolution of the *same* three profiles; keeping the two in
- * lockstep is pinned by the slice's acceptance test.
+ * The obvious alternative — "the profile picks the STUN server and the
+ * TURN server" — is rejected because it would put *deployment detail*
+ * into a file that is supposed to describe a *kind of session*.  The
+ * profile says "STUN on"; the host says which server.  The one place
+ * the profile does carry a concrete address is the built-in default
+ * STUN server, and that is a deliberate exception (see
+ * `default_stun_server()`): a host that wants a server-reflexive
+ * candidate should not have to know the string `stun.l.google.com`,
+ * and a host that does know it overrides the profile anyway.
  */
-#pragma once
+#ifndef NIMRTC_ENGINE_ENGINE_CONNECTIVITY_PROFILE_HPP
+#define NIMRTC_ENGINE_ENGINE_CONNECTIVITY_PROFILE_HPP
 
 #include <cstdint>
 #include <string>
@@ -30,39 +28,70 @@
 
 namespace nimrtc::engine::detail {
 
-/** The built-in default STUN server the connectivity profiles fall back
- *  to when the host set no STUN server.  A well-known public STUN server
- *  (no credentials needed). */
-inline constexpr std::string_view kDefaultStunServerHost = "stun.l.google.com";
-inline constexpr std::uint16_t kDefaultStunServerPort = 19302;
-
-/** The policy defaults a connectivity profile name resolves to.
+/** One connectivity profile's defaults.
  *
- *  Mirrors one entry of `profiles/connectivity/connectivity-profiles.json`. */
+ *  The three fields are *intents*, not values:
+ *
+ *    - `stun` — gather server-reflexive candidates (RFC 8489);
+ *    - `turn_tls` — how eagerly to use TURN over TLS (RFC 6062);
+ *    - `tcp_fallback` — try TCP after UDP fails (RFC 6544,
+ *      RFC 8656 §12).
+ *
+ *  `turn_tls` has three spellings because "use TURN/TLS" is not a
+ *  single decision: `when_available` means "use it if the credentials
+ *  and the transport are there", `always` means "insist on it, and say
+ *  so when it is not available", and `never` means "plain TURN/UDP is
+ *  fine".
+ */
 struct ConnectivityProfile {
+    /** Whether to gather server-reflexive candidates. */
     bool stun = true;
-    /** "when_available" — TURN/TLS is preferred when the build can speak
-     *  it and the host asked for it; "always" — the profile insists on
-     *  TURN/TLS. */
-    std::string turn_tls = "when_available";
+
+    /** How eagerly to use TURN over TLS: "when_available" / "always" /
+     *  "never". */
+    std::string_view turn_tls = "when_available";
+
+    /** Whether to try TCP after UDP fails. */
     bool tcp_fallback = true;
 };
 
-/** Resolve a connectivity profile name to its policy defaults.
+/** The profile named by `name`, or the `"auto"` profile if the name is
+ *  unknown.
  *
- *  Recognized names: "auto", "conference", "remote-desktop".  An unknown
- *  name falls back to "auto" — the policy is never the reason a session
- *  fails (D6). */
+ *  An unknown name is **not** an error: a profile is a convenience, and
+ *  a typo should not stop a session from starting.  The caller is
+ *  expected to log the substitution. */
 ConnectivityProfile resolve_connectivity_profile(std::string_view name) noexcept;
 
-/** The STUN server the engine should configure, given the profile and the
- *  host's explicit STUN key.
+/** Whether `name` is a profile this build knows. */
+bool is_known_connectivity_profile(std::string_view name) noexcept;
+
+/** The built-in default STUN server.
+ *
+ *  A public STUN server, so that a session with no explicit
+ *  configuration still gets a server-reflexive candidate.  The engine
+ *  only uses it when the host left `EngineConfig::stun_server_host`
+ *  empty — a host that names its own server is unaffected.
+ *
+ *  When the server is unreachable the engine still works: the session
+ *  simply has no server-reflexive candidate, and N4's
+ *  `ice_failure_reason` says so.  A missing STUN server is a
+ *  *reported fact*, not a failure. */
+std::string_view default_stun_server() noexcept;
+
+/** The default STUN port (the IANA-assigned STUN port, RFC 8489 §9). */
+std::uint16_t default_stun_port() noexcept;
+
+/** The STUN server the engine should configure.
  *
  *  An explicit host STUN server always wins (the profile carries policy
  *  defaults, not seam values); the profile's default is used only when
  *  the host set none and the profile turns STUN on.  An empty host means
- *  "no STUN" (only possible when the profile turns STUN off — no built-in
- *  profile does). */
+ *  "no STUN" -- only possible when the profile turns STUN off, and no
+ *  built-in profile does.
+ *
+ *  This is the single place that decides the answer, so the engine
+ *  applies the profile and the host's explicit key in one step. */
 struct StunResolution {
     std::string host;
     std::uint16_t port = 0;
@@ -73,3 +102,5 @@ StunResolution resolve_stun_server(std::string_view profile,
                                    std::uint16_t explicit_port) noexcept;
 
 }  // namespace nimrtc::engine::detail
+
+#endif  // NIMRTC_ENGINE_ENGINE_CONNECTIVITY_PROFILE_HPP

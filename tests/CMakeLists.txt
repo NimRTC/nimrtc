@@ -2498,7 +2498,7 @@ target_link_libraries(test_registry_contract PRIVATE
 # symbol only exists when the module is compiled in.
 foreach(_mod opus h264 h265 av1 video_source video_sink video_pipeline
               video_capture audio_rx dtmf srtp vp9 video_bitrate_control
-              rd_input rd_qoe video_sync)
+              rd_input rd_qoe video_sync audio_device)
     if(TARGET nimrtc::${_mod})
         target_link_libraries(test_registry_contract PRIVATE nimrtc::${_mod})
     endif()
@@ -2583,7 +2583,7 @@ target_link_libraries(test_plugin_id_contract PRIVATE
 # only when it was actually built.
 foreach(_mod opus h264 h265 av1 video_source video_sink video_pipeline
               video_capture audio_rx dtmf srtp vp9 video_bitrate_control
-              rd_input rd_qoe video_sync)
+              rd_input rd_qoe video_sync audio_device)
     if(TARGET nimrtc::${_mod})
         target_link_libraries(test_plugin_id_contract PRIVATE nimrtc::${_mod})
     endif()
@@ -2908,6 +2908,64 @@ endif()
 nimrtc_copy_wolfssl_certs(test_engine_transport_stats)
 
 # ---------------------------------------------------------------------------
+# v1.4 plan N4 / D6 -- the connectivity diagnostics: the gathering
+# action's state, the candidate counts by type, the closed failure
+# vocabulary, and the TURN transport in use.
+#
+# The engine is driven through a fake ICE transport whose gathering
+# state, candidate list, nominated pair and TURN failure the test
+# controls, so every answer on the surface is one the test placed
+# there -- no handshake, no STUN server, no network.
+# ---------------------------------------------------------------------------
+add_executable(test_engine_connectivity_diagnostics
+    test_engine_connectivity_diagnostics.cpp)
+if(WIN32)
+    target_link_libraries(test_engine_connectivity_diagnostics PRIVATE ws2_32)
+elseif(APPLE)
+    target_link_libraries(test_engine_connectivity_diagnostics PRIVATE c++ pthread)
+else()
+    target_link_libraries(test_engine_connectivity_diagnostics PRIVATE atomic)
+endif()
+target_link_libraries(test_engine_connectivity_diagnostics PRIVATE
+    nimrtc::engine
+    nimrtc::ice
+    nimrtc::rtp
+    nimrtc::sdp
+    nimrtc::jb
+    nimrtc::audio3a
+    nimrtc::dtls_seam
+    nimrtc::sctp
+    nimrtc::raw_udp
+    nimrtc::transport
+    nimrtc::datachannel
+    nimrtc::net_feedback
+    nimrtc::web_transport
+    nimrtc::session
+    nimrtc::dtls
+    GTest::gtest_main)
+target_include_directories(test_engine_connectivity_diagnostics PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+  target_compile_definitions(test_engine_connectivity_diagnostics PRIVATE
+      _WIN32_WINNT=0x0601)
+endif()
+set_target_properties(test_engine_connectivity_diagnostics PROPERTIES
+    VS_LINK_LIBRARY_DEPENDENCIES TRUE)
+nimrtc_apply_options(test_engine_connectivity_diagnostics LENIENT)
+add_test(NAME test_engine_connectivity_diagnostics
+    COMMAND $<TARGET_FILE:test_engine_connectivity_diagnostics>)
+set_tests_properties(test_engine_connectivity_diagnostics PROPERTIES TIMEOUT 90)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_connectivity_diagnostics
+        PROPERTIES TIMEOUT 90
+        DISCOVERY_TIMEOUT 60)
+endif()
+nimrtc_copy_wolfssl_certs(test_engine_connectivity_diagnostics)
+
+# ---------------------------------------------------------------------------
 # v1.2.0 audio pipeline WP-9 — the cross-end capture timestamp of an
 # inbound audio frame (spec B-17).
 #
@@ -2951,6 +3009,27 @@ nimrtc_add_engine_test(test_engine_audio_loopback test_engine_audio_loopback.cpp
 # without a peer.
 # ---------------------------------------------------------------------------
 nimrtc_add_engine_test(test_engine_audio_send test_engine_audio_send.cpp)
+
+# ---------------------------------------------------------------------------
+# v1.4 D1 (ADR-040) -- the engine's audio-device plane.
+#
+# The engine resolves the capture / playback device through
+# `core::PluginRegistry` (never by naming the module -- Layout
+# Invariant 4), opens it, pumps the capture device into `send_audio()`
+# on the tick thread, writes the decoded PCM to the playback device,
+# and reports the device's *played-out* sample count to the 3A (the AEC
+# reference follows the device, not the hand-over).
+#
+# The device under test is the audio_device module's "synthetic"
+# backend: it needs no sound card, so the suite runs on CI.
+# ---------------------------------------------------------------------------
+if(NIMRTC_MODULE_AUDIO_DEVICE)
+nimrtc_add_engine_test(test_engine_audio_device_integration test_engine_audio_device_integration.cpp)
+# The engine links the WebTransport seam, which pulls in msquic.dll.
+# The DLL must sit next to the .exe before the gtest discovery probe
+# runs, or the probe fails with STATUS_DLL_NOT_FOUND (0xC0000135).
+nimrtc_copy_msquic_dll(test_engine_audio_device_integration)
+endif()
 
 # ---------------------------------------------------------------------------
 # The Q5 finding's second defect: the engine kept sending into a dead
@@ -3227,6 +3306,136 @@ add_test(NAME test_rtp_packetizer
 set_tests_properties(test_rtp_packetizer PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
     gtest_discover_tests(test_rtp_packetizer
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()
+
+# ---------------------------------------------------------------------------
+# v1.4 plan A3 — the engine's RTCP plane (`detail::RtcpProcessor`).
+#
+# The RTCP behaviour used to be spread over four engine translation
+# units with no named owner, and it could not be tested without a whole
+# `NimRTCEngine` (ICE + DTLS + SRTP).  It is now a collaborator whose
+# dependencies are injected, so the plane is driven directly here: no
+# engine, no transport, no crypto, and a *virtual* clock so the report
+# cadences are exercised without sleeping.
+#
+# The test asserts the promises the slice specification enumerates —
+# one test per promise — because a mechanical move fails in exactly one
+# way: a promise that was true of the old code quietly stops being true
+# of the new code, and nothing notices because the code still looks
+# right.
+#
+# Where the test checks the *bytes*, it checks them against the `rtp`
+# module's own builders and parsers: the module is the reference, the
+# collaborator is the thing under test.  The same shape
+# `test_rtp_packetizer` uses for the outbound half.
+#
+# The test compiles the engine's *private* header directory into its
+# include path (constraint L4).
+# ---------------------------------------------------------------------------
+add_executable(test_rtcp_processor
+    test_rtcp_processor.cpp
+    # The TU under test, compiled straight into the test — the
+    # collaborator is engine-private and the test is its unit test.
+    "${CMAKE_SOURCE_DIR}/src/engine/src/rtcp_processor.cpp")
+target_link_libraries(test_rtcp_processor PRIVATE
+    nimrtc::core
+    nimrtc::rtp
+    GTest::gtest_main)
+target_include_directories(test_rtcp_processor PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_rtcp_processor PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_rtcp_processor LENIENT)
+add_test(NAME test_rtcp_processor
+    COMMAND $<TARGET_FILE:test_rtcp_processor>)
+set_tests_properties(test_rtcp_processor PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_rtcp_processor
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()
+
+# ---------------------------------------------------------------------------
+# v1.4 plan A1 (ADR-025 Decision 4) — the engine's video plane.
+#
+# The video plane's *orchestration* used to live in `engine_media.cpp`,
+# in a 1329-line function that created and wired ten unrelated
+# subsystems in one body.  It now lives in `detail::VideoPipeline`
+# (`src/engine/src/video_pipeline.hpp`), whose dependencies are
+# *injected*: the plugin slots are borrowed and the engine-level actions
+# arrive as narrow callables.
+#
+# The test drives that collaborator directly — with fakes for the video
+# plugin seams — because that is the shape it has: a unit-testable
+# object with no engine, no ICE, no DTLS and no crypto behind it.  It
+# asserts one promise per test, so a promise that silently stopped
+# being true fails loudly instead of failing somewhere else.
+#
+# The collaborator's TU is compiled straight into the test (the same
+# shape `test_rtcp_processor` uses), and the test compiles the engine's
+# *private* header directory into its include path (constraint L4).
+# ---------------------------------------------------------------------------
+add_executable(test_engine_video_pipeline
+    test_engine_video_pipeline.cpp
+    # The TU under test, compiled straight into the test — the
+    # collaborator is engine-private and the test is its unit test.
+    "${CMAKE_SOURCE_DIR}/src/engine/src/video_pipeline.cpp"
+    # The collaborator's collaborators: the three policy/resolution
+    # helpers it calls into, and the feedback guard its `VideoState`
+    # holds by value.  They are engine-private TUs as well, so they
+    # are compiled here rather than pulled in from the engine library
+    # (which would drag the whole engine in).
+    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_device_policy.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_render_policy.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_feedback_guard.cpp")
+target_link_libraries(test_engine_video_pipeline PRIVATE
+    nimrtc::core
+    nimrtc::plugins
+    # The `nimrtc::video_frame` module: the collaborator's TU includes
+    # `<nimrtc/video_frame/frame.hpp>` (the concrete pixel-storage
+    # types), and the test builds a decoded frame with them.
+    nimrtc::video_frame
+    # The video SDP-attribute module: the collaborator's TU pulls in
+    # the engine's codec-config header, which names the fmtp parsers.
+    nimrtc::video_sdp_attributes
+    # The RTP module: the collaborator's TU pulls in the engine's
+    # scratch buffers (`engine_scratch.hpp`), and that header names
+    # `rtp::RtcpBlock` for the RTCP-demux scratch.  The module's
+    # headers are needed; its implementation is not.
+    nimrtc::rtp
+    GTest::gtest_main)
+target_include_directories(test_engine_video_pipeline PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_engine_video_pipeline PRIVATE _WIN32_WINNT=0x0601)
+endif()
+# The video-quality counters are an *optional* module, and the bridge
+# that reaches them (`video_stats_bridge.hpp`) compiles to no-ops when
+# it is absent.  The engine's `VideoState` embeds that bridge **by
+# value**, so the layout of `VideoState` differs between the two
+# configurations — the test and the collaborator must agree on it, or
+# the object layout is undefined.
+#
+# So the test follows the engine: when the module is active, the test
+# links it and carries the same definition the engine carries.
+if(NIMRTC_MODULE_VIDEO_STATS AND TARGET nimrtc::video_stats)
+    target_link_libraries(test_engine_video_pipeline PRIVATE nimrtc::video_stats)
+    target_compile_definitions(test_engine_video_pipeline PRIVATE
+        NIMRTC_HAS_VIDEO_STATS=1)
+endif()
+nimrtc_apply_options(test_engine_video_pipeline LENIENT)
+add_test(NAME test_engine_video_pipeline
+    COMMAND $<TARGET_FILE:test_engine_video_pipeline>)
+set_tests_properties(test_engine_video_pipeline PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_video_pipeline
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -3668,6 +3877,22 @@ if(NIMRTC_BUILD_TESTS)
         set_tests_properties(test_ci_ruleset PROPERTIES
             TIMEOUT 60
             LABELS "ci;guard")
+
+        # The *live*-ruleset half of the same guard
+        # (`tools/apply_ci_ruleset.py`) needs the network and a token, so
+        # it cannot be a ctest case -- but its `--self-test` is pure
+        # arithmetic over synthetic rulesets, and it pins the rule that
+        # matters most in CI: a field the API withheld is not a
+        # difference.  That self-test runs in the `docs / markdown
+        # links` leg; registering it here as well means a developer
+        # running `ctest` alone sees the same verdict CI does.
+        add_test(NAME test_apply_ci_ruleset_selftest
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tools/apply_ci_ruleset.py"
+                         --self-test)
+        set_tests_properties(test_apply_ci_ruleset_selftest PROPERTIES
+            TIMEOUT 60
+            LABELS "ci;guard")
     else()
         message(STATUS
             "Python3 interpreter not found — skipping the merge-gate guard "
@@ -3982,41 +4207,39 @@ if(NIMRTC_BUILD_TESTS)
 endif()
 
 # ---------------------------------------------------------------------------
-# v1-rtcp-processor-collaborator — the engine's RTCP behaviour
-# collaborator.
+# The v1-n5-turn-server acceptance file's own mutation test.
 #
-# The test compiles the engine's *private* header directory into its
-# include path, exactly as `test_rtp_packetizer` does.  That directory
-# is not installed and is not on the public surface (constraint L4).
+# The acceptance file is the only thing that verifies the STUN/TURN
+# client implementation in that slice.  An acceptance file whose
+# assertions cannot fail is worse than no acceptance file: it reads as
+# coverage.
+#
+# This re-introduces each defect the acceptance file claims to catch --
+# the three STUN/TURN protocol bugs from the 2026-11-20 handover list
+# (the RFC 3489 message-type layout, the REQUESTED-TRANSPORT protocol
+# byte, the XOR-RELAYED-ADDRESS family offset), the deployment defects
+# (the TLS listener on the plain port, the compose file used as a CI
+# prerequisite), and the attribute-padding defect -- and requires the
+# acceptance run to go RED.
+#
+# It needs `node` (preinstalled on every GitHub-hosted runner) and the
+# tree it copies.
 # ---------------------------------------------------------------------------
-add_executable(test_engine_rtcp_processor
-    test_engine_rtcp_processor.cpp
-    # The TUs under test, compiled straight into the test.  The
-    # collaborator is engine-private and the test is its unit test, so
-    # pulling the objects in directly is both simpler and more precise
-    # than linking the whole engine library (which would drag in the
-    # transport stack, the DTLS backend and the default-registrar
-    # table, none of which the test touches).  The feedback guard is
-    # compiled too: the processor composes it.
-    "${CMAKE_SOURCE_DIR}/src/engine/src/rtcp_processor.cpp"
-    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_feedback_guard.cpp")
-target_link_libraries(test_engine_rtcp_processor PRIVATE
-    nimrtc::core
-    nimrtc::rtp
-    GTest::gtest_main)
-target_include_directories(test_engine_rtcp_processor PRIVATE
-    "${CMAKE_SOURCE_DIR}/src/core/include"
-    "${CMAKE_SOURCE_DIR}/src/engine/src")
-if(WIN32)
-    target_compile_definitions(test_engine_rtcp_processor PRIVATE _WIN32_WINNT=0x0601)
-endif()
-nimrtc_apply_options(test_engine_rtcp_processor LENIENT)
-add_test(NAME test_engine_rtcp_processor
-    COMMAND $<TARGET_FILE:test_engine_rtcp_processor>)
-set_tests_properties(test_engine_rtcp_processor PROPERTIES TIMEOUT 30)
-if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_rtcp_processor
-        PROPERTIES TIMEOUT 30
-        DISCOVERY_TIMEOUT 10)
+if(NIMRTC_BUILD_TESTS)
+    find_program(NIMRTC_NODE_EXECUTABLE node)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(NIMRTC_NODE_EXECUTABLE AND Python3_Interpreter_FOUND)
+        add_test(NAME test_turn_server_acceptance_selftest
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tools/check_turn_server_acceptance_selftest.py")
+        set_tests_properties(test_turn_server_acceptance_selftest PROPERTIES
+            TIMEOUT 300
+            LABELS "ci;guard")
+    else()
+        message(STATUS
+            "node or python3 not found — skipping the TURN-server acceptance "
+            "mutation test (tools/check_turn_server_acceptance_selftest.py).  "
+            "CI runs it as a dedicated step.")
+    endif()
 endif()
 

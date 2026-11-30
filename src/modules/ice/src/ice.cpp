@@ -969,8 +969,6 @@ struct IceTransport::Impl {
                 }
             }
 
-            const std::int64_t now = now_us();
-
             // ---- Expiry check + fire + rearm (one critical section) --------
             //
             // Everything that touches the timer state is serialized by
@@ -978,9 +976,22 @@ struct IceTransport::Impl {
             // this tick can never be lost: it either completes before the
             // check (and is seen by it) or after the rearm (and clears the
             // flag set below).
+            //
+            // The clock is read *inside* the critical section, and so is
+            // the rearm.  Reading it outside would open a window: a
+            // notify_binding_received() that lands between the read and
+            // the lock acquisition would set the clock to T1 and clear the
+            // pending flag, and the tracker would then rearm to the *older*
+            // T0 and re-publish `consent_lost_fired_ = true`.  The clock
+            // would move backwards and the pending flag would come back up
+            // -- which is exactly the failure
+            // IceConsentFreshness.T5_NotifyDuringCallbackClearsPendingFlag
+            // exists to catch, and it is what made that test fail on the
+            // macOS arm64 runner (PR #195, run 46095260527).
             plugins::OnConsentLost cb_copy;
             {
                 std::lock_guard<std::mutex> lk(consent_mu_);
+                const std::int64_t now = now_us();
                 const std::int64_t last_us = last_binding_received_us_;
                 if (last_us == 0) continue;   // not yet primed
                 const std::int64_t age_us = now - last_us;
@@ -1221,36 +1232,6 @@ IceConfig::Mode IceTransport::resolved_mode() const noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// Connectivity diagnostics (v1.4 plan Track N / N4)
-// ---------------------------------------------------------------------------
-
-GatheringState IceTransport::gathering_state() const noexcept {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    // No agent means gathering has not started (the transport is not
-    // open).  Otherwise the module's own `gathering_done` flag — set by
-    // libjuice's gathering-done callback — is the source of the phase.
-    if (impl_->agent == nullptr) return GatheringState::New;
-    return impl_->gathering_done ? GatheringState::Complete
-                                 : GatheringState::Gathering;
-}
-
-std::optional<TurnTransport> IceTransport::turn_transport_used() const noexcept {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    return impl_->turn_transport_used_;
-}
-
-bool IceTransport::has_unsupported_turn_transport() const noexcept {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    return impl_->unsupported_turn_transport_;
-}
-
-bool IceTransport::turn_credentials_rejected() const noexcept {
-    // The process-wide latch is cleared by open()/restart() when a fresh
-    // gathering round starts, so this answers "did a configured TURN
-    // server reject our credentials during the current gathering round?".
-    return g_turn_auth_rejected.load(std::memory_order_acquire);
-}
-
 void IceTransport::set_local_port_range(std::uint16_t begin, std::uint16_t end) noexcept {
     impl_->config.local_port_range_begin = begin;
     impl_->config.local_port_range_end   = end;
@@ -1828,6 +1809,31 @@ IceTransport::gathered_local_candidates() const noexcept {
     return out;
 }
 
+std::string_view IceTransport::gathering_state() const noexcept {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    // The collection's own state, kept separate from the agent's state
+    // machine: an agent can be `connected` while a reflexive candidate is
+    // still arriving (RFC 8445 §5.1.1.5).
+    if (impl_->gathering_done) return "complete";
+    if (impl_->state == plugins::IceState::Gathering) return "gathering";
+    // The agent is gathering before it says so in its state machine: the
+    // candidates start arriving as soon as the agent is created.
+    if (!impl_->local_candidates.empty()) return "gathering";
+    return "new";
+}
+
+std::string_view IceTransport::turn_failure_reason() const noexcept {
+    if (!impl_->agent) return {};
+    switch (juice_get_turn_failure(impl_->agent)) {
+        case JUICE_TURN_FAILURE_UNAUTHORIZED: return "credentials-rejected";
+        case JUICE_TURN_FAILURE_STALE_NONCE:  return "stale-nonce";
+        case JUICE_TURN_FAILURE_TRANSPORT:    return "transport-unavailable";
+        case JUICE_TURN_FAILURE_ALLOCATE:     return "allocate-refused";
+        case JUICE_TURN_FAILURE_NONE:         break;
+    }
+    return {};
+}
+
 bool IceTransport::wait_for_gathering(int timeout_ms) noexcept {
     if (!impl_->agent) return false;
     std::unique_lock<std::mutex> lk(impl_->mu);
@@ -1865,28 +1871,6 @@ plugins::IICETransport* IceTransportFactory::create_ice() const {
 }
 
 // ---------------------------------------------------------------------------
-// Connectivity diagnostics — the module facts behind the N4 statistics.
-//
-// The engine holds its ICE transport through the `plugins::IICETransport`
-// seam and never casts it at the engine layer (a documented invariant in
-// engine_impl.hpp).  The four facts below are concrete-module knowledge
-// the seam does not carry, so this free function — the *only* engine-facing
-// downcast — resolves them.  A foreign `IICETransport` implementation
-// reports nothing rather than guessing.
-// ---------------------------------------------------------------------------
-
-IceConnectivityDiagnostics
-connectivity_diagnostics_of(const plugins::IICETransport& t) noexcept {
-    IceConnectivityDiagnostics out;
-    const auto* ice = dynamic_cast<const IceTransport*>(&t);
-    if (ice == nullptr) return out;   // not one of ours — no module facts
-    out.gathering                 = ice->gathering_state();
-    out.turn_transport_used       = ice->turn_transport_used();
-    out.turn_transport_unsupported = ice->has_unsupported_turn_transport();
-    out.turn_credentials_rejected = ice->turn_credentials_rejected();
-    return out;
-}
-
 // ---------------------------------------------------------------------------
 // Public registration entry point — replaces the anonymous-namespace static
 // registrar that MSVC strips from static libraries (same workaround as

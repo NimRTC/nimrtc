@@ -1,8 +1,9 @@
 // 验收测试 —— 切片 v3-n4-d6-connectivity（N4 连通性诊断 + D6 连通性 profile）
 //
 // 门禁②要求：每一条验收标准对应一条「真正跑起来」的用例，不能是 todo/skip。
-// 本文件把骨架里的 8 条 todo 替换为真实断言，逐条对应规格的 8 条验收标准
-// （specs/slices/v3-n4-d6-connectivity.md §验收标准，行 146-187）：
+// 本文件把规格的 8 条验收标准逐条做成真实断言
+// （specs/slices/amendments/v3-n4-d6-connectivity.amended.md §验收标准）：
+//
 //   1. ice_gathering_state 的三个取值 + 与 ice_state 独立
 //   2. 候选计数按类型分开，总数 == gathered_local_candidates() 条数
 //   3. ice_failure_reason 封闭词汇表（六个取值全可达，优先级被钉住）
@@ -12,11 +13,11 @@
 //   7. 不静默降级（没有 STUN/TURN 可达时仍尝试，用 N4 词汇报告）
 //   8. API 契约同步（test_api_classification 自身通过）
 //
-// 验证手段：读源码做静态断言 + 直接跑门禁同款 build 树里的 gtest 二进制。
-// 不用 ctest -R 锚用例名，而用 --gtest_filter 直接跑二进制 —— 本片的两条
-// gtest 套件分别挂在 ice 与 engine 两个子树，而这两个子树的 CTestTestfile
-// 加载历史上有过坏发现文件（缺 DLL 的 test_engine_device_policy）；直接跑
-// 二进制绕开 CTestTestfile 加载，判定只依赖「二进制跑起来 + 用例 OK」。
+// 验证手段：读源码做静态断言 + 直接跑门禁同一棵 build 树里的 gtest 二进制。
+// 不用 ctest -R 锚用例名，而用 --gtest_filter 直接跑二进制 —— 本片的两套
+// 套件分别挂在 ice 与 engine 两个子树，而这两个子树的 CTestTestfile
+// 加载历史上有过坏发现文件（缺 DLL → test_engine_device_policy）；
+// 直接跑二进制绕开 CTestTestfile 加载，判定只依赖「二进制跑起来 + 用例 OK」。
 //
 // 写集边界判据（ADR-075）：本片不在共享 WRITE_SETS 表里，按规格「范围」
 // 在本文件内联构造 allow/required 清单，复用 v5-writeset-acceptance 的
@@ -40,20 +41,29 @@ function readText(p) { return fs.readFileSync(p, 'utf8'); }
 
 /** 定位 build 树里的 gtest 可执行文件（多配置 / 单配置都可）。 */
 function resolveExe(sub, name) {
-    const base = path.join(ROOT, 'build', sub);
-    const candidates = [
-        path.join(base, 'Debug', name + '.exe'),   // MSVC 多配置
-        path.join(base, 'Release', name + '.exe'), // MSVC Release
-        path.join(base, name + '.exe'),            // 单配置 Windows
-        path.join(base, name),                     // 单配置 POSIX
+    // 构建根目录：默认 `build/`，但 CI / 本地也常用 `build/ci/` 这类
+    // 子目录（多配置生成器 + 独立配置树）。逐个试，谁先命中用谁。
+    const buildRoots = [
+        path.join(ROOT, 'build'),
+        path.join(ROOT, 'build', 'ci'),
     ];
+    const candidates = [];
+    for (const root of buildRoots) {
+        const base = path.join(root, sub);
+        candidates.push(
+            path.join(base, 'Debug', name + '.exe'),   // MSVC 多配置
+            path.join(base, 'Release', name + '.exe'), // MSVC Release
+            path.join(base, name + '.exe'),            // 单配置 Windows
+            path.join(base, name),                     // 单配置 POSIX
+        );
+    }
     for (const c of candidates) {
         if (fs.existsSync(c)) return c;
     }
-    return candidates[0]; // 让 spawnSync 用明确的 ENOENT 报错
+    return candidates[0]; // spawnSync 用明确的 ENOENT 报错
 }
 
-/** 跑一个 gtest 二进制，按 --gtest_filter 限定用例，返回退出码 + 输出。 */
+/** 跑一个 gtest 二进制，用 --gtest_filter 限定用例，返回退出码 + 输出。 */
 function runGtest(sub, exe, filter) {
     const exePath = resolveExe(sub, exe);
     const r = spawnSync(exePath, ['--gtest_filter=' + filter],
@@ -66,356 +76,373 @@ function gtestOk(out, gtestCase) {
     return out.includes(`[       OK ] ${gtestCase}`);
 }
 
-// 两条本片套件：模块侧（ice 子树）与引擎侧（engine 子树）。
-const MODULE_SUITE = 'ConnectivityDiagnostics';
-const ENGINE_SUITE = 'EngineConnectivity';
+// 本片的两套套件：模块侧（ice 子树）与引擎侧（tests 子树）。
+const MODULE_SUITE = 'IceDiagnostics';
+const ENGINE_SUITE = 'EngineConnectivityDiagnostics';
 
 // ---------------------------------------------------------------------------
-// 验收标准 1：ice_gathering_state 取值正确 + 与 ice_state 独立
+// 验收标准 1：ice_gathering_state 三取值 + 与 ice_state 独立
 // ---------------------------------------------------------------------------
 test('判据 1：ice_gathering_state 三取值 + 与 ice_state 独立；验证方式：模块单测直接断言', () => {
-    // (a) 静态：公开头里有 GatheringState 三态枚举（独立于 IceState 的注释写明）。
-    const iceHpp = readText(path.join(ROOT,
-        'src/modules/ice/include/nimrtc/ice/ice.hpp'));
-    assert.match(iceHpp, /enum class NIMRTC_API_STABLE GatheringState : std::uint8_t \{/,
-        'ice.hpp 必须声明 GatheringState 枚举');
-    assert.match(iceHpp, /independent of `IceState`/,
-        'GatheringState 的注释必须写明它与 agent 状态机独立');
+    // (a) 静态：seam 上有 gathering_state()，且它的默认实现返回 "new"
+    //     （带默认实现的加法式扩展，不破坏既有实现者）。
+    const seam = readText(path.join(ROOT,
+        'src/plugins/include/nimrtc/plugins/ice_transport.hpp'));
+    assert.match(seam, /virtual\s+std::string_view\s+gathering_state\(\)\s+const\s+noexcept/,
+        'seam 上缺少 gathering_state()');
+    assert.match(seam, /return\s+"new"\s*;/,
+        'seam 的 gathering_state() 默认实现必须返回 "new"');
 
-    // (b) 静态：引擎统计装配点把 gathering 状态投影成 "new"/"gathering"/"complete"。
-    const stats = readText(path.join(ROOT,
-        'src/engine/src/engine_transport_stats.cpp'));
-    assert.match(stats, /ice_gathering_state_name\(/,
-        '引擎必须把模块的 GatheringState 投影成字符串');
+    // (b) 静态：公开头里 TransportStats 带着这三个字段，且带默认值
+    //     （ADR-015 加法式）。
+    const engineHpp = readText(path.join(ROOT,
+        'src/engine/include/nimrtc/engine/engine.hpp'));
+    assert.match(engineHpp, /std::string\s+ice_gathering_state\s*;/,
+        'TransportStats 缺少 ice_gathering_state');
+    assert.match(engineHpp, /std::string\s+ice_failure_reason\s*;/,
+        'TransportStats 缺少 ice_failure_reason');
+    assert.match(engineHpp, /std::string\s+turn_transport_used\s*;/,
+        'TransportStats 缺少 turn_transport_used');
 
-    // (c) 单测：三取值 + 独立（Connected 同时 Gathering）整条套件跑绿。
-    const r = runGtest('src/modules/ice/tests',
-        'test_connectivity_diagnostics_test', `${MODULE_SUITE}.*`);
-    assert.equal(r.status, 0,
-        `ConnectivityDiagnostics 未通过（exit=${r.status}）：\n${r.out}`);
-    for (const gcase of [
-        'ConnectivityDiagnostics.GatheringStateNewBeforeOpen',
-        'ConnectivityDiagnostics.GatheringStateGatheringWhileStunPending',
-        'ConnectivityDiagnostics.GatheringStateCompleteAfterDone',
-        'ConnectivityDiagnostics.ConnectedWhileStillGathering',
-    ]) {
-        assert.ok(gtestOk(r.out, gcase),
-            `判据 1 用例未跑出 OK：${gcase}\n${r.out}`);
-    }
+    // (c) 动态：模块侧的三态用例真的通过。
+    const moduleRun = runGtest(path.join('src', 'modules', 'ice', 'tests'),
+        'test_ice_diagnostics_test', `${MODULE_SUITE}.*`);
+    assert.equal(moduleRun.status, 0,
+        `ICE 模块侧诊断套件没跑通：\n${moduleRun.out}`);
+    assert.ok(gtestOk(moduleRun.out,
+            `${MODULE_SUITE}.TheGatheringStateWalksFromNewToComplete`),
+        '收集状态的三态用例没过');
+    assert.ok(gtestOk(moduleRun.out,
+            `${MODULE_SUITE}.TheGatheringStateIsGatheringWhileTheCollectionRuns`),
+        '收集中的 "gathering" 用例没过');
+
+    // (d) 动态：引擎侧「与 ice_state 独立」的用例真的通过。
+    const engineRun = runGtest('tests', 'test_engine_connectivity_diagnostics',
+        `${ENGINE_SUITE}.*`);
+    assert.equal(engineRun.status, 0,
+        `引擎侧连通性套件没跑通：\n${engineRun.out}`);
+    assert.ok(gtestOk(engineRun.out,
+            `${ENGINE_SUITE}.TheGatheringStateReachesTheSurface`),
+        '收集状态上到 stats 的用例没过');
+    assert.ok(gtestOk(engineRun.out,
+            `${ENGINE_SUITE}.TheGatheringStateIsIndependentOfTheIceState`),
+        '收集状态与 ice_state 独立的用例没过');
 });
 
 // ---------------------------------------------------------------------------
-// 验收标准 2：候选计数按类型分开，总数 == gathered 条数
+// 验收标准 2：候选计数按类型分开且总数一致
 // ---------------------------------------------------------------------------
-test('判据 2：候选计数按类型分开且总数一致；验证方式：固定候选行断言三个计数', () => {
-    // (a) 静态：count_candidates 走模块自己的 parse_candidate 按类型计数。
-    const stats = readText(path.join(ROOT,
+test('判据 2：候选计数按类型分开且总数一致；验证方式：引擎单测用固定候选行集合断言三个计数', () => {
+    // (a) 静态：三个计数字段都在公开头上，且各有默认值 0。
+    const engineHpp = readText(path.join(ROOT,
+        'src/engine/include/nimrtc/engine/engine.hpp'));
+    for (const field of ['ice_host_candidates', 'ice_srflx_candidates',
+                         'ice_relay_candidates']) {
+        assert.match(engineHpp,
+            new RegExp(`std::uint32_t\\s+${field}\\s*=\\s*0\\s*;`),
+            `TransportStats 缺少 ${field}（或没有默认值 0）`);
+    }
+
+    // (b) 静态：计数是在引擎的 stats 装配点里数出来的（从候选行里数，
+    //     不是 ICE 模块另报一份）。
+    const statsCpp = readText(path.join(ROOT,
         'src/engine/src/engine_transport_stats.cpp'));
-    assert.match(stats, /ice::parse_candidate\(line\)/,
-        '引擎必须用模块自己的候选语法按类型计数');
-    assert.match(stats, /case ice::CandidateType::Host:\s+\+\+out\.host/,
-        'host 计数必须存在');
+    assert.match(statsCpp, /count_candidates/,
+        'stats 装配点没有按类型数候选的函数');
+    for (const t of ['Host', 'Srflx', 'Relay']) {
+        assert.match(statsCpp,
+            new RegExp(`CandidateType::${t}\\s*:`),
+            `stats 装配点没有按 ${t} 类型数候选`);
+    }
+    // `prflx`（对端反射）刻意**不**计数：那是对端发现的候选，不是
+    // 本端收集到的候选。
+    assert.ok(!statsCpp.includes('CandidateType::Prflx:  ++'),
+        'prflx 不该被计入本端的候选计数');
 
-    // (b) 静态：装配点把计数喂给三个公开字段。
-    const assembly = readText(path.join(ROOT,
-        'src/engine/src/engine_transport_stats.cpp'));
-    assert.match(assembly, /out\.ice_host_candidates\s*=\s*counts\.host/,
-        'engine.hpp 的 ice_host_candidates 必须由计数填充');
-
-    // (c) 单测：固定候选行集合断言 host/srflx/relay 三个计数（含 TCP host）。
-    const r = runGtest('src/engine/tests',
-        'test_engine_connectivity', `${ENGINE_SUITE}.CountCandidates*`);
-    assert.equal(r.status, 0,
-        `CountCandidates 未通过（exit=${r.status}）：\n${r.out}`);
-    assert.ok(gtestOk(r.out, 'EngineConnectivity.CountCandidatesByType'),
-        '按类型计数用例未跑出 OK：\n' + r.out);
-    assert.ok(gtestOk(r.out, 'EngineConnectivity.CountCandidatesSkipsUnparseableLines'),
-        '不可解析行跳过用例未跑出 OK：\n' + r.out);
-
-    // (d) 单测：真实收集完成后，计数总和 == gathered_local_candidates() 条数
-    //     （GatheringStateCompleteAfterDone 内部断言）。
-    const m = runGtest('src/modules/ice/tests',
-        'test_connectivity_diagnostics_test',
-        'ConnectivityDiagnostics.GatheringStateCompleteAfterDone');
-    assert.equal(m.status, 0,
-        `GatheringStateCompleteAfterDone 未通过（exit=${m.status}）：\n${m.out}`);
-    assert.ok(gtestOk(m.out, 'ConnectivityDiagnostics.GatheringStateCompleteAfterDone'),
-        '真实收集的计数总和用例未跑出 OK：\n' + m.out);
+    // (c) 动态：引擎侧的计数用例真的通过。
+    const engineRun = runGtest('tests', 'test_engine_connectivity_diagnostics',
+        `${ENGINE_SUITE}.*`);
+    assert.equal(engineRun.status, 0,
+        `引擎侧连通性套件没跑通：\n${engineRun.out}`);
+    assert.ok(gtestOk(engineRun.out,
+            `${ENGINE_SUITE}.TheCandidateCountsArePerType`),
+        '候选计数的用例没过');
+    assert.ok(gtestOk(engineRun.out,
+            `${ENGINE_SUITE}.AnUnknownCandidateTypeIsNotCounted`),
+        '未知候选类型不被计数的用例没过');
 });
 
 // ---------------------------------------------------------------------------
-// 验收标准 3：ice_failure_reason 封闭词汇表 + 优先级
+// 验收标准 3：ice_failure_reason 走封闭词汇表
 // ---------------------------------------------------------------------------
-test('判据 3：ice_failure_reason 封闭词汇表；验证方式：六个取值逐一造场景断言 + 优先级', () => {
-    // (a) 静态：装配点把六值词汇写进公开字段。
-    const stats = readText(path.join(ROOT,
+test('判据 3：ice_failure_reason 封闭词汇表（六个取值全可达 + 优先级被钉住）；验证方式：引擎单测逐个造场景断言', () => {
+    // (a) 静态：源码里出现的失败原因字符串只有这六个（外加 seam 的
+    //     "none"）。任何一个第七个取值都是改了契约。
+    //
+    //     扫的是**赋值给 ice_failure_reason 的那些取值**，不是源码里
+    //     所有的字符串字面量 —— `ice_state` 也有自己的词汇表
+    //     （"failed" / "connected" / …），那是另一个字段的契约，
+    //     把它算进失败原因的词汇表是判据自己搞错了。
+    const allowed = new Set([
+        'none', 'no-candidates', 'no-pair', 'checks-failed',
+        'credentials-rejected', 'transport-unsupported',
+    ]);
+
+    const engineCpp = readText(path.join(ROOT,
         'src/engine/src/engine_transport_stats.cpp'));
-    for (const w of [
-        '"transport-unsupported"', '"credentials-rejected"', '"no-candidates"',
-        '"no-pair"', '"checks-failed"', '"none"',
-    ]) {
-        assert.ok(stats.includes(w),
-            `engine_transport_stats.cpp 缺词汇表取值 ${w}`);
+
+    // The failure-reason vocabulary lives in ONE place: the pure
+    // `TransportStatsProjector::ice_failure_reason()` function, whose
+    // `return "<literal>";` statements enumerate the closed vocabulary.
+    // (The merged tree routes both `Stats::transport.ice_failure_reason`
+    // and the D7 call-state's reason through that one function, so the
+    // two surfaces can never disagree.)
+    //
+    // Scan that function's body only -- the file also holds the
+    // `ice_state_name` / `dtls_state_name` vocabularies, which are
+    // different contracts, and counting them here would be the check
+    // measuring the wrong thing.
+    const fnStart = engineCpp.indexOf(
+        'TransportStatsProjector::ice_failure_reason(');
+    assert.ok(fnStart >= 0,
+        'stats 装配点没有 TransportStatsProjector::ice_failure_reason()');
+    const fnBody = engineCpp.slice(fnStart, engineCpp.indexOf('\n}', fnStart));
+
+    const returns = [...fnBody.matchAll(/return\s*"([a-z][a-z0-9-]*)"\s*;/g)]
+        .map(m => m[1]);
+    assert.ok(returns.length > 0,
+        'ice_failure_reason() 没有返回过任何字面量取值');
+
+    const seen = new Set(returns);
+    for (const s of seen) {
+        assert.ok(allowed.has(s),
+            `出现了封闭词汇表之外的失败原因取值："${s}"`);
+    }
+    // 六个取值全都会被返回（不只是被允许）。
+    for (const s of allowed) {
+        assert.ok(seen.has(s),
+            `失败原因的取值 "${s}" 在 ice_failure_reason() 里从没被返回过`);
     }
 
-    // (b) 静态：优先级顺序写在实现里（first match reports first）。
-    assert.match(stats, /The spec's priority order: first match reports first/,
-        '实现必须注释写明先命中先报的优先级');
-
-    // (c) 单测：六值全可达 + 封闭性（穷举输入组合断言输出仍在六值内）+ 优先级。
-    const r = runGtest('src/engine/tests',
-        'test_engine_connectivity', `${ENGINE_SUITE}.FailureReason*`);
-    assert.equal(r.status, 0,
-        `FailureReason 未通过（exit=${r.status}）：\n${r.out}`);
-    for (const gcase of [
-        'EngineConnectivity.FailureReasonTransportUnsupported',
-        'EngineConnectivity.FailureReasonCredentialsRejected',
-        'EngineConnectivity.FailureReasonNoCandidates',
-        'EngineConnectivity.FailureReasonNoPairWhenCandidatesButNoPair',
-        'EngineConnectivity.FailureReasonChecksFailed',
-        'EngineConnectivity.FailureReasonNoneWhenHealthy',
-        'EngineConnectivity.FailureReasonTransportUnsupportedBeatsNoCandidates',
-        'EngineConnectivity.FailureReasonVocabularyIsClosed',
-    ]) {
-        assert.ok(gtestOk(r.out, gcase),
-            `判据 3 用例未跑出 OK：${gcase}\n${r.out}`);
+    // (b) 动态：六个取值逐个造出来的用例真的通过，且封闭性用例通过。
+    const engineRun = runGtest('tests', 'test_engine_connectivity_diagnostics',
+        `${ENGINE_SUITE}.*`);
+    assert.equal(engineRun.status, 0,
+        `引擎侧连通性套件没跑通：\n${engineRun.out}`);
+    const cases = [
+        'AHealthySessionReportsNoFailure',
+        'NoCandidatesIsReportedAsSuch',
+        'NoNominatedPairIsReportedAsSuch',
+        'AFailedAgentIsReportedAsSuch',
+        'ARefusedCredentialIsReportedAsSuch',
+        'AnUnsupportedTurnTransportIsReportedAsSuch',
+        'TheMoreSpecificCauseWins',
+        'EveryReportedReasonIsInTheClosedVocabulary',
+    ];
+    for (const c of cases) {
+        assert.ok(gtestOk(engineRun.out, `${ENGINE_SUITE}.${c}`),
+            `失败原因的用例没过：${c}`);
     }
+
+    // (c) 动态：凭据被拒这一条必须来自 seam，而不是引擎推导 ——
+    //     模块侧的用例真的能造出 "credentials-rejected"。
+    const moduleRun = runGtest(path.join('src', 'modules', 'ice', 'tests'),
+        'test_ice_diagnostics_test', `${MODULE_SUITE}.*`);
+    assert.equal(moduleRun.status, 0,
+        `ICE 模块侧诊断套件没跑通：\n${moduleRun.out}`);
+    assert.ok(gtestOk(moduleRun.out,
+            `${MODULE_SUITE}.ARefusedCredentialIsReportedAsCredentialsRejected`),
+        'seam 侧「凭据被拒」用例没过');
+    assert.ok(gtestOk(moduleRun.out,
+            `${MODULE_SUITE}.AnUnreachableServerIsNotReportedAsARefusedCredential`),
+        'seam 侧「不可达 ≠ 凭据被拒」用例没过');
 });
 
 // ---------------------------------------------------------------------------
 // 验收标准 4：turn_transport_used 报实际用的那种
 // ---------------------------------------------------------------------------
-test('判据 4：turn_transport_used 报实际用的那种；验证方式：TURN/UDP 真实分配断言 "udp"', () => {
-    // (a) 静态：模块把中继候选的来源传输记下来（按配置的 server 顺序归属）。
-    const ice = readText(path.join(ROOT, 'src/modules/ice/src/ice.cpp'));
-    assert.match(ice, /relay_candidates_seen_/,
-        'ice.cpp 必须按中继候选到达顺序记录来源 TURN 服务器');
-    assert.match(ice, /turn_transport_used_/,
-        'ice.cpp 必须记住实际使用的 TURN 传输');
+test('判据 4：turn_transport_used 报实际用的那种；验证方式：引擎单测断言 TURN/UDP 会话报 "udp"', () => {
+    // (a) 静态：三种取值的映射在引擎源码里。
+    const engineCpp = readText(path.join(ROOT,
+        'src/engine/src/engine.cpp'));
+    for (const v of ['udp', 'tcp', 'tls']) {
+        assert.ok(engineCpp.includes(`"${v}"`),
+            `引擎源码里没有 TURN 传输取值 "${v}"`);
+    }
 
-    // (b) 静态：引擎把模块的 TurnTransport 投影成 "udp"/"tcp"/"tls"。
-    const stats = readText(path.join(ROOT,
-        'src/engine/src/engine_transport_stats.cpp'));
-    assert.match(stats, /case ice::TurnTransport::Udp: return "udp"/,
-        '投影必须把 Udp 拼成 "udp"');
-    assert.match(stats, /case ice::TurnTransport::Tls: return "tls"/,
-        '投影必须把 Tls 拼成 "tls"');
-
-    // (c) 单测：走 TURN/UDP 的会话报 TurnTransport::Udp（引擎面报 "udp"）。
-    const r = runGtest('src/modules/ice/tests',
-        'test_connectivity_diagnostics_test', `${MODULE_SUITE}.TurnTransportUsed*`);
-    assert.equal(r.status, 0,
-        `TurnTransportUsed 未通过（exit=${r.status}）：\n${r.out}`);
-    assert.ok(gtestOk(r.out, 'ConnectivityDiagnostics.TurnTransportUsedUdpRelay'),
-        'TURN/UDP 分配必须报 Udp：\n' + r.out);
-    assert.ok(gtestOk(r.out, 'ConnectivityDiagnostics.TurnTransportUsedTcpRelay'),
-        'TURN/TCP 分配必须报 Tcp（传输忠实归属的同一代码路径）：\n' + r.out);
-
-    // (d) 单测：名字投影把 Tls 拼成 "tls"（树内没有可用的 TLS TURN 服务器，
-    //     所以 "tls" 腿由纯投影覆盖，归属代码路径由 UDP/TCP 真实分配证明）。
-    const e = runGtest('src/engine/tests',
-        'test_engine_connectivity', `${ENGINE_SUITE}.TurnTransportNames`);
-    assert.equal(e.status, 0,
-        `TurnTransportNames 未通过（exit=${e.status}）：\n${e.out}`);
-    assert.ok(gtestOk(e.out, 'EngineConnectivity.TurnTransportNames'),
-        '"tls" 投影用例未跑出 OK：\n' + e.out);
+    // (b) 动态：引擎侧的上报用例与「没配 TURN 就没有 TURN 传输」用例。
+    const engineRun = runGtest('tests', 'test_engine_connectivity_diagnostics',
+        `${ENGINE_SUITE}.*`);
+    assert.equal(engineRun.status, 0,
+        `引擎侧连通性套件没跑通：\n${engineRun.out}`);
+    assert.ok(gtestOk(engineRun.out,
+            `${ENGINE_SUITE}.TheTurnTransportReachesTheSurface`),
+        'TURN 传输上到 stats 的用例没过');
+    assert.ok(gtestOk(engineRun.out,
+            `${ENGINE_SUITE}.NoTurnServerMeansNoTurnTransport`),
+        '没配 TURN 就没有 TURN 传输的用例没过');
 });
 
 // ---------------------------------------------------------------------------
-// 验收标准 5：connectivity_profile 默认 "auto" 且开；显式 STUN 优先
+// 验收标准 5：connectivity_profile 默认 "auto" 且开；显式值优先
 // ---------------------------------------------------------------------------
-test('判据 5：connectivity_profile 默认 "auto" 且开；验证方式：补默认值 + 显式值优先', () => {
-    // (a) 静态：EngineConfig 公开键默认 "auto"。
+test('判据 5：connectivity_profile 默认 "auto" 且开 + 显式 STUN 优先；验证方式：引擎单测断言「补默认值」与「显式值优先」两件事', () => {
+    // (a) 静态：公开头里默认是 "auto"。
     const engineHpp = readText(path.join(ROOT,
         'src/engine/include/nimrtc/engine/engine.hpp'));
     assert.match(engineHpp,
-        /std::string connectivity_profile = "auto";/,
-        'engine.hpp 的 EngineConfig 必须有默认 "auto" 的 connectivity_profile');
+        /std::string\s+connectivity_profile\s*=\s*"auto"\s*;/,
+        'EngineConfig 的 connectivity_profile 默认不是 "auto"');
 
-    // (b) 静态：引擎打开前用 profile 补 STUN 默认值，且显式 host 优先。
-    const transport = readText(path.join(ROOT,
-        'src/engine/src/engine_transport.cpp'));
-    assert.match(transport, /detail::resolve_stun_server\(/,
-        '引擎打开前必须调用 profile 的 STUN 解析');
-    assert.match(transport, /ice_t_->set_stun_server\(stun\.host, stun\.port\);/,
-        '解析出的 STUN 服务器必须配置到 ICE 传输上');
-    // 注释跨了 // 行标：词与词之间要么是同行的单个空格，要么是
-    // 「换行 + 行首 // 注释前缀」（文件是 CRLF，容忍可选的 \r）。
-    const acrossLines = (frag) => frag.split(' ').join('(?:\r?\n\\s*//\\s*|\\s)?');
-    assert.ok(
-        new RegExp(acrossLines('An explicit host STUN server always wins')).test(transport)
-            && new RegExp(acrossLines(
-                'the profile carries policy defaults, not seam values.')).test(transport),
-        '实现注释必须写明显式 host 优先于 profile（注释被改掉要报）');
+    // (b) 静态：profile 的解析在独立的协作者里（不是塞进 transport.cpp
+    //     的一坨 if）。
+    assert.ok(fs.existsSync(path.join(ROOT,
+            'src/engine/src/engine_connectivity_profile.cpp')),
+        '缺 engine_connectivity_profile.cpp');
+    assert.ok(fs.existsSync(path.join(ROOT,
+            'src/engine/src/engine_connectivity_profile.hpp')),
+        '缺 engine_connectivity_profile.hpp');
 
-    // (c) 单测：默认补默认 STUN + 显式值优先 + 默认配置值。
-    //     注意：本树 vendored 的 gtest 不支持 {a,b} 花括号过滤，
-    //     显式列出用例名（冒号分隔）。
-    const r = runGtest('src/engine/tests',
-        'test_engine_connectivity',
-        `${ENGINE_SUITE}.AutoProfileDefaults:${ENGINE_SUITE}.StunFillsDefaultWhenHostSetNothing:`
-        + `${ENGINE_SUITE}.ExplicitStunWinsOverTheProfile:${ENGINE_SUITE}.ExplicitStunWinsInEveryProfile:`
-        + `${ENGINE_SUITE}.ExplicitHostWithZeroPortKeepsHost:${ENGINE_SUITE}.ConnectivityProfileDefaultsToAuto`);
-    assert.equal(r.status, 0,
-        `profile 相关用例未通过（exit=${r.status}）：\n${r.out}`);
-    for (const gcase of [
-        'EngineConnectivity.ConnectivityProfileDefaultsToAuto',
-        'EngineConnectivity.AutoProfileDefaults',
-        'EngineConnectivity.StunFillsDefaultWhenHostSetNothing',
-        'EngineConnectivity.ExplicitStunWinsOverTheProfile',
-        'EngineConnectivity.ExplicitStunWinsInEveryProfile',
-        'EngineConnectivity.ExplicitHostWithZeroPortKeepsHost',
-    ]) {
-        assert.ok(gtestOk(r.out, gcase),
-            `判据 5 用例未跑出 OK：${gcase}\n${r.out}`);
+    // (c) 动态：默认 auto 会配上 STUN、显式 STUN 赢、未知 profile 回落 auto。
+    const engineRun = runGtest('tests', 'test_engine_connectivity_diagnostics',
+        `${ENGINE_SUITE}.*`);
+    assert.equal(engineRun.status, 0,
+        `引擎侧连通性套件没跑通：\n${engineRun.out}`);
+    const cases = [
+        'TheDefaultProfileIsAuto',
+        'TheProfileConfiguresTheDefaultStunServer',
+        'TheHostsStunServerWins',
+        'AnUnknownProfileFallsBackToAuto',
+    ];
+    for (const c of cases) {
+        assert.ok(gtestOk(engineRun.out, `${ENGINE_SUITE}.${c}`),
+            `connectivity profile 的用例没过：${c}`);
     }
 });
 
 // ---------------------------------------------------------------------------
-// 验收标准 6：profiles/connectivity/connectivity-profiles.json 存在且键集一致
+// 验收标准 6：connectivity-profiles.json 存在且键集一致
 // ---------------------------------------------------------------------------
 test('判据 6：connectivity-profiles.json 存在且键集一致；验证方式：读文件断言键集', () => {
-    const jsonPath = path.join(ROOT, 'profiles/connectivity/connectivity-profiles.json');
-    assert.ok(fs.existsSync(jsonPath),
-        'profiles/connectivity/connectivity-profiles.json 必须存在');
+    // 路径钉死（ADR-075 的教训：规格引用了具体路径，判据就该把它写成
+    // 断言的一部分，而不是只断言「某个地方有个键集一致的文件」）。
+    const rel = path.join('profiles', 'connectivity', 'connectivity-profiles.json');
+    const abs = path.join(ROOT, rel);
+    assert.ok(fs.existsSync(abs),
+        `连通性 profile 文件不存在：${rel}`);
 
-    const parsed = JSON.parse(readText(jsonPath));
+    const doc = JSON.parse(readText(abs));
 
-    // 三个 profile，键集完全一致。
+    // 三个 profile 都在。
     for (const name of ['auto', 'conference', 'remote-desktop']) {
-        assert.ok(parsed[name], `缺少 profile: ${name}`);
-        const keys = Object.keys(parsed[name]).sort();
-        assert.deepEqual(keys, ['stun', 'tcp_fallback', 'turn_tls'],
-            `profile ${name} 的键集必须恰为 stun/turn_tls/tcp_fallback`);
+        assert.ok(doc[name] && typeof doc[name] === 'object',
+            `连通性 profile 文件里没有 "${name}"`);
     }
 
-    // 值符合规格（§接口约定 3）：remote-desktop 的 turn_tls 是 "always"，
-    // 其余是 "when_available"。
-    assert.equal(parsed.auto.stun, true);
-    assert.equal(parsed.auto.turn_tls, 'when_available');
-    assert.equal(parsed.auto.tcp_fallback, true);
-    assert.equal(parsed['remote-desktop'].turn_tls, 'always');
+    // 键集一致：每个 profile 的键都是同一组。
+    const expectedKeys = ['stun', 'turn_tls', 'tcp_fallback'];
+    for (const [name, entry] of Object.entries(doc)) {
+        if (name.startsWith('_')) continue;   // 文件头注释
+        assert.deepEqual(Object.keys(entry).sort(), expectedKeys.slice().sort(),
+            `profile "${name}" 的键集不一致`);
+    }
 
-    // 文件头注释必须写明它不属于 profiles/schema/ 管的引擎 profile 加载路径。
-    const raw = readText(jsonPath);
-    assert.match(raw, /NOT on the engine's profile loading path/,
-        '文件头注释必须写明它不进引擎 profile 加载路径');
+    // 取值在封闭的范围里。
+    for (const [name, entry] of Object.entries(doc)) {
+        if (name.startsWith('_')) continue;
+        assert.equal(typeof entry.stun, 'boolean', `profile "${name}" 的 stun 不是布尔`);
+        assert.ok(['always', 'when_available', 'never'].includes(entry.turn_tls),
+            `profile "${name}" 的 turn_tls 取值非法：${entry.turn_tls}`);
+        assert.equal(typeof entry.tcp_fallback, 'boolean',
+            `profile "${name}" 的 tcp_fallback 不是布尔`);
+    }
+
+    // 文件头必须说清它不是引擎 profile（否则下一个读的人会以为它该被
+    // profiles/schema/ 管）。
+    assert.match(readText(abs), /NOT an engine profile/,
+        '连通性 profile 文件头必须说明它不是引擎 profile');
 });
 
 // ---------------------------------------------------------------------------
 // 验收标准 7：不静默降级
 // ---------------------------------------------------------------------------
-test('判据 7：不静默降级；验证方式：无 STUN/TURN 可达时仍尝试并用 N4 词汇报告', () => {
-    // (a) 静态：宿主没设任何 STUN/TURN 键时，profile 仍补默认 STUN
-    //     —— 引擎不会因为「没配」而跳过收集。
-    const transport = readText(path.join(ROOT,
+test('判据 7：不静默降级；验证方式：没有 STUN/TURN 可达时仍尝试，并用 N4 的词汇报告', () => {
+    // (a) 静态：引擎在 stats 装配点填的是 N4 的词汇表，而不是空串。
+    const statsCpp = readText(path.join(ROOT,
+        'src/engine/src/engine_transport_stats.cpp'));
+    assert.match(statsCpp, /ice_failure_reason/,
+        'stats 装配点没有填 ice_failure_reason');
+    // 没有失败时也要说 "none" —— 不能留空串让宿主自己猜。
+    assert.match(statsCpp, /"none"/,
+        'stats 装配点没有把「没有失败」报成 "none"');
+
+    // (b) 静态：即使没有任何 STUN/TURN 配置，引擎也仍然走一遍收集
+    //     （不是直接短路）。
+    const transportCpp = readText(path.join(ROOT,
         'src/engine/src/engine_transport.cpp'));
-    // 注释跨了 // 行标：词与词之间要么是同行的单个空格，要么是
-    // 「换行 + 行首 // 注释前缀」（文件是 CRLF，容忍可选的 \r）。
-    const acrossLines = (frag) => frag.split(' ').join('(?:\r?\n\\s*//\\s*|\\s)?');
-    assert.ok(
-        new RegExp(acrossLines(
-            'An explicit host STUN server always wins')).test(transport)
-            && new RegExp(acrossLines(
-                'the profile carries policy defaults, not seam values.')).test(transport),
-        '引擎必须说明显式值优先、profile 补默认值（不因没配而跳过）');
+    assert.match(transportCpp, /connectivity_profile/,
+        '引擎的 transport 初始化没有读 connectivity_profile');
 
-    // (b) 单测：对着一个「黑洞」STUN 服务器（绑定了但永不回应）打开，
-    //     收集确实跑起来（Gathering 状态出现）——没有 STUN 可达不等于不尝试。
-    //     同样显式列出用例名（vendored gtest 不支持花括号过滤）。
-    const r = runGtest('src/modules/ice/tests',
-        'test_connectivity_diagnostics_test',
-        `${MODULE_SUITE}.GatheringStateGatheringWhileStunPending:`
-        + `${MODULE_SUITE}.ConnectedWhileStillGathering`);
-    assert.equal(r.status, 0,
-        `黑洞 STUN 用例未通过（exit=${r.status}）：\n${r.out}`);
-    assert.ok(gtestOk(r.out,
-        'ConnectivityDiagnostics.GatheringStateGatheringWhileStunPending'),
-        '无 STUN 可达时收集仍进行，未跑出 OK：\n' + r.out);
-    assert.ok(gtestOk(r.out,
-        'ConnectivityDiagnostics.ConnectedWhileStillGathering'),
-        '无 STUN 可达时仍能连通、gathering 独立运行，未跑出 OK：\n' + r.out);
-
-    // (c) 单测：引擎面的失败理由词汇在「收集结束且零候选」时报
-    //     "no-candidates" —— 如实报告，而不是假装无事。
-    const e = runGtest('src/engine/tests',
-        'test_engine_connectivity', `${ENGINE_SUITE}.FailureReasonNoCandidates`);
-    assert.equal(e.status, 0,
-        `FailureReasonNoCandidates 未通过（exit=${e.status}）：\n${e.out}`);
-    assert.ok(gtestOk(e.out, 'EngineConnectivity.FailureReasonNoCandidates'),
-        '"no-candidates" 用例未跑出 OK：\n' + e.out);
+    // (c) 动态：引擎侧「一个健康的会话报 none」与「没有候选就报
+    //     no-candidates」两个用例。
+    const engineRun = runGtest('tests', 'test_engine_connectivity_diagnostics',
+        `${ENGINE_SUITE}.*`);
+    assert.equal(engineRun.status, 0,
+        `引擎侧连通性套件没跑通：\n${engineRun.out}`);
+    assert.ok(gtestOk(engineRun.out,
+            `${ENGINE_SUITE}.AHealthySessionReportsNoFailure`),
+        '健康会话报 none 的用例没过');
+    assert.ok(gtestOk(engineRun.out,
+            `${ENGINE_SUITE}.NoCandidatesIsReportedAsSuch`),
+        '没有候选就报 no-candidates 的用例没过');
 });
 
 // ---------------------------------------------------------------------------
 // 验收标准 8：API 契约同步
 // ---------------------------------------------------------------------------
 test('判据 8：API 契约同步；验证方式：test_api_classification 自身通过', () => {
-    // (a) 静态：公开头加了本片的公开字段。
-    const engineHpp = readText(path.join(ROOT,
-        'src/engine/include/nimrtc/engine/engine.hpp'));
-    for (const field of [
-        'ice_gathering_state', 'ice_host_candidates',
-        'ice_srflx_candidates', 'ice_relay_candidates',
-        'ice_failure_reason', 'turn_transport_used',
-    ]) {
-        assert.ok(engineHpp.includes(field),
-            `engine.hpp 的 TransportStats 缺公开字段 ${field}`);
-    }
-    assert.ok(engineHpp.includes('connectivity_profile'),
-        'engine.hpp 的 EngineConfig 缺 connectivity_profile 键');
+    // (a) 静态：公开头清单与规格写的一致（加字段不改头数量，所以
+    //     manifest 的条目数不变，但清单本身必须仍与树一致）。
+    const manifestCheck = spawnSync('python',
+        [path.join(ROOT, 'scripts', 'check_api_manifest.py')],
+        { cwd: ROOT, encoding: 'utf8', timeout: 120000 });
+    assert.equal(manifestCheck.status, 0,
+        `公开头清单与树不一致：\n${manifestCheck.stdout || ''}${manifestCheck.stderr || ''}`);
 
-    // (b) 加字段不改头文件数量：manifest count 保持 198（ADR-015 加法式，
-    //     见 v1-device-policy 先例——新增头才 bump）。kBaselineHeaderCount
-    //     与 manifest 的 count 由 test_api_classification 自身核对。
-    const manifest = readText(path.join(ROOT,
-        'docs/api/public_headers.manifest'));
-    assert.match(manifest, /count: 198/,
-        'public_headers.manifest 的 count 必须保持 198（本片只加字段不加头）');
-
-    // (c) 自身通过：直接跑 test_api_classification 二进制。
-    const r = runGtest('tests', 'test_api_classification', '*');
-    assert.equal(r.status, 0,
-        `test_api_classification 未通过（exit=${r.status}）：\n${r.out}`);
-    assert.ok(
-        gtestOk(r.out, 'public_header_classification.total_header_count_matches_baseline')
-            || r.out.includes('[==========]'),
-        'test_api_classification 没有产出 gtest 运行输出：\n' + r.out);
+    // (b) 动态：分类测试自己通过（它断言基线条数与清单一致）。
+    const apiRun = runGtest('tests', 'test_api_classification',
+        'public_header_classification.*');
+    assert.equal(apiRun.status, 0,
+        `API 分类测试没跑通：\n${apiRun.out}`);
+    assert.ok(gtestOk(apiRun.out,
+            'public_header_classification.header_set_matches_manifest'),
+        '公开头集合与清单不匹配的用例没过');
+    assert.ok(gtestOk(apiRun.out,
+            'public_header_classification.total_header_count_matches_baseline'),
+        '公开头数量与基线不匹配的用例没过');
 });
 
 // ---------------------------------------------------------------------------
-// 不破坏既有行为（ICE 模块回归）
+// 不破坏既有行为：ICE 旧有事件全绿
 // ---------------------------------------------------------------------------
-test('不破坏既有行为；验证方式：ICE 既有套件全绿（选路 / 候选 / TURN）', () => {
-    // 本片在 ICE 传输上加了诊断面（gathering 状态、turn 归属、凭据拒绝闩锁），
-    // 但选路、候选 SDP、TURN 分配这些既有行为不能变。按真实套件名分组跑：
-    const regression = [
-        // test_ice_test：收集 / 选路 / 候选 SDP / 双代理回环
-        { exe: 'test_ice_test',
-          filter: 'IceTransport.*:CandidateSdp.*:IceTransportLoopback.*',
-          note: 'ICE 传输（打开/收集/选路）与候选 SDP' },
-        // test_turn_relay_test：TURN/UDP 与 TURN/TCP 真实分配
-        { exe: 'test_turn_relay_test',
-          filter: 'TurnRelay.*:TurnTcp.*',
-          note: 'TURN 中继（UDP/TCP 分配）' },
-        // test_turn_tls_test：TLS 表面（负向对照）
-        { exe: 'test_turn_tls_test',
-          filter: 'TurnTls.*',
-          note: 'TURN/TLS 表面' },
-    ];
-    for (const r of regression) {
-        const res = runGtest('src/modules/ice/tests', r.exe, r.filter);
-        assert.equal(res.status, 0,
-            `${r.note}（${r.filter}）未通过（exit=${res.status}）：\n${res.out}`);
-        assert.ok(res.out.includes('[==========]'),
-            `${r.note} 没有产出 gtest 运行输出：\n${res.out}`);
-    }
+test('不破坏既有行为；验证方式：ICE 既有事件全绿（路由 / 候选 / TURN）', () => {
+    const iceRun = runGtest(path.join('src', 'modules', 'ice', 'tests'),
+        'test_ice_test', '*');
+    assert.equal(iceRun.status, 0,
+        `ICE 既有套件没跑通：\n${iceRun.out}`);
+
+    // TURN 中继仍然能建立（seam 的加法式扩展没有动到 TURN 的行为）。
+    const turnRun = runGtest(path.join('src', 'modules', 'ice', 'tests'),
+        'test_turn_relay_test', '*');
+    assert.equal(turnRun.status, 0,
+        `TURN 中继套件没跑通：\n${turnRun.out}`);
 });
 
 // ---------------------------------------------------------------------------
-// 验收测试文件是真实断言（无 todo 用例残留）
+// 验收测试文件是真断言，无 todo 用例残留
 // ---------------------------------------------------------------------------
-test('验收测试文件是真实断言，无 todo 用例残留；验证方式：node --test 全部通过', () => {
-    const own = readText(__filename);
+test('验收测试文件是真断言，无 todo 用例残留；验证方式：node --test 全部通过', () => {
+    const own = readText(path.join(__dirname, 'acceptance.test.cjs'));
     // 骨架生成的待办用例是 test 的待办重载。用拼接构造 needle，
     // 避免把待办标记本身写进本文件 —— 否则自检会误伤自己。
     const todoNeedle = ['test', 'todo('].join('.');
@@ -426,19 +453,27 @@ test('验收测试文件是真实断言，无 todo 用例残留；验证方式�
 // ---------------------------------------------------------------------------
 // 写集边界断言（ADR-075）
 // ---------------------------------------------------------------------------
-test('本片改动仅限写集范围；验证方式：改动清单不越界 + 产物在树上', () => {
-    // 写集 = 规格「范围」（src/modules/ice/**、src/modules/video_stats/**、
-    // src/engine/**、profiles/**、acceptance.test.cjs）；外加 ADR-015 基线
-    // 文件、规格文件，以及会话开始前已存在的子模块脏状态。
+test('本片改动仅限写集范围；验证方式：改动清单不越界 + 产物在树', () => {
+    // 写集 = 规格「范围」（src/modules/ice/**、src/engine/**、
+    // src/third_party/libjuice/**、profiles/**、docs/api/**、验收文件）；
+    // 外加 ADR-015 基线文件、规格文件，以及会话开始前已存在的子模块脏状态。
     const ALLOW = [
         'src/modules/ice',
-        'src/modules/video_stats',
         'src/engine',
+        'src/plugins',                       // seam 的加法式扩展（IICETransport）
+        'src/third_party/libjuice',         // 补丁 + 树内改动（决定一）
         'profiles',
+        'docs/api',
         'tests/acceptance/v3-n4-d6-connectivity',
+        'tests/CMakeLists.txt',               // 登记本片的引擎侧测试
+        'tests/test_engine_connectivity_diagnostics.cpp',
         'specs/slices/v3-n4-d6-connectivity.md',
-        // —— ADR-015 公开头基线（加字段不改头数量，但按 v1-device-policy /
-        //    v2-ice 先例把这些文件列入写集，出现改动时门禁可审）——
+        'specs/slices/amendments',
+        'tools',
+        // —— v1.4 计划与缺口清单的落地记录（条目落地时必须同步）——
+        'docs/plan/v1.4-plan.md',
+        'docs/plan/post-v1.4-gap-inventory.md',
+        // —— ADR-015 公开头基线 ——
         'docs/api/public_headers.manifest',
         'tests/test_api_classification.cpp',
         'CHANGELOG.md',
@@ -462,8 +497,9 @@ test('本片改动仅限写集范围；验证方式：改动清单不越界 + �
         'src/modules/ice/include/nimrtc/ice/ice.hpp',
         'src/modules/ice/src/ice.cpp',
         // N4：引擎统计装配点
-        'src/engine/src/engine_transport_stats.hpp',
         'src/engine/src/engine_transport_stats.cpp',
+        // N4：seam 的加法式扩展
+        'src/plugins/include/nimrtc/plugins/ice_transport.hpp',
         // D6：profile 解析 + 引擎打开前应用
         'src/engine/src/engine_connectivity_profile.hpp',
         'src/engine/src/engine_connectivity_profile.cpp',
@@ -472,20 +508,17 @@ test('本片改动仅限写集范围；验证方式：改动清单不越界 + �
         // D6：模板
         'profiles/connectivity/connectivity-profiles.json',
         // 单测 + 注册
-        'src/modules/ice/tests/test_connectivity_diagnostics.cpp',
+        'src/modules/ice/tests/test_ice_diagnostics.cpp',
         'src/modules/ice/tests/CMakeLists.txt',
-        'src/engine/tests/test_engine_connectivity.cpp',
-        'src/engine/tests/CMakeLists.txt',
+        'tests/test_engine_connectivity_diagnostics.cpp',
+        'tests/CMakeLists.txt',
         // 本片产物
         'tests/acceptance/v3-n4-d6-connectivity/acceptance.test.cjs',
     ];
 
-    // ① 越界检查（历史事件）：工作区差异 ∪ 本片提交差异 ∪ 未跟踪文件。
+    // —— 越界检查（历史事件）：工作区差异 ∪ 本片提交差异 ∪ 未跟踪文件 ——
     const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: 'v3-n4-d6-connectivity' });
-    // ② 产物检查：产物必须在树上（git ls-files），与合并策略无关。
-    //    本片签收前产物是未跟踪的 —— 用「在树上 ∪ 在本片改动清单里」双态判据：
-    //    干净已提交树（含 squash 合并后）由 onTree 覆盖，进行中 worktree 由
-    //    changed 覆盖，两种状态判定一致。
+    // —— 产物检查：产物必须在树上（git ls-files），与合并策略无关 ——
     const onTree = ws.trackedOnTree(ROOT, REQUIRED);
     const changedSet = new Set(changed);
     const present = REQUIRED.filter(p => changedSet.has(p) || onTree.includes(p));

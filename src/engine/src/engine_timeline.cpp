@@ -17,92 +17,25 @@ void NimRTCEngine::maybe_send_sender_report() noexcept {
     if (!config_.timeline_enabled || config_.sr_period_ms == 0) return;
     if (!ice_t_ || !is_ice_connected()) return;
 
-    const auto now = core::SteadyClock::now();
-    const auto elapsed =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            now - impl_->timeline.sr_last_sent).count();
-    if (elapsed < static_cast<std::int64_t>(config_.sr_period_ms)) return;
-    impl_->timeline.sr_last_sent = now;
-
-    // No audio has gone out yet — an SR with a zero RTP timestamp and a
-    // zero packet count describes no media position, and would poison the
-    // peer's extrapolation anchor. Wait for the first frame instead.
-    if (impl_->audio_state.audio_packet_count == 0) return;
-
-    // RFC 3550 §6.4.1: the SR pairs the sender's wall-clock instant with
-    // the RTP timestamp of the media it describes.
+    // The report itself lives in the RTCP collaborator (v1.4 plan A3);
+    // the engine supplies the media position it describes:
     //
-    // The two must denote the *same* instant, or the pair is internally
-    // inconsistent and every receiver that reconstructs from it inherits
-    // the gap.  RFC 3550 words the NTP field as "the wallclock time when
-    // the report was sent" while the RTP timestamp is that of the last
-    // packet sent — two different moments, and the difference between
-    // them (up to a whole report period) is the bias.
+    //   - the *packet's* send instant (recorded when the packet was
+    //     built and stamped with its abs-send-time, see
+    //     `Impl::audio_last_send_unix_us`) — the report's NTP field
+    //     describes *that* instant, not "now": the difference between
+    //     them is up to a whole report period, and every receiver that
+    //     reconstructs from the report inherits the gap;
+    //   - the SSRC, the RTP timestamp and the counters of the stream.
     //
-    // The engine therefore uses the *packet's* send instant, recorded
-    // when the packet was built and stamped with its abs-send-time
-    // (see `Impl::audio_last_send_unix_us`).  That is the same instant
-    // the abs-send-time field encodes, so the peer's reconstruction has
-    // no report-cadence bias: the one-way delay it reports is the wire,
-    // not the report schedule.
-    //
-    // Falling back to "now" would only be correct if no packet had been
-    // sent yet — but that case is already excluded above (a report with
-    // a zero packet count describes no media position).
-    const std::int64_t send_unix_us = impl_->audio_state.audio_last_send_unix_us;
-    if (send_unix_us <= 0) return;
-    const rtp::Ntp64 sr_ntp = rtp::ntp64_from(
-        std::chrono::system_clock::time_point{
-            std::chrono::microseconds{send_unix_us}});
-    rtp::SrBuilder sr;
-    sr.set_ssrc(impl_->audio_state.audio_ssrc)
-      .set_ntp_timestamp(sr_ntp.value)
-      .set_rtp_timestamp(impl_->audio_state.audio_rtp_timestamp)
-      .set_sender_packet_count(impl_->audio_state.audio_packet_count)
-      .set_sender_octet_count(impl_->audio_state.audio_octet_count);
-    const core::ByteBuffer sr_bytes = sr.build();
-    if (sr_bytes.empty()) return;
-
-    // RTCP leaves the engine as SRTCP (RFC 3711 §3.4) once SRTP is keyed,
-    // which is a *different* crypto context from SRTP — using protect_rtp
-    // here would produce a packet the peer's unprotect_rtcp rejects, and
-    // the SR would be silently dropped.
-    core::ByteSpan out(sr_bytes.data(), sr_bytes.size());
-    std::vector<std::uint8_t> enc;
-    if (impl_->security.srtp_installed && impl_->srtp) {
-        auto* sess = impl_->srtp->get_session(impl_->audio_state.audio_ssrc,
-                                              /*outgoing=*/true);
-        if (!sess) return;   // SRTP installed but no keying yet — skip.
-        auto r = sess->protect_rtcp(out);
-        if (!r) {
-            core::log::Logger::instance().warn(
-                "engine[timeline]: protect_rtcp failed; Sender Report dropped");
-            return;
-        }
-        enc.assign(r.value().data(),
-                   r.value().data() + r.value().size());
-        out = core::ByteSpan(enc.data(), enc.size());
-    }
-
-    plugins::BufferView bv{out.data(), out.size()};
-    if (ice_t_->send(bv, {}) != 0) {
-        core::log::Logger::instance().warn(
-            "engine[timeline]: Sender Report send failed");
-        return;
-    }
-
-    // ---- Tell the feedback collector about our own Sender Report ---------
-    //
-    // The Receiver Report the peer sends back describes *our* stream, and
-    // its LSR / DLSR pair only becomes a round-trip time when the
-    // collector knows when that report left (RFC 3550 §6.4.1).  The
-    // middle 32 bits of the NTP timestamp we put on the wire are what
-    // the peer will echo back as its LSR, so the collector matches the
-    // two.
-    if (net_feedback_) {
-        net_feedback_->on_local_sender_report(sr_ntp.mid_32(),
-                                              core::SteadyClock::now());
-    }
+    // The collaborator owns the cadence check and the SRTCP protection.
+    impl_->rtcp.maybe_send_sender_report(
+        impl_->audio_state.audio_last_send_unix_us,
+        impl_->audio_state.audio_ssrc,
+        impl_->audio_state.audio_rtp_timestamp,
+        impl_->audio_state.audio_packet_count,
+        impl_->audio_state.audio_octet_count,
+        static_cast<std::int64_t>(config_.sr_period_ms));
 }
 
 

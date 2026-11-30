@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file tests/test_engine_transport_manager.cpp
  * @brief A4a + A4b1 — the `detail::TransportManager` collaborator skeleton
  *        and its injected state facade.
@@ -133,7 +133,7 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
     EngineErrorCallback on_error;
     plugins::IICETransport* ice = nullptr;
     std::string dc_factory_id;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     const bool is_open_state = false;
     plugins::BufferView dummy;
 
@@ -162,10 +162,10 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
         [](const plugins::BufferView&) {});
 
     transport.drain_dtls(
-        state, ice, video_codec, is_open_state,
+        state, ice, video_encoder, is_open_state,
         [](NimRTCEngine::CallFailure, std::string_view) {},
         [](std::span<const std::uint8_t>) {});
-    transport.maybe_install_srtp_keys(state, video_codec, is_open_state);
+    transport.maybe_install_srtp_keys(state, video_encoder, is_open_state);
 
     transport.update_ice_send_gate(state, ice);
     transport.poll_ice_recovery(
@@ -178,7 +178,7 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
 
     transport.on_transport_recv(
         state, ice, dummy, [] { return false; }, [] { return false; },
-        video_codec, is_open_state, [](plugins::BufferView) {},
+        video_encoder, is_open_state, [](plugins::BufferView) {},
         [](const rtp::PacketView&) {},
         [](NimRTCEngine::CallFailure, std::string_view) {},
         [](std::span<const std::uint8_t>) {});
@@ -250,7 +250,7 @@ TEST(TransportManagerFacade, HeaderNeverIncludesEngineImplNorNamesItsImpl) {
 TEST(TransportManagerFacade, HeaderOmitsVideoStateIncludeAndVideoStateParams) {
     // ADR-080 (v1-transport-manager-pacing): `engine_video_state.hpp` drags in
     // `video_stats_bridge.hpp`, which sizes `detail::VideoState` differently
-    // under `NIMRTC_HAS_VIDEO_STATS` — a `VideoState&` crossing the
+    // under `IMRTC_HAS_VIDEO_STATS` — a `VideoState&` crossing the
     // engine/test TU boundary would be an ODR violation.  The header must
     // neither include that state header nor take the aggregate as a parameter.
     const std::string code = sanitize(read_transport_manager_hpp());
@@ -1402,18 +1402,19 @@ TEST(TransportManagerBwe, ShutdownBweSchedulerClosesPluginsAndDetachesIce) {
 // measured-bitrate fan-out; and the share write-back.
 // ---------------------------------------------------------------------------
 
-/** Video codec double: reports a configurable encoder ceiling.  Only the
+/** Video encoder double: reports a configurable encoder ceiling.  Only the
  *  pure virtuals are implemented; the split-seam defaults (set_params,
- *  params, capabilities, ...) are inherited. */
-NIMRTC_SUPPRESS_DEPRECATION_BEGIN
-class FakeVideoCodec final : public plugins::IVideoCodec {
+ *  capabilities, ...) are inherited.
+ *
+ *  The deprecated combined `IVideoCodec` was split into an encoder / a
+ *  decoder half (remote-desktop plan B1, ADR-015 Decision 3); the
+ *  transport plane needs the *encoder* half, because the encoder's
+ *  configured bitrate is what bounds a video stream's share. */
+class FakeVideoEncoder final : public plugins::IVideoEncoder {
 public:
-    const char* name() const noexcept override { return "fake_video_codec"; }
+    const char* name() const noexcept override { return "fake_video_encoder"; }
     plugins::Status open() noexcept override { return plugins::kOk; }
     void close() noexcept override {}
-
-    bool can_encode() const noexcept override { return true; }
-    bool can_decode() const noexcept override { return true; }
 
     plugins::VideoCodecKind kind() const noexcept override {
         return plugins::VideoCodecKind::kH264;
@@ -1424,22 +1425,16 @@ public:
                            plugins::EncodedVideoFrame&) noexcept override {
         return plugins::kOk;
     }
-    plugins::Status decode(const plugins::EncodedVideoFrame&, plugins::VideoFrame&,
-                           std::uint8_t* const*) noexcept override {
-        return plugins::kOk;
-    }
     plugins::Status force_keyframe() noexcept override { return plugins::kOk; }
+    plugins::VideoCodecStats stats() const noexcept override { return {}; }
     plugins::Status update_config(plugins::VideoCodecConfig cfg) noexcept override {
         cfg_ = cfg;
         return plugins::kOk;
     }
     plugins::VideoCodecConfig config() const noexcept override { return cfg_; }
-    plugins::VideoCodecStats stats() const noexcept override { return {}; }
-    std::uint8_t payload_type() const noexcept override { return cfg_.payload_type; }
 
     plugins::VideoCodecConfig cfg_{};
 };
-NIMRTC_SUPPRESS_DEPRECATION_END
 
 /** Video rate-controller double: records every measured bitrate. */
 class FakeVideoBitrateController final : public plugins::IVideoBitrateController {
@@ -1476,8 +1471,8 @@ std::unique_ptr<VideoStream> make_extra_stream(VideoStreamId id,
     stream->id = std::move(id);
     stream->weight = weight;
     if (codec_ceiling_bps > 0) {
-        stream->codec = std::make_unique<FakeVideoCodec>();
-        static_cast<FakeVideoCodec*>(stream->codec.get())->cfg_.bitrate_bps =
+        stream->encoder = std::make_shared<FakeVideoEncoder>();
+        static_cast<FakeVideoEncoder*>(stream->encoder.get())->cfg_.bitrate_bps =
             codec_ceiling_bps;
     }
     return stream;
@@ -1501,7 +1496,6 @@ TEST(TransportManagerPacing, UpdatePacingRatesSplitsAudioAndVideoClassRates) {
 
     EngineConfig config;
     config.media_pacing_enabled = true;
-    XrState xr;
     std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
     std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
     auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
@@ -1513,7 +1507,9 @@ TEST(TransportManagerPacing, UpdatePacingRatesSplitsAudioAndVideoClassRates) {
     transport.feedback_state().pacing_allocation_.targets = {32000u, 193600u, 193600u, 580800u};
     transport.feedback_state().video_ceiling_total_bps = 968000u;
 
-    transport.update_pacing_rates(config, scheduler, bwe, 0, xr);
+    const std::uint32_t peer_limit = 0u;
+
+    transport.update_pacing_rates(config, scheduler, bwe, 0, peer_limit);
 
     // The audio class runs at its allocation; the video class at the sum of
     // the streams' shares of what the audio left.
@@ -1534,7 +1530,6 @@ TEST(TransportManagerPacing, UpdatePacingRatesEncoderRateWinsAndPeerLimitWinsOve
 
     EngineConfig config;
     config.media_pacing_enabled = true;
-    XrState xr;
     std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
     std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
     auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
@@ -1543,11 +1538,11 @@ TEST(TransportManagerPacing, UpdatePacingRatesEncoderRateWinsAndPeerLimitWinsOve
     rb->est.target_bitrate_bps = 1'000'000;
     transport.feedback_state().pacing_allocation_.targets = {32000u, 968000u, 0u};
     transport.feedback_state().video_ceiling_total_bps = 968000u;
-    xr.peer_tmmbr_limit_bps = 40000u;
+    const std::uint32_t peer_limit = 40000u;
 
     // The encoder is still producing 50 kbps while the allocation is 32 kbps;
     // pacing the audio below what it is still sending would add latency.
-    transport.update_pacing_rates(config, scheduler, bwe, 50000, xr);
+    transport.update_pacing_rates(config, scheduler, bwe, 50000, peer_limit);
 
     // ...but never above the peer's TMMBR limit: the tighter of the two wins.
     ASSERT_EQ(rs->pacing_rate_calls, 2);
@@ -1566,7 +1561,6 @@ TEST(TransportManagerPacing, UpdatePacingRatesSkipsWhenOffNullOrNoEstimate) {
     TransportManager transport(dtls, srtp, session, security, feedback);
 
     EngineConfig config;
-    XrState xr;
 
     // Pacing disabled: even with a full allocation and estimate, no rate is
     // pushed.
@@ -1577,7 +1571,8 @@ TEST(TransportManagerPacing, UpdatePacingRatesSkipsWhenOffNullOrNoEstimate) {
         static_cast<RecordingBwe*>(bwe.get())->est.target_bitrate_bps = 1'000'000;
         transport.feedback_state().pacing_allocation_.targets = {32000u, 968000u};
         config.media_pacing_enabled = false;
-        transport.update_pacing_rates(config, scheduler, bwe, 0, xr);
+        const std::uint32_t peer_limit = 0u;
+        transport.update_pacing_rates(config, scheduler, bwe, 0, peer_limit);
         EXPECT_EQ(rs->pacing_rate_calls, 0);
     }
 
@@ -1589,7 +1584,8 @@ TEST(TransportManagerPacing, UpdatePacingRatesSkipsWhenOffNullOrNoEstimate) {
         auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
         config.media_pacing_enabled = true;
         transport.feedback_state().pacing_allocation_.targets = {32000u, 968000u};
-        transport.update_pacing_rates(config, scheduler, bwe, 0, xr);
+        const std::uint32_t peer_limit = 0u;
+        transport.update_pacing_rates(config, scheduler, bwe, 0, peer_limit);
         EXPECT_EQ(rs->pacing_rate_calls, 0);
     }
 
@@ -1599,7 +1595,8 @@ TEST(TransportManagerPacing, UpdatePacingRatesSkipsWhenOffNullOrNoEstimate) {
         auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
         std::unique_ptr<plugins::IBwe> bwe;
         transport.feedback_state().pacing_allocation_.targets = {32000u, 968000u};
-        transport.update_pacing_rates(config, scheduler, bwe, 0, xr);
+        const std::uint32_t peer_limit = 0u;
+        transport.update_pacing_rates(config, scheduler, bwe, 0, peer_limit);
         EXPECT_EQ(rs->pacing_rate_calls, 0);
     }
 }
@@ -1714,20 +1711,20 @@ TEST(TransportManagerPacing, ComputeVideoStreamSharesWritesDefaultAndExtraShares
     config.pcm_channels = 1;
     config.audio_bwe_share = 0.1;
     config.audio_min_bitrate_bps = 8000;
-    XrState xr;
     detail::VideoStreamSet video_streams;
     video_streams.default_weight = 1;
 
     // The default stream's encoder ceiling is the engine's own codec member.
-    std::unique_ptr<plugins::IVideoCodec> video_codec = std::make_unique<FakeVideoCodec>();
-    static_cast<FakeVideoCodec*>(video_codec.get())->cfg_.bitrate_bps = 200'000;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder = std::make_shared<FakeVideoEncoder>();
+    static_cast<FakeVideoEncoder*>(video_encoder.get())->cfg_.bitrate_bps = 200'000;
+    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     // The extra streams: a screen (weight 1) and a camera (weight 3), both
     // without a ceiling of their own.
     video_streams.streams.push_back(make_extra_stream("screen", 1, 0));
     video_streams.streams.push_back(make_extra_stream("camera", 3, 0));
 
-    transport.compute_video_stream_shares(1'000'000, config, video_codec, xr, video_streams);
+    transport.compute_video_stream_shares(1'000'000, config, video_encoder, peer_limit, video_streams);
 
     // Reserved audio: clamp(1,000,000 * 0.1, 8,000, 32,000) = 32,000.  The
     // elastic pool is 968,000, split 1:1:3 — the default stream keeps
@@ -1754,13 +1751,12 @@ TEST(TransportManagerPacing, ComputeVideoStreamSharesClampsToPeerTmmbrLimit) {
     config.pcm_channels = 1;
     config.audio_bwe_share = 0.1;
     config.audio_min_bitrate_bps = 8000;
-    XrState xr;
-    xr.peer_tmmbr_limit_bps = 20'000;   // below the mono ceiling of 32 kbps
+    const std::uint32_t peer_limit = 20'000u;   // below the mono ceiling of 32 kbps
     detail::VideoStreamSet video_streams;
     video_streams.default_weight = 1;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
 
-    transport.compute_video_stream_shares(1'000'000, config, video_codec, xr, video_streams);
+    transport.compute_video_stream_shares(1'000'000, config, video_encoder, peer_limit, video_streams);
 
     // The peer's limit caps the reserved audio at 20,000; the video keeps
     // the whole 980,000 the audio left.
@@ -1783,12 +1779,12 @@ TEST(TransportManagerPacing, ComputeVideoStreamSharesReportsDeficitWhenAudioFloo
     config.pcm_channels = 1;
     config.audio_bwe_share = 0.1;
     config.audio_min_bitrate_bps = 8000;
-    XrState xr;
     detail::VideoStreamSet video_streams;
     video_streams.default_weight = 1;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
-    transport.compute_video_stream_shares(5'000, config, video_codec, xr, video_streams);
+    transport.compute_video_stream_shares(5'000, config, video_encoder, peer_limit, video_streams);
 
     // The audio keeps its hard floor even in deficit; the elastic stream is
     // starved and the session reports the deficit rather than hiding it.
@@ -1808,12 +1804,12 @@ TEST(TransportManagerPacing, ComputeVideoStreamSharesZeroEstimateClearsTargets) 
     TransportManager transport(dtls, srtp, session, security, feedback);
 
     EngineConfig config;
-    XrState xr;
     detail::VideoStreamSet video_streams;
     video_streams.default_share_bps = 12345;   // survives
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
-    transport.compute_video_stream_shares(0, config, video_codec, xr, video_streams);
+    transport.compute_video_stream_shares(0, config, video_encoder, peer_limit, video_streams);
 
     // No estimate: no promise.  The allocation is cleared and the shares are
     // not touched — the controller falls back to the raw estimate.
@@ -1839,15 +1835,14 @@ TEST(TransportManagerTick, PushBweEstimateToSchedulerPushesUnclampedEstimate) {
     detail::SecurityState security;
     detail::FeedbackState feedback;
     TransportManager transport(dtls, srtp, session, security, feedback);
-
-    XrState xr;
     std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
     std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
     auto* rb = static_cast<RecordingBwe*>(bwe.get());
     auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
     rb->est.target_bitrate_bps = 1'000'000;
+    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
-    transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+    transport.push_bwe_estimate_to_scheduler(bwe, scheduler, peer_limit);
 
     ASSERT_EQ(rs->bwe_updates.size(), 1u);
     EXPECT_EQ(rs->bwe_updates[0], 1'000'000u);
@@ -1860,16 +1855,14 @@ TEST(TransportManagerTick, PushBweEstimateToSchedulerClampsToPeerTmmbrLimit) {
     detail::SecurityState security;
     detail::FeedbackState feedback;
     TransportManager transport(dtls, srtp, session, security, feedback);
-
-    XrState xr;
     std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
     std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
     auto* rb = static_cast<RecordingBwe*>(bwe.get());
     auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
     rb->est.target_bitrate_bps = 1'000'000;
-    xr.peer_tmmbr_limit_bps = 40'000;
+    const std::uint32_t peer_limit = 40'000u;
 
-    transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+    transport.push_bwe_estimate_to_scheduler(bwe, scheduler, peer_limit);
 
     // The peer's TMMBR limit is a hard cap, not a hint: the pacer never
     // runs above it.
@@ -1884,8 +1877,7 @@ TEST(TransportManagerTick, PushBweEstimateToSchedulerSkipsZeroOrNull) {
     detail::SecurityState security;
     detail::FeedbackState feedback;
     TransportManager transport(dtls, srtp, session, security, feedback);
-
-    XrState xr;
+    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     // Zero estimate (no peer limit): reading it as "no bandwidth at all"
     // would freeze the pacer, so nothing is pushed.
@@ -1893,7 +1885,7 @@ TEST(TransportManagerTick, PushBweEstimateToSchedulerSkipsZeroOrNull) {
         std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
         std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
         auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
-        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, peer_limit);
         EXPECT_TRUE(rs->bwe_updates.empty());
     }
 
@@ -1904,8 +1896,10 @@ TEST(TransportManagerTick, PushBweEstimateToSchedulerSkipsZeroOrNull) {
         auto* rb = static_cast<RecordingBwe*>(bwe.get());
         auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
         rb->est.target_bitrate_bps = 0;
-        xr.peer_tmmbr_limit_bps = 40'000;
-        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+        // A *different* limit than the outer scope's, so the name is
+        // not reused: -Wshadow rejects a local that hides an outer one.
+        const std::uint32_t peer_limit_with_cap = 40'000u;
+        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, peer_limit_with_cap);
         ASSERT_EQ(rs->bwe_updates.size(), 1u);
         EXPECT_EQ(rs->bwe_updates[0], 40'000u);
     }
@@ -1915,14 +1909,14 @@ TEST(TransportManagerTick, PushBweEstimateToSchedulerSkipsZeroOrNull) {
         std::unique_ptr<plugins::IScheduler> scheduler = std::make_unique<RecordingScheduler>();
         auto* rs = static_cast<RecordingScheduler*>(scheduler.get());
         std::unique_ptr<plugins::IBwe> bwe;
-        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);
+        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, peer_limit);
         EXPECT_TRUE(rs->bwe_updates.empty());
     }
     {
         std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
         static_cast<RecordingBwe*>(bwe.get())->est.target_bitrate_bps = 1'000'000;
         std::unique_ptr<plugins::IScheduler> scheduler;
-        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, xr);  // no-op
+        transport.push_bwe_estimate_to_scheduler(bwe, scheduler, peer_limit);  // no-op
     }
 }
 
@@ -1939,19 +1933,19 @@ TEST(TransportManagerTick, ComputeVideoStreamSharesFromBweSplitsLikeTheDirectCal
     config.pcm_channels = 1;
     config.audio_bwe_share = 0.1;
     config.audio_min_bitrate_bps = 8000;
-    XrState xr;
     detail::VideoStreamSet video_streams;
     video_streams.default_weight = 1;
-    std::unique_ptr<plugins::IVideoCodec> video_codec = std::make_unique<FakeVideoCodec>();
-    static_cast<FakeVideoCodec*>(video_codec.get())->cfg_.bitrate_bps = 200'000;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder = std::make_shared<FakeVideoEncoder>();
+    static_cast<FakeVideoEncoder*>(video_encoder.get())->cfg_.bitrate_bps = 200'000;
     video_streams.streams.push_back(make_extra_stream("screen", 1, 0));
     video_streams.streams.push_back(make_extra_stream("camera", 3, 0));
 
     std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
     static_cast<RecordingBwe*>(bwe.get())->est.target_bitrate_bps = 1'000'000;
+    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     transport.compute_video_stream_shares_from_bwe(
-        bwe, config, video_codec, xr, video_streams);
+        bwe, config, video_encoder, peer_limit, video_streams);
 
     // The wrapper only pre-clamps the budget from the BWE estimate, so with
     // no peer limit it lands on the same split as the direct call: audio
@@ -1977,16 +1971,15 @@ TEST(TransportManagerTick, ComputeVideoStreamSharesFromBweClampsBudgetToPeerLimi
     config.pcm_channels = 1;
     config.audio_bwe_share = 0.1;
     config.audio_min_bitrate_bps = 8000;
-    XrState xr;
-    xr.peer_tmmbr_limit_bps = 20'000;
+    const std::uint32_t peer_limit = 20'000u;
     detail::VideoStreamSet video_streams;
     video_streams.default_weight = 1;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
     static_cast<RecordingBwe*>(bwe.get())->est.target_bitrate_bps = 1'000'000;
 
     transport.compute_video_stream_shares_from_bwe(
-        bwe, config, video_codec, xr, video_streams);
+        bwe, config, video_encoder, peer_limit, video_streams);
 
     // The wrapper clamps the *budget* to the peer limit before the split:
     // audio keeps its 8k floor out of the 20k budget, the elastic stream
@@ -2006,8 +1999,8 @@ TEST(TransportManagerTick, ComputeVideoStreamSharesFromBweSkipsZeroEstimateAndNu
     TransportManager transport(dtls, srtp, session, security, feedback);
 
     EngineConfig config;
-    XrState xr;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    const std::uint32_t peer_limit = 0u;   // no TMMBR received
 
     // Zero estimate (no peer limit): no promise — targets cleared, shares
     // untouched.
@@ -2016,7 +2009,7 @@ TEST(TransportManagerTick, ComputeVideoStreamSharesFromBweSkipsZeroEstimateAndNu
         detail::VideoStreamSet video_streams;
         video_streams.default_share_bps = 12345;
         transport.compute_video_stream_shares_from_bwe(
-            bwe, config, video_codec, xr, video_streams);
+            bwe, config, video_encoder, peer_limit, video_streams);
         EXPECT_TRUE(transport.feedback_state().pacing_allocation_.targets.empty());
         EXPECT_EQ(video_streams.default_share_bps, 12345u);
     }
@@ -2027,7 +2020,7 @@ TEST(TransportManagerTick, ComputeVideoStreamSharesFromBweSkipsZeroEstimateAndNu
         detail::VideoStreamSet video_streams;
         video_streams.default_share_bps = 9999;
         transport.compute_video_stream_shares_from_bwe(
-            bwe, config, video_codec, xr, video_streams);
+            bwe, config, video_encoder, peer_limit, video_streams);
         EXPECT_TRUE(transport.feedback_state().pacing_allocation_.targets.empty());
         EXPECT_EQ(video_streams.default_share_bps, 9999u);
     }
@@ -2573,13 +2566,13 @@ TEST(TransportManagerIce, OnTransportRecvDropsWhenClosed) {
     IceHarness h;
     ScriptedIce ice;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     const auto pkt = make_rtp_packet();
     int rtcp_calls = 0, rtp_calls = 0, ctl_calls = 0;
 
     h.transport.on_transport_recv(
         state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
-        [] { return false; }, [] { return false; }, video_codec, false,
+        [] { return false; }, [] { return false; }, video_encoder, false,
         [&](plugins::BufferView) { ++rtcp_calls; },
         [&](const rtp::PacketView&) { ++rtp_calls; },
         [](NimRTCEngine::CallFailure, std::string_view) {},
@@ -2594,13 +2587,13 @@ TEST(TransportManagerIce, OnTransportRecvDemuxesRtcpAndRtp) {
     IceHarness h;
     ScriptedIce ice;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     int rtcp_calls = 0, rtp_calls = 0;
 
     auto recv = [&](const std::vector<std::uint8_t>& pkt) {
         h.transport.on_transport_recv(
             state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
-            [] { return true; }, [] { return true; }, video_codec, true,
+            [] { return true; }, [] { return true; }, video_encoder, true,
             [&](plugins::BufferView) { ++rtcp_calls; },
             [&](const rtp::PacketView&) { ++rtp_calls; },
             [](NimRTCEngine::CallFailure, std::string_view) {},
@@ -2620,14 +2613,14 @@ TEST(TransportManagerIce, OnTransportRecvDropsDtlsWhenSessionExpired) {
     IceHarness h;
     ScriptedIce ice;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     h.dtls_w.reset();  // engine closed — the weak_ptr is expired
     const std::vector<std::uint8_t> pkt = {22, 1, 2, 3, 4, 5};
     int rtp_calls = 0;
 
     h.transport.on_transport_recv(
         state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
-        [] { return true; }, [] { return true; }, video_codec, true,
+        [] { return true; }, [] { return true; }, video_encoder, true,
         [](plugins::BufferView) {},
         [&](const rtp::PacketView&) { ++rtp_calls; },
         [](NimRTCEngine::CallFailure, std::string_view) {},
@@ -2641,13 +2634,13 @@ TEST(TransportManagerIce, OnTransportRecvFeedsDtlsAndDrainsWhenConnected) {
     IceHarness h;
     ScriptedIce ice;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     const std::vector<std::uint8_t> pkt = {22, 1, 2, 3, 4, 5};
     int ctl_calls = 0;
 
     h.transport.on_transport_recv(
         state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
-        [] { return true; }, [] { return true; }, video_codec, true,
+        [] { return true; }, [] { return true; }, video_encoder, true,
         [](plugins::BufferView) {},
         [](const rtp::PacketView&) {},
         [](NimRTCEngine::CallFailure, std::string_view) {},
@@ -2667,12 +2660,12 @@ TEST(TransportManagerIce, OnTransportRecvProcessesChangeCipherSpec) {
     IceHarness h;
     ScriptedIce ice;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     const std::vector<std::uint8_t> pkt = {20, 1, 2, 3};
 
     h.transport.on_transport_recv(
         state, &ice, plugins::BufferView(pkt.data(), pkt.size()),
-        [] { return true; }, [] { return false; }, video_codec, true,
+        [] { return true; }, [] { return false; }, video_encoder, true,
         [](plugins::BufferView) {},
         [](const rtp::PacketView&) {},
         [](NimRTCEngine::CallFailure, std::string_view) {},
@@ -2740,12 +2733,12 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsReturnsZeroWithoutSession) {
     IceHarness h;
     ScriptedIce ice;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     int fail_calls = 0;
 
     h.dtls_w.reset();
     const int sent = h.transport.drain_dtls(
-        state, &ice, video_codec, true,
+        state, &ice, video_encoder, true,
         [&](NimRTCEngine::CallFailure, std::string_view) { ++fail_calls; },
         [](std::span<const std::uint8_t>) {});
 
@@ -2758,7 +2751,7 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsSendsOutboundRecordsAndAppData) {
     IceHarness h;
     ScriptedIce ice;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
 
     nimrtc::dtls::DtlsRecord rec1;
     rec1.bytes = {1, 2, 3};
@@ -2767,14 +2760,18 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsSendsOutboundRecordsAndAppData) {
     h.dtls->outbound = {rec1, rec2};
     h.dtls->app_data = {{9, 9, 9}};
     int ctl_calls = 0;
-    std::span<const std::uint8_t> ctl_bytes;
+    // The control callback's span points into the DTLS session's app-data
+    // buffer, which `drain_dtls()` owns for the duration of the call only.
+    // Holding the span past the call reads freed memory -- the Linux legs
+    // caught it as a garbage first byte (2026-11-30).  Copy the bytes.
+    std::vector<std::uint8_t> ctl_bytes;
 
     const int sent = h.transport.drain_dtls(
-        state, &ice, video_codec, true,
+        state, &ice, video_encoder, true,
         [](NimRTCEngine::CallFailure, std::string_view) {},
         [&](std::span<const std::uint8_t> bytes) {
             ++ctl_calls;
-            ctl_bytes = bytes;
+            ctl_bytes.assign(bytes.begin(), bytes.end());
         });
 
     EXPECT_EQ(sent, 2);
@@ -2792,13 +2789,13 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsReportsFailureWhenDtlsFails) {
     IceHarness h;
     ScriptedIce ice;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     h.dtls->state_val = nimrtc::dtls::DtlsState::Failed;
     NimRTCEngine::CallFailure last_failure = NimRTCEngine::CallFailure::kNone;
     std::string last_reason;
 
     const int sent = h.transport.drain_dtls(
-        state, &ice, video_codec, true,
+        state, &ice, video_encoder, true,
         [&](NimRTCEngine::CallFailure failure, std::string_view reason) {
             last_failure = failure;
             last_reason = std::string(reason);
@@ -2813,23 +2810,23 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsReportsFailureWhenDtlsFails) {
 TEST(TransportManagerDtlsSrtp, MaybeInstallSrtpKeysSkipsWithoutSessionOrKeys) {
     IceHarness h;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
 
     // No DTLS session at all.
     h.dtls_w.reset();
-    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
     EXPECT_FALSE(h.security.srtp_installed);
 
     // DTLS present but not Connected.
     h.dtls_w = h.dtls;
     h.dtls->state_val = nimrtc::dtls::DtlsState::HelloSent;
-    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
     EXPECT_FALSE(h.security.srtp_installed);
 
     // Connected but no SRTP context injected.
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
     h.dtls->keying_material = make_keying_material();
-    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
     EXPECT_FALSE(h.security.srtp_installed);
 }
 
@@ -2837,13 +2834,13 @@ TEST(TransportManagerDtlsSrtp, MaybeInstallSrtpKeysInstallsKeysWhenConnected) {
     nimrtc::srtp::register_default_plugins();
     IceHarness h;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
     h.dtls->keying_material = make_keying_material();
     state.dtls_is_client = true;
 
-    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
 
     EXPECT_TRUE(h.security.srtp_installed);
     // The RFC 5764 halves: the peer's keys make the inbound session, our own
@@ -2914,7 +2911,7 @@ TEST(TransportManagerSrtpProfile,
     nimrtc::srtp::register_default_plugins();
     IceHarness h;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
@@ -2927,7 +2924,7 @@ TEST(TransportManagerSrtpProfile,
     km.profile = nimrtc::dtls::SrtpProfile::Aes128Gcm;
     h.dtls->keying_material = km;
 
-    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
 
     EXPECT_FALSE(h.security.srtp_installed)
         << "the keys must NOT be installed when the negotiated profile "
@@ -2944,7 +2941,7 @@ TEST(TransportManagerSrtpProfile,
     nimrtc::srtp::register_default_plugins();
     IceHarness h;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
@@ -2957,7 +2954,7 @@ TEST(TransportManagerSrtpProfile,
     km.profile = nimrtc::dtls::SrtpProfile::Aes128CmSha1_80;
     h.dtls->keying_material = km;
 
-    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
 
     EXPECT_TRUE(h.security.srtp_installed);
     EXPECT_NE(h.srtp->get_session(0, /*outgoing=*/false), nullptr);
@@ -2980,7 +2977,7 @@ TEST(TransportManagerSrtpProfile, TheAeadSaltIsCutToTwelveBytes) {
 
     IceHarness h;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>(
         "recording-srtp");
@@ -3002,7 +2999,7 @@ TEST(TransportManagerSrtpProfile, TheAeadSaltIsCutToTwelveBytes) {
     h.dtls->keying_material = km;
 
     reset_recording_srtp_backend();
-    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
 
     EXPECT_TRUE(h.security.srtp_installed);
 
@@ -3031,7 +3028,7 @@ TEST(TransportManagerSrtpProfile, TheAesCmSaltKeepsItsFourteenBytes) {
 
     IceHarness h;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>(
         "recording-srtp");
@@ -3047,7 +3044,7 @@ TEST(TransportManagerSrtpProfile, TheAesCmSaltKeepsItsFourteenBytes) {
     h.dtls->keying_material = km;
 
     reset_recording_srtp_backend();
-    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
 
     EXPECT_TRUE(h.security.srtp_installed);
     ASSERT_NE(h.srtp->get_session(0, /*outgoing=*/true), nullptr);
@@ -3062,7 +3059,7 @@ TEST(TransportManagerSrtpProfile, AZeroLengthSaltRefusesToInstallTheKeys) {
     nimrtc::srtp::register_default_plugins();
     IceHarness h;
     SessionState state;
-    std::unique_ptr<plugins::IVideoCodec> video_codec;
+    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
@@ -3072,7 +3069,7 @@ TEST(TransportManagerSrtpProfile, AZeroLengthSaltRefusesToInstallTheKeys) {
     km.master_salt_len = 0;
     h.dtls->keying_material = km;
 
-    h.transport.maybe_install_srtp_keys(state, video_codec, true);
+    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
 
     EXPECT_FALSE(h.security.srtp_installed);
 }

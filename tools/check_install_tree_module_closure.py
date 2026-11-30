@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_install_tree_module_closure.py — slice v1-install-tree-module-closure (ADR-039).
+"""check_install_tree_module_closure.py — slice v1-install-tree-module-closure (ADR-041).
 
 Computes the engine link closure — the set of `nimrtc_*` static archives a
 downstream host must carry to link `nimrtc::engine` from an installed bundle —

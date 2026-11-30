@@ -97,14 +97,6 @@ constexpr std::size_t kSrtcpIndexTrailerLen = 4;
 constexpr std::uint8_t kSrtcpEncryptedFlag = 0x80;
 
 // ---------------------------------------------------------------------------
-// PRF labels (RFC 3711 §4.3.1)
-// ---------------------------------------------------------------------------
-
-constexpr std::uint8_t kLabelEncryptionKey = 0x00;
-constexpr std::uint8_t kLabelAuthKey      = 0x01;
-constexpr std::uint8_t kLabelSaltingKey   = 0x02;
-
-// ---------------------------------------------------------------------------
 // Big-endian helpers
 // ---------------------------------------------------------------------------
 

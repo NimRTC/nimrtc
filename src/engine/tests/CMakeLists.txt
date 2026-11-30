@@ -161,10 +161,18 @@ endif()
 # they need no concrete plugin backends — the engine library carries the
 # two TUs (`engine_transport_stats.cpp`, `engine_connectivity_profile.cpp`)
 # whose symbols the tests resolve.
+#
+# PAL Slice 2 / TPAL-5 (v0.11.0): `nimrtc_core_objects` carries the
+# unified registrar table, which holds a reference to
+# `&nimrtc::datachannel::register_default_plugins`.  `nimrtc::engine`
+# links that OBJECT library PUBLIC-ly, so the symbol has to resolve here
+# too — the same fix the top-level `tests/CMakeLists.txt` applies to every
+# engine-linking test.
 target_link_libraries(test_engine_connectivity PRIVATE
     nimrtc::engine
     nimrtc::core
     nimrtc::plugins
+    nimrtc::datachannel
     GTest::gtest_main)
 
 target_include_directories(test_engine_connectivity PRIVATE

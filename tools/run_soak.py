@@ -329,6 +329,164 @@ def shutil_which(name):
 
 
 # ---------------------------------------------------------------------------
+# The designed-dirty GmSSL submodule
+# ---------------------------------------------------------------------------
+#
+# `src/third_party/gmssl/src` is a git submodule, and NimRTC carries a
+# local patch for it (the RFC 5764 `use_srtp` extension, ADR-081 route
+# A).  The patch cannot live as an edit in this repository -- the parent
+# tree records a gitlink -- so it travels as a versioned patch file in
+# `src/third_party/gmssl/patches/` and is applied **into the submodule's
+# working tree** at build time by `tools/apply_gmssl_patches.py`.
+#
+# The consequence is that `git status` reports `src/third_party/gmssl/src`
+# as dirty **forever**, on every machine that built the GmSSL backend.
+# A soak window that demands a clean tree would therefore never be
+# green -- and "the window is never green" is indistinguishable from
+# "the window is green and the tool cannot see it".
+#
+# So the flag is computed against the tree **minus** the patch set.
+# The exemption is deliberately narrow, and it is *verified* rather
+# than assumed:
+#
+#   * the submodule's own diff must be **exactly** the patch set --
+#     no more, no less.  An extra hand edit in the submodule is a
+#     real change to the program, and it is not excused;
+#   * the patch set itself is versioned in this repository, so what
+#     the exemption forgives is *known* content, not unknown content;
+#   * anything else dirty in the tree -- any other submodule, any
+#     source file -- still makes the day dirty.
+#
+# When the check cannot be made (no git, no submodule, no patch tool),
+# the answer is "dirty", which is the conservative reading: the window
+# may not be credited on the strength of a check that did not run.
+
+# The submodule, and the patch set that is applied into it.
+GMSSL_SUBMODULE = "src/third_party/gmssl/src"
+GMSSL_PATCH_DIR = "src/third_party/gmssl/patches"
+GMSSL_PATCH_TOOL = "tools/apply_gmssl_patches.py"
+
+
+def _git_status_paths(root, paths=None):
+    """The porcelain status lines of `root`, restricted to `paths`."""
+    cmd = ["git", "-C", str(root), "status", "--porcelain"]
+    if paths:
+        cmd += ["--"] + list(paths)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [line for line in decode(proc.stdout).splitlines() if line.strip()]
+
+
+def _gmssl_submodule_is_only_patch_dirty():
+    """Whether the tree's only difference is the designed-dirty submodule.
+
+    Returns True only when **both** hold:
+
+      * every other path in the tree is clean; and
+      * the submodule's own difference is exactly the patch set.
+
+    The second half is checked by **reversing** the patch set in a
+    scratch copy and comparing: if the submodule's diff vanishes when
+    the patches are reversed, then the diff *was* the patches, and
+    nothing else.
+
+    A scratch copy is used because the check must not touch the tree
+    the evidence is about -- the tree is the thing being measured, and
+    a check that modifies it would be measuring something else.
+    """
+    # 1. Everything except the GmSSL submodule must be clean.
+    others = _git_status_paths(REPO_ROOT)
+    if others is None:
+        return False
+    residue = []
+    for line in others:
+        # A porcelain line is "XY <path>"; the path may be quoted.
+        path = line[3:].strip() if len(line) > 3 else ""
+        if path == GMSSL_SUBMODULE:
+            continue
+        residue.append(line)
+    if residue:
+        return False
+
+    # 2. The submodule's difference must be exactly the patch set.
+    sub = REPO_ROOT / GMSSL_SUBMODULE
+    if not sub.is_dir():
+        return False
+    sub_status = _git_status_paths(sub)
+    if not sub_status:
+        # The submodule is clean, so there is nothing to forgive.
+        return True
+
+    patches = sorted((REPO_ROOT / GMSSL_PATCH_DIR).glob("*.patch"))
+    if not patches:
+        return False
+
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp) / "gmssl"
+        try:
+            shutil.copytree(sub, scratch, symlinks=True)
+        except (OSError, shutil.Error):
+            return False
+        # The copy is not a git checkout, so it is given one: the
+        # patches are applied against it with `git apply`.
+        try:
+            subprocess.run(["git", "init", "-q", str(scratch)],
+                           capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        for patch in patches:
+            # First `--check`: the patch must be fully applied in the
+            # submodule, or the difference is not the patch set.
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", str(scratch), "apply", "--reverse",
+                     "--check", str(patch.resolve())],
+                    capture_output=True, timeout=120)
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if proc.returncode != 0:
+                return False
+        # Reverse the patches for real and see whether the tree becomes
+        # clean.  If it does, the difference *was* the patch set.
+        for patch in patches:
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", str(scratch), "apply", "--reverse",
+                     str(patch.resolve())],
+                    capture_output=True, timeout=120)
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if proc.returncode != 0:
+                return False
+        after = _git_status_paths(scratch)
+        if after is None:
+            return False
+        return not after
+
+
+def tree_is_dirty_beyond_patches():
+    """Whether the tree carries changes beyond the designed patch set.
+
+    True when the tree is dirty, false when it is clean, and **true**
+    (the conservative answer) when the exemption cannot be verified.
+    """
+    try:
+        if _gmssl_submodule_is_only_patch_dirty():
+            return False
+    except Exception:
+        # A check that failed is not a check that passed.  The window
+        # keeps its conservative reading.
+        return True
+    return True
+
+
+
+# ---------------------------------------------------------------------------
 # Evidence records
 # ---------------------------------------------------------------------------
 
@@ -414,6 +572,13 @@ def git_provenance():
             provenance["git_dirty"] = bool(decode(proc.stdout).strip())
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+    # The GmSSL submodule is **designed** to be dirty, so the flag above
+    # is always true on a tree that built the GmSSL backend -- and the
+    # window would never be green.  See `tree_is_dirty_beyond_patches`
+    # for why that is not a hole in the rule.
+    if provenance["git_dirty"]:
+        provenance["git_dirty"] = tree_is_dirty_beyond_patches()
 
     return provenance
 

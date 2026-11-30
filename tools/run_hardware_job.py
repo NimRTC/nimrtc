@@ -292,13 +292,19 @@ def publish(records: list[Path], summary_path: Path | None,
             handle.write("evidence<<%s\n%s%s\n" % (delimiter, body, delimiter))
 
     if annotations_path is not None:
-        # The workflow-file "error annotation" format.  The runner
-        # parses a line that starts with `::<command> key=value,...::`
-        # and turns it into a check-run annotation; the API serves the
-        # annotations of a check run over `actions:read`.  The record
-        # is carried in a `file=`/`line=` pair pointing at an existing
-        # tree file (GitHub drops an annotation whose file does not
-        # exist), with one escaped line per record.
+        # The workflow-file annotation format.  The runner parses a line
+        # that starts with `::<command> key=value,...::` and turns it
+        # into a check-run annotation; the API serves the annotations
+        # of a check run over `actions:read`.  The record is carried
+        # in a `file=`/`line=` pair pointing at an existing tree file
+        # (GitHub drops an annotation whose file does not exist), with
+        # one escaped line per record.
+        #
+        # The command is `notice`, not `error`: an `::error::` marks
+        # the step as failed, and a *green* evidence record is not a
+        # failure -- it is the whole point of the job.  The reader
+        # peels the title off the message either way, so the level
+        # does not change what it finds.
         #
         # Escaping: the property *values* escape `%`, CR, LF, `:` and
         # `,`; the message escapes only `%`, CR and LF.  An
@@ -326,11 +332,25 @@ def publish(records: list[Path], summary_path: Path | None,
         # is the right thing to point at, because the annotation is
         # about that tool's output.
         anchor = "tools/run_hardware_job.py"
-        lines = ["::error title=nimrtc hardware evidence,file=%s,line=1::%s"
+        lines = ["::notice title=nimrtc hardware evidence,file=%s,line=1::%s"
                  % (prop(anchor), msg(line))
                  for line in body.splitlines() if line.strip()]
         with annotations_path.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write("\n".join(lines) + "\n")
+
+        # The runner parses workflow commands out of the step's
+        # **stdout**, not out of a file.  Writing the annotation to a
+        # file and stopping there produces a file nobody reads: the
+        # check run gets no annotations, and the run's page shows
+        # nothing.  The file is kept for whoever reads the machine
+        # afterwards, but the command has to be *printed* as well, or
+        # the annotation never reaches the API.
+        #
+        # This is why the evidence was produced and published and still
+        # not found: `tools/read_hardware_evidence.py` looked in the
+        # one place the record had never been.
+        for line in lines:
+            print(line)
 
     return body
 
@@ -596,15 +616,29 @@ def self_test() -> int:
         # is the workflow-file one; a `,` in a property value would
         # split it into a new property, so it must be escaped.
         ann = root / "annotations.txt"
-        publish(found, None, None, ann)
+        import contextlib
+        import io
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            publish(found, None, None, ann)
         ann_lines = ann.read_text(encoding="utf-8").splitlines()
         check(len(ann_lines) == 2, "one annotation line per record")
-        check(ann_lines[0].startswith("::error title=nimrtc hardware evidence,"),
+        check(ann_lines[0].startswith("::notice title=nimrtc hardware evidence,"),
               "an annotation line starts with the runner's marker")
         check("file=tools/run_hardware_job.py,line=1::" in ann_lines[0],
               "the annotation anchors on a tree file and line")
         check(ann_lines[0].count('"verdict":"PASS"') == 1,
               "the annotation carries the record")
+        # The annotation has to be *printed* as well as written: the
+        # runner parses workflow commands out of the step's stdout, so
+        # a file nobody reads is an annotation that never reaches the
+        # API.  That is what made the evidence unfindable.
+        printed = [line for line in captured.getvalue().splitlines()
+                   if line.startswith("::notice title=nimrtc hardware evidence,")]
+        check(len(printed) == len(ann_lines),
+              "every annotation is printed for the runner to parse")
+        check(printed and printed[0] == ann_lines[0],
+              "the printed annotation is the one that was written")
         # Every comma in the prefix is a property separator; every comma
         # in the message is escaped.  Split on the first `::` after the
         # prefix: what comes before holds exactly two separators, what

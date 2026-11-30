@@ -474,7 +474,8 @@
             "src/third_party/gmssl/CMakeLists.txt"
           ],
           "specPath": "specs/slices/v1-gm-srtp-backend.md",
-          "state": "draft"
+          "state": "completed",
+          "note": "A6+A7：SM4-GCM SRTP 后端 + 测试向量。ADR-081 profile。已 freeze → gate（build 0 / ctest 2647/2647 / 验收 23/23）→ sign → merge version/v6（2d8cbad0）。"
         },
         {
           "id": "v1-gm-srtp-negotiation",

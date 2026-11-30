@@ -58,6 +58,7 @@ expired log).
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -76,9 +77,52 @@ FENCE_RE = re.compile(r"```jsonl\n(.*?)```", re.DOTALL)
 LOG_PREFIX_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ")
 
 
+def gh_executable() -> str:
+    """The `gh` to run, or "gh" when nothing better is on PATH.
+
+    The GitHub CLI is a **Windows** program on a Windows workstation,
+    and the release check is a POSIX shell script -- which on this
+    machine means it runs under WSL, where a Windows `.exe` is found
+    by its full name but not by its bare name: `gh` is not on the
+    WSL PATH, and `gh.exe` is not either unless the Windows program's
+    own directory is on it.
+
+    So the Windows install is looked for by its well-known path, and
+    `gh.exe` is tried first there: a Windows binary cannot run under a
+    POSIX shell, and `gh.exe` is the name the file actually has.
+    """
+    if sys.platform.startswith("linux") and os.name != "nt":
+        for base in ("/mnt/c/Program Files/GitHub CLI",
+                     "/mnt/c/Program Files (x86)/GitHub CLI"):
+            candidate = os.path.join(base, "gh.exe")
+            if os.path.isfile(candidate):
+                return candidate
+    return "gh"
+
+
 def gh(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", "api"] + args, capture_output=True,
-                          text=True, encoding="utf-8", errors="replace")
+    """`gh api <args>`, as a completed process.
+
+    A missing `gh` is **not** an exception here.  The GitHub CLI is not
+    installed everywhere -- a WSL shell on a Windows workstation, a
+    release machine that only has the token -- and a reader that
+    raises `FileNotFoundError` on a missing binary tells the caller
+    *nothing*: the check that ran it reports the wrong cause (this is
+    what happened: the freeze check said "no Python interpreter on
+    PATH" when the interpreter was there and `gh` was the thing that
+    was missing).
+
+    So a missing `gh` is reported the way any other failure is: a
+    non-zero exit code and a message on stderr.
+    """
+    exe = gh_executable()
+    try:
+        return subprocess.run([exe, "api"] + args, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
+    except (FileNotFoundError, NotADirectoryError):
+        return subprocess.CompletedProcess(
+            args=[exe, "api"] + args, returncode=127, stdout="",
+            stderr="gh is not on PATH")
 
 
 def local_records(directory: Path) -> list[dict]:
@@ -150,6 +194,13 @@ def remote_records(candidate: str) -> tuple[list[dict], str, str]:
     runs = gh(["repos/%s/actions/workflows/hardware.yml/runs?per_page=30"
                % REPO])
     if runs.returncode != 0:
+        # A missing `gh` is a different thing from a `gh` that failed:
+        # the first means the tool is not installed here, the second
+        # means it could not be reached or could not authenticate.  The
+        # caller reports this text, so it has to name the real cause.
+        if runs.returncode == 127:
+            return [], ("the GitHub CLI (gh) is not on PATH, so the "
+                        "archived hardware run could not be read"), ""
         return [], "gh could not list the hardware runs (auth or network)", ""
     try:
         data = json.loads(runs.stdout)

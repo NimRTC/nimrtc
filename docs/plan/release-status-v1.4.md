@@ -13,7 +13,10 @@
 | **`v1.4.0` tag** | **not cut — held** (owner decision, 2026-11-26) |
 | **Current git tags matching `v1.4*`** | none |
 | **Released line** | `v1.3.1` (the last tag on this repository) |
-| **`version/v3` branch** | still receiving merges — the hold is on the *tag*, not the branch |
+| **`version/v3` branch** | delivered into `feat/v14-turn-tls` — the hold is on the *tag*, not on the branch |
+| **`version/v5` branch** | delivered into `feat/v14-turn-tls` on 2026-11-28 (tag `plan-1795166129234/v5`) — carries A3, A4, A5 |
+| **`version/v6` branch** | **in progress** (`dependsOn: v5`) — carries the remaining work: A1, A2, A6+A7, A8a, A8b.  Created 2026-11-30 (base commit `8da3f739`).  **A8a and A8b are signed and merged into it**: A8a's evidence chain was backfilled on 2026-11-30 (`zelto freeze` → `gate` → `sign` against the existing commit `6d42a28d`; gate green — build exit 0, ctest exit 0, slice acceptance 22/22), A8b was signed the same day (its gate had already run green), and both were then merged explicitly — per ADR-018 a signature does not merge, so `zelto merge` is a separate step.  **A6+A7 are signed and merged into it as well** (commit `2d8cbad0`, 2026-11-30) — that slice went through the full flow on its own merits (`zelto freeze` → `gate` (build exit 0, `ctest` 2647/2647, slice acceptance 23/23) → `sign --approve` → `zelto merge`), not by backfill.  A1 and A2 remain: specs written, `zelto check` green, not started |
+| **zelto version tags** | `plan-1795166129234/v3`, `plan-1795166129234/v5` — zelto's *version addresses* (ADR-110), **not** release tags |
 
 ## The three gates (all must hold)
 
@@ -21,7 +24,7 @@ From `docs/plan/v1.4-plan.md` §11.2.  They are independent.
 
 | Gate | Requirement | Status |
 |---|---|---|
-| **A** | The supplementary items (§11.4, A1–A8) are developed, each via a frozen slice merged into `version/v3` | open — enumerated 2026-11-26, **no slice started** |
+| **A** | The supplementary items (§11.4, A1–A8) are developed, each via a frozen slice merged into the current version branch | open — **seven of eight closed** (A3, A4, A5 — delivered on `version/v5`, 2026-11-28; A8a and A8b — merged into `version/v6`, 2026-11-30; A6 and A7 — merged into `version/v6` as commit `2d8cbad0`, 2026-11-30).  The remaining work is on **`version/v6`** (`dependsOn: v5`), **all five slices have written specs and pass `zelto check`**.  **A8a and A8b are signed and merged** (2026-11-30): A8a's evidence chain was backfilled with `zelto freeze` → `gate` → `sign` against the existing commit `6d42a28d` (gate green — build exit 0, ctest exit 0, slice acceptance 22/22), and A8b was signed the same day (its gate had already run green); both were then merged into `version/v6` as explicit, separate steps — per ADR-018 a signature does not merge.  (Writing the backfill into the specs changed their content, which invalidated the frozen hashes; both slices were revised, re-frozen, re-gated and re-signed through `zelto` so the signature covers the spec as written).  **A6 and A7 are signed and merged** (2026-11-30): `v1-gm-srtp-backend` carries both the SM4-GCM backend (A6) and its pinned test vectors (A7) — same slice, same PR, because "a backend without vectors is not evidence".  Its gate was green on the first run (build exit 0, `ctest` 2647/2647, slice acceptance 23/23) |
 
 > **2026-11-29 (owner decision).**  Gate A's list is **final**: A1 =
 > `VideoPipeline`, A2 = `AudioPipeline`, A3 = `RtcpProcessor`, A4 =
@@ -76,6 +79,31 @@ namespaced by plan), not a release tag.  It points at `a2bb408c`, the
 `version/v3` tip at the moment of that ship.  It is deliberately *not*
 re-pointed at later tips: it records which commit was shipped, the same
 way the event does.
+
+## Why Gate A's remaining five produced an ADR
+
+A6/A7/A8 could not be written as ordinary slices, because **the thing
+they implement does not exist yet in any standard.**
+
+The SRTP protection profiles are registered with IANA
+(<https://www.iana.org/assignments/srtp-protection/>).  That registry
+carries the AES-CM family, the AES-GCM family (RFC 7714), DOUBLE_AEAD
+(RFC 8723) and the ARIA family (RFC 8269).  **SM4-GCM is not in it.**
+RFC 8269 is the closest precedent, and its own method is to define an
+ARIA-CTR PRF and reuse the AES-GCM shape.
+
+So A6 is not "implement a known profile" — it is **define** one, and
+[`ADR-081`](../../docs/adr/ADR-081-sm4-gcm-srtp-profile.md) is where
+that definition lives: the SM4-CTR PRF (hand-written mod-2^16 counter,
+because GmSSL's is full-128-bit and diverges at packet 65536), the
+128-bit GCM tag, the `SRTP_SM4_GCM` wire name (NimRTC's own, **not**
+IANA-registered), and the seam id `kSm4Gcm = 4`.
+
+**ADR-081's first open question is not a documentation detail**: it asks
+who the interop counterpart is.  Until that is answered, A7's vectors
+prove that **our implementation agrees with itself** — they do not prove
+interoperability with any third-party national-crypto product, and
+neither the `CHANGELOG` nor the slice spec may say they do.
 
 ## If you are about to cut a tag
 

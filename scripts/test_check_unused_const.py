@@ -184,6 +184,83 @@ def main() -> int:
         found = run(case)
         assert found == [], found
 
+        # 14. A string literal that *contains* a comment marker is not a
+        #     comment.  A file may legitimately contain the literal
+        #     `"//"` (a scanner that looks for a comment marker does).
+        #     If the gate strips comments before literals, that `//`
+        #     starts a "comment" that swallows the literal's closing
+        #     quote, and every later literal in the file is
+        #     mis-detected -- so a constant that is read later in the
+        #     file looks unread and is reported.
+        case = tmp / "case14"
+        case.mkdir()
+        (case / "o.cpp").write_text(
+            'const char* kMarker = "//";\n'
+            'constexpr int kRead = 15;\n'
+            'int o() { return kRead; }\n',
+            encoding="utf-8",
+        )
+        found = run(case)
+        assert not any("kRead" in f for f in found), found
+
+        # 15. The same, with the marker literal *after* the constant:
+        #     the desynchronisation is not positional, so the constant
+        #     must not be reported either.
+        case = tmp / "case15"
+        case.mkdir()
+        (case / "p.cpp").write_text(
+            'constexpr int kRead2 = 16;\n'
+            'int p() { return kRead2; }\n'
+            'const char* kMarker2 = "/*";\n',
+            encoding="utf-8",
+        )
+        found = run(case)
+        assert not any("kRead2" in f for f in found), found
+
+        # 16. A character literal that contains a double quote (`'"'`)
+        #     is not the start of a string literal.  A scanner that only
+        #     knows about string literals reads that quote as a string
+        #     start, and the string then runs until the next unescaped
+        #     double quote further down the file -- so every literal
+        #     boundary after that point is shifted by one and a constant
+        #     that is read later looks unread.
+        case = tmp / "case16"
+        case.mkdir()
+        (case / "q.cpp").write_text(
+            "constexpr int kRead3 = 17;\n"
+            "int q() { return kRead3; }\n"
+            "bool is_quote(char c) { return c == '\"'; }\n",
+            encoding="utf-8",
+        )
+        found = run(case)
+        assert not any("kRead3" in f for f in found), found
+
+        # 17. The escaped char literal `'\\''` must not desynchronise
+        #     the scanner either.
+        case = tmp / "case17"
+        case.mkdir()
+        (case / "r.cpp").write_text(
+            "constexpr int kRead4 = 18;\n"
+            "int r() { return kRead4; }\n"
+            "bool is_backslash(char c) { return c == '\\\\'; }\n",
+            encoding="utf-8",
+        )
+        found = run(case)
+        assert not any("kRead4" in f for f in found), found
+
+        # 18. zelto's own runtime state is not this tree's code.  The
+        #     worktrees under `.zelto/` are checkouts of this very
+        #     repository, so a defect there belongs to that branch's own
+        #     gate run -- reporting it here would report the same file
+        #     twice.
+        case = tmp / "case18"
+        (case / ".zelto" / "worktrees" / "w1").mkdir(parents=True)
+        (case / ".zelto" / "worktrees" / "w1" / "s.cpp").write_text(
+            "constexpr int kInWorktree = 19;\n", encoding="utf-8"
+        )
+        found = run(case)
+        assert not any("kInWorktree" in f for f in found), found
+
         print("all checks passed")
         return 0
     finally:

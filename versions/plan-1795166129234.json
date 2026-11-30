@@ -40,97 +40,6 @@
           ],
           "specPath": "specs/slices/v1-n5-turn-server.md",
           "state": "draft"
-        },
-        {
-          "id": "v1-ice-recovery",
-          "title": "N3：重连策略（ICE 重启状态机：退避/上限/终态）",
-          "module": "引擎 (engine)",
-          "writes": [
-            "src/engine/**",
-            "src/core/include/nimrtc/core/engine_errors.hpp",
-            "tests/acceptance/v1-ice-recovery/acceptance.test.cjs"
-          ],
-          "specPath": "specs/slices/v1-ice-recovery.md",
-          "state": "draft",
-          "note": "ADR-031；version/v3 8abb815a"
-        },
-        {
-          "id": "v1-turn-credentials",
-          "title": "N7：TURN 凭据作为一等 seam（宿主提供、引擎拉取）",
-          "module": "引擎 (engine)",
-          "writes": [
-            "src/engine/**",
-            "tests/acceptance/v1-turn-credentials/acceptance.test.cjs"
-          ],
-          "specPath": "specs/slices/v1-turn-credentials.md",
-          "state": "draft",
-          "note": "ADR-032；version/v3 3529b44a"
-        },
-        {
-          "id": "v1-path-change-report",
-          "title": "N8：路径切换报告（old pair → new pair + 原因）",
-          "module": "引擎 (engine)",
-          "writes": [
-            "src/engine/**",
-            "tests/acceptance/v1-path-change-report/acceptance.test.cjs"
-          ],
-          "specPath": "specs/slices/v1-path-change-report.md",
-          "state": "draft",
-          "note": "ADR-033；version/v3 b4aa77ec"
-        },
-        {
-          "id": "v1-macos-install-proof",
-          "title": "N9：库打包（macOS install + 下游 find_package 证明）",
-          "module": "构建与分发 (cmake/ci)",
-          "writes": [
-            ".github/workflows/ci.yml",
-            "cmake/**",
-            "docs/api/public_headers.manifest",
-            "tests/acceptance/v1-macos-install-proof/acceptance.test.cjs"
-          ],
-          "specPath": "specs/slices/v1-macos-install-proof.md",
-          "state": "draft",
-          "note": "ADR-034；version/v3 18775f73"
-        },
-        {
-          "id": "v1-sdk-sample",
-          "title": "N6：≤200 行样例（几行代码跑完一通话 + 行数预算进入 CI）",
-          "module": "参考实现 (examples)",
-          "writes": [
-            "examples/**",
-            ".github/workflows/ci.yml",
-            "tools/**",
-            "tests/acceptance/v1-sdk-sample/acceptance.test.cjs"
-          ],
-          "specPath": "specs/slices/v1-sdk-sample.md",
-          "state": "draft",
-          "note": "ADR-036；version/v3 657941be"
-        },
-        {
-          "id": "v1-install-tree-video-deps",
-          "title": "N6 缺口①：安装树补上视频依赖（nvcodec + OpenH264 顺序 + d3d11/dxgi）",
-          "module": "构建与分发 (cmake/ci)",
-          "writes": [
-            "cmake/**",
-            "docs/api/engine_api.md",
-            "tests/acceptance/v1-install-tree-video-deps/acceptance.test.cjs"
-          ],
-          "specPath": "specs/slices/v1-install-tree-video-deps.md",
-          "state": "draft",
-          "note": "ADR-038；version/v3 85f142c9"
-        },
-        {
-          "id": "v1-install-tree-module-closure",
-          "title": "N6 缺口②：安装树链上引擎链接闭包里的每个模块",
-          "module": "构建与分发 (cmake/ci)",
-          "writes": [
-            "cmake/**",
-            "docs/api/engine_api.md",
-            "tests/acceptance/v1-install-tree-module-closure/acceptance.test.cjs"
-          ],
-          "specPath": "specs/slices/v1-install-tree-module-closure.md",
-          "state": "draft",
-          "note": "ADR-039；version/v3（后补，见版本计划外记录）"
         }
       ],
       "integrationTestDir": "tests/acceptance/v1/",
@@ -234,6 +143,142 @@
           "specPath": "specs/slices/v1-turn-tls-trust.md",
           "state": "draft",
           "note": "ADR-037；version/v3 ac2eeac0"
+        },
+        {
+          "id": "v1-ice-recovery",
+          "title": "N3：重连策略（ICE 重启状态机：退避/上限/终态）",
+          "module": "引擎 (engine)",
+          "writes": [
+            "CHANGELOG.md",
+            "src/core/include/nimrtc/core/engine_errors.hpp",
+            "src/engine/CMakeLists.txt",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/src/engine.cpp",
+            "src/engine/src/engine_ice_recovery.cpp",
+            "src/engine/src/engine_ice_recovery.hpp",
+            "src/engine/src/engine_media.cpp",
+            "src/engine/src/engine_session_state.hpp",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/src/engine_transport_stats.cpp",
+            "src/engine/tests/CMakeLists.txt",
+            "src/engine/tests/test_engine_ice_recovery.cpp",
+            "src/modules/ice/include/nimrtc/ice/tcp_candidate.hpp",
+            "tests/acceptance/v1-ice-recovery/acceptance.test.cjs"
+          ],
+          "specPath": "specs/slices/v1-ice-recovery.md",
+          "state": "completed",
+          "note": "ADR-031；version/v3 8abb815a；ADR-127：计划归属由 v1 修正为 v3（规格自身写明归属 v3；实际合入见合并提交）"
+        },
+        {
+          "id": "v1-turn-credentials",
+          "title": "N7：TURN 凭据作为一等 seam（宿主提供、引擎拉取）",
+          "module": "引擎 (engine)",
+          "writes": [
+            "CHANGELOG.md",
+            "src/engine/CMakeLists.txt",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/src/engine.cpp",
+            "src/engine/src/engine_session_state.hpp",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/src/engine_transport_stats.cpp",
+            "src/engine/src/engine_turn_credentials.cpp",
+            "src/engine/src/engine_turn_credentials.hpp",
+            "src/engine/tests/CMakeLists.txt",
+            "src/engine/tests/test_engine_turn_credentials.cpp",
+            "tests/acceptance/v1-turn-credentials/acceptance.test.cjs"
+          ],
+          "specPath": "specs/slices/v1-turn-credentials.md",
+          "state": "completed",
+          "note": "ADR-032；version/v3 3529b44a；ADR-127：计划归属由 v1 修正为 v3（规格自身写明归属 v3；实际合入见合并提交）"
+        },
+        {
+          "id": "v1-path-change-report",
+          "title": "N8：路径切换报告（old pair → new pair + 原因）",
+          "module": "引擎 (engine)",
+          "writes": [
+            "CHANGELOG.md",
+            "src/engine/CMakeLists.txt",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/src/engine.cpp",
+            "src/engine/src/engine_path_change.cpp",
+            "src/engine/src/engine_path_change.hpp",
+            "src/engine/src/engine_session_state.hpp",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/src/engine_transport_stats.cpp",
+            "src/engine/tests/CMakeLists.txt",
+            "src/engine/tests/test_engine_path_change.cpp",
+            "tests/acceptance/v1-path-change-report/acceptance.test.cjs"
+          ],
+          "specPath": "specs/slices/v1-path-change-report.md",
+          "state": "completed",
+          "note": "ADR-033；version/v3 b4aa77ec；ADR-127：计划归属由 v1 修正为 v3（规格自身写明归属 v3；实际合入见合并提交）"
+        },
+        {
+          "id": "v1-sdk-sample",
+          "title": "N6：≤200 行样例（几行代码跑完一通话 + 行数预算进入 CI）",
+          "module": "参考实现 (examples)",
+          "writes": [
+            "CHANGELOG.md",
+            "examples/sdk-sample/CMakeLists.txt",
+            "examples/sdk-sample/README.md",
+            "examples/sdk-sample/sample_line_budget.json",
+            "examples/sdk-sample/sdk-sample.cpp",
+            "examples/sdk-sample/sdk_signalling.hpp",
+            "tests/acceptance/v1-sdk-sample/acceptance.test.cjs",
+            "tests/acceptance/v1-sdk-sample/line_budget.js",
+            "tools/check_sample_line_budget.py",
+            "tools/check_sample_line_budget_self_test.py"
+          ],
+          "specPath": "specs/slices/v1-sdk-sample.md",
+          "state": "completed",
+          "note": "ADR-036；version/v3 657941be；ADR-127：计划归属由 v1 修正为 v3（规格自身写明归属 v3；实际合入见合并提交）"
+        },
+        {
+          "id": "v1-macos-install-proof",
+          "title": "N9：库打包（macOS install + 下游 find_package 证明）",
+          "module": "构建与分发 (cmake/ci)",
+          "writes": [
+            ".github/workflows/release.yml",
+            "CHANGELOG.md",
+            "tests/acceptance/v1-macos-install-proof/acceptance.test.cjs",
+            "tools/check_install_export.py",
+            "tools/check_install_export_self_test.py"
+          ],
+          "specPath": "specs/slices/v1-macos-install-proof.md",
+          "state": "completed",
+          "note": "ADR-034；version/v3 18775f73；ADR-127：计划归属由 v1 修正为 v3（规格自身写明归属 v3；实际合入见合并提交）"
+        },
+        {
+          "id": "v1-install-tree-video-deps",
+          "title": "N6 缺口①：安装树补上视频依赖（nvcodec + OpenH264 顺序 + d3d11/dxgi）",
+          "module": "构建与分发 (cmake/ci)",
+          "writes": [
+            "CHANGELOG.md",
+            "cmake/NimRTCConfig.cmake.in",
+            "cmake/NimRTCInstall.cmake",
+            "src/third_party/openh264/CMakeLists.txt",
+            "tests/acceptance/v1-install-tree-video-deps/acceptance.test.cjs",
+            "tools/check_install_tree_video_deps.py"
+          ],
+          "specPath": "specs/slices/v1-install-tree-video-deps.md",
+          "state": "completed",
+          "note": "ADR-038；version/v3 85f142c9；ADR-127：计划归属由 v1 修正为 v3（规格自身写明归属 v3；实际合入见合并提交）"
+        },
+        {
+          "id": "v1-install-tree-module-closure",
+          "title": "N6 缺口②：安装树链上引擎链接闭包里的每个模块",
+          "module": "构建与分发 (cmake/ci)",
+          "writes": [
+            "CHANGELOG.md",
+            "cmake/NimRTCConfig.cmake.in",
+            "cmake/NimRTCInstall.cmake",
+            "tests/acceptance/v1-install-tree-module-closure/acceptance.test.cjs",
+            "tools/check_install_tree_module_closure.py",
+            "tools/check_install_tree_module_closure_self_test.py"
+          ],
+          "specPath": "specs/slices/v1-install-tree-module-closure.md",
+          "state": "completed",
+          "note": "ADR-039；version/v3（后补，见版本计划外记录）；ADR-127：计划归属由 v1 修正为 v3（规格自身写明归属 v3；实际合入见合并提交）"
         }
       ],
       "integrationTestDir": "tests/acceptance/v3/",
@@ -284,7 +329,7 @@
         }
       ],
       "integrationTestDir": "tests/version/v4",
-      "status": "in_progress",
+      "status": "integrated",
       "baseCommit": "e9388dcd7e0817ebdd6b151e7e99d25d8b6b6a40"
     },
     {
@@ -292,41 +337,8 @@
       "dependsOn": [
         "v4"
       ],
-      "description": "波 2：模块内 —— 只在各自模块里加能力，不碰 engine.hpp 的公开面（N2/D4/D5 已在 v4 排定，这里不重复）。",
+      "description": "引擎协作类拆分（ADR-025 目标形态）+ 国密 SRTP。剩余补充项 A1/A2/A4/A5-A8 在此版本落地；A8 需改 engine.hpp 公开面，单独评审。(ADR-078)",
       "slices": [
-        {
-          "id": "v5-d3-default-device-policy",
-          "module": "device",
-          "title": "D3：引擎交付 default device policy（不再由样例实现）",
-          "writes": [
-            "src/modules/device/**",
-            "src/engine/src/engine_media.cpp",
-            "src/engine/include/nimrtc/engine/engine.hpp",
-            "examples/remote-desktop/**",
-            "tests/acceptance/v5-d3-default-device-policy/**",
-            "specs/slices/v5-d3-default-device-policy.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v5-d3-default-device-policy.md",
-          "state": "draft"
-        },
-        {
-          "id": "v5-d1-engine-audio-device",
-          "module": "audio",
-          "title": "D1：引擎零引用音频设备 → 接上音频采集/播放设备",
-          "writes": [
-            "src/engine/src/engine_media.cpp",
-            "src/engine/src/engine.cpp",
-            "src/engine/include/nimrtc/engine/engine.hpp",
-            "src/modules/audio_rx/**",
-            "src/modules/audio_tx/**",
-            "tests/acceptance/v5-d1-engine-audio-device/**",
-            "specs/slices/v5-d1-engine-audio-device.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v5-d1-engine-audio-device.md",
-          "state": "draft"
-        },
         {
           "id": "v5-n6-conference-sample",
           "module": "examples",
@@ -338,127 +350,267 @@
             "CHANGELOG.md"
           ],
           "specPath": "specs/slices/v5-n6-conference-sample.md",
-          "state": "draft"
+          "state": "completed"
         },
         {
-          "id": "v5-n9-macos-install",
-          "module": "cmake/ci",
-          "title": "N9：macOS 腿补 NIMRTC_INSTALL=ON 与 downstream find_package 证据",
+          "id": "v1-rtcp-processor-collaborator",
+          "module": "引擎 (engine)",
+          "title": "A3: RtcpProcessor 协作类（RTCP 行为收口）",
           "writes": [
-            ".github/workflows/ci.yml",
-            "cmake/**",
-            "tests/acceptance/v5-n9-macos-install/**",
-            "specs/slices/v5-n9-macos-install.md",
-            "CHANGELOG.md"
+            "src/engine/src/rtcp_processor.hpp",
+            "src/engine/src/rtcp_processor.cpp",
+            "src/engine/src/engine_rtcp.cpp",
+            "src/engine/src/engine_rtcp_xr.cpp",
+            "src/engine/src/engine_media.cpp",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/src/engine_impl.hpp",
+            "src/engine/CMakeLists.txt",
+            "tools/check_engine_layering.py",
+            "tests/test_engine_rtcp_processor.cpp",
+            "tests/CMakeLists.txt",
+            "tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs",
+            "CHANGELOG.md",
+            "specs/slices/v1-rtcp-processor-collaborator.md"
           ],
-          "specPath": "specs/slices/v5-n9-macos-install.md",
-          "state": "draft"
+          "specPath": "specs/slices/v1-rtcp-processor-collaborator.md",
+          "state": "completed"
+        },
+        {
+          "id": "v1-gm-srtp-suite",
+          "module": "SRTP (modules/srtp)",
+          "title": "A5: SecuritySuite::Sm4Gcm 枚举值",
+          "writes": [
+            "src/modules/srtp/include/nimrtc/srtp/srtp.hpp",
+            "CHANGELOG.md",
+            "specs/slices/v1-gm-srtp-suite.md"
+          ],
+          "specPath": "specs/slices/v1-gm-srtp-suite.md",
+          "state": "completed"
+        },
+        {
+          "id": "v1-transport-manager-scaffold",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-scaffold",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-scaffold.md",
+          "state": "completed"
+        },
+        {
+          "id": "v1-transport-manager-bwe",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-bwe",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-bwe.md",
+          "state": "completed"
+        },
+        {
+          "id": "v1-transport-manager-session",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-session",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-session.md",
+          "state": "completed"
+        },
+        {
+          "id": "v1-transport-manager-pacing",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-pacing",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-pacing.md",
+          "state": "completed"
+        },
+        {
+          "id": "v1-transport-manager-ice",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-ice",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-ice.md",
+          "state": "completed"
+        },
+        {
+          "id": "v1-transport-manager-tick",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-tick",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-tick.md",
+          "state": "completed"
+        },
+        {
+          "id": "v1-transport-manager-facade",
+          "module": "未指定模块",
+          "title": "v1-transport-manager-facade",
+          "writes": [],
+          "specPath": "specs/slices/v1-transport-manager-facade.md",
+          "state": "completed"
         }
       ],
       "integrationTestDir": "tests/version/v5",
-      "status": "planned"
+      "status": "delivered",
+      "baseCommit": "6b88cbb7",
+      "tag": "plan-1795166129234/v5"
     },
     {
       "version": "v6",
       "dependsOn": [
         "v5"
       ],
-      "description": "波 3：engine.hpp 公开面 —— 先立 N4 词汇，再接线 N3/N7/N8/D7/D6（同区域，必须顺序做）。",
+      "description": "Gate A 收尾：v1.4.0 的 tag hold 需要 8 项补充工作（A1-A8）全部落地。A3/A4/A5 已随 v5 交付，本版本承载剩余 5 项。A1 VideoPipeline 协作类与 A2 AudioPipeline 协作类串行（都碰 engine_media.cpp）；A6+A7 SM4-GCM SRTP 后端与测试向量同批交付（按 ADR-081 的 profile 语义）；A8 引擎侧 srtp_profile 配置面碰 engine.hpp，单独评审。A6/A7 与 A8 同属国密组、A1/A2 同属引擎组，两组文件集不相交可并行。",
       "slices": [
         {
-          "id": "v6-n4-failure-vocab",
-          "module": "transport",
-          "title": "N4：ICE/TURN 失败与传输词汇进统计面",
+          "id": "v1-gm-srtp-backend",
+          "module": "SRTP (modules/srtp)",
+          "title": "A6+A7: SM4-GCM SRTP 后端 + 测试向量/互通证明（ADR-081 profile）",
           "writes": [
-            "src/engine/src/engine_transport_stats.cpp",
+            "src/modules/srtp/**",
+            "src/plugins/include/nimrtc/plugins/srtp_backend.hpp",
+            "tests/acceptance/v1-gm-srtp-backend/**",
+            "tests/test_api_classification.cpp",
+            "specs/slices/v1-gm-srtp-backend.md",
+            "docs/adr/ADR-081-sm4-gcm-srtp-profile.md",
+            "docs/api/public_headers.manifest",
+            "CHANGELOG.md",
+            "CMakeLists.txt",
+            "cmake/NimRTCVendored.cmake",
+            "src/third_party/gmssl/CMakeLists.txt"
+          ],
+          "specPath": "specs/slices/v1-gm-srtp-backend.md",
+          "state": "completed",
+          "note": "A6+A7：SM4-GCM SRTP 后端 + 测试向量。ADR-081 profile。已 freeze → gate（build 0 / ctest 2647/2647 / 验收 23/23）→ sign → merge version/v6（2d8cbad0）。"
+        },
+        {
+          "id": "v1-gm-srtp-negotiation",
+          "module": "DTLS (modules/dtls)",
+          "title": "A8a: GmSSL use_srtp 扩展收发 + 版本化 vendor 补丁机制（ADR-082 路线 A）",
+          "writes": [
+            "src/third_party/gmssl/patches/**",
+            "src/third_party/gmssl/CMakeLists.txt",
+            "CMakeLists.txt",
+            "tools/apply_gmssl_patches.py",
+            "src/modules/dtls/backends/gmssl/**",
+            "tests/test_dtls_gmssl_use_srtp.cpp",
+            "tests/CMakeLists.txt",
+            "docs/adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md",
+            "specs/slices/v1-gm-srtp-negotiation.md",
+            "CHANGELOG.md"
+          ],
+          "specPath": "specs/slices/v1-gm-srtp-negotiation.md",
+          "state": "completed",
+          "delivery": {
+            "codeCommitted": true,
+            "commit": "6d42a28d",
+            "branch": "feat/v14-turn-tls",
+            "freezeGateSign": true,
+            "signedAt": "2026-11-30",
+            "merged": true,
+            "gate": {
+              "passed": true,
+              "commands": [
+                "build",
+                "test"
+              ],
+              "acceptance": "tests/acceptance/v1-gm-srtp-negotiation"
+            },
+            "note": "Evidence chain backfilled on 2026-11-30 (owner decision). The code had landed directly on feat/v14-turn-tls (6d42a28d), so what was missing was the evidence trail, not the implementation: zelto freeze -> gate -> sign was run against the existing commit. Two reconciliations were needed first: the root CMakeLists.txt was not covered by any policy allow rule (allow-write-root-build-manifest was added and policy/lock.json re-anchored), and the slice had no slice record at all (created with zelto create --from-spec). The gate is green (build exit 0, ctest exit 0, slice acceptance 22/22). After the spec was updated to record the backfill, the drift check caught the frozenHash mismatch; the slice was then sent back for rework (sign --revise), re-frozen, re-gated and re-signed so the signature covers the spec on disk. The merge was then run explicitly (ADR-018: a signature does not merge). Merged into version/v6 on 2026-11-30 as a noop merge (ADR-071): the code was already on the version branch, so there was no branch to merge — the trace chain records merge.completed with mode=noop and target=version/v6.",
+            "mergedInto": "version/v6",
+            "mergedAt": "2026-11-30"
+          }
+        },
+        {
+          "id": "v1-gm-srtp-profile",
+          "module": "引擎 (engine)",
+          "title": "A8b: 引擎侧 srtp_profile 配置面（公开面扩大，单独评审）",
+          "writes": [
             "src/engine/include/nimrtc/engine/engine.hpp",
-            "src/engine/tests/test_engine_transport_stats.cpp",
-            "tests/acceptance/v6-n4-failure-vocab/**",
-            "specs/slices/v6-n4-failure-vocab.md",
-            "docs/api/engine_api.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-n4-failure-vocab.md",
-          "state": "draft"
-        },
-        {
-          "id": "v6-n3-reconnect-policy",
-          "module": "engine",
-          "title": "N3：引擎自带的自动重连策略（5s 宽限 / 1-2-4-8s 退避 / 5 次每 10min）",
-          "writes": [
-            "src/engine/src/engine.cpp",
-            "src/engine/src/engine_ice_recovery.**",
-            "tests/acceptance/v6-n3-reconnect-policy/**",
-            "specs/slices/v6-n3-reconnect-policy.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-n3-reconnect-policy.md",
-          "state": "draft"
-        },
-        {
-          "id": "v6-n7-turn-credentials",
-          "module": "engine",
-          "title": "N7：turn_credentials / 凭据 provider 接缝",
-          "writes": [
-            "src/engine/src/engine.cpp",
-            "src/modules/ice/**",
-            "tests/acceptance/v6-n7-turn-credentials/**",
-            "specs/slices/v6-n7-turn-credentials.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-n7-turn-credentials.md",
-          "state": "draft"
-        },
-        {
-          "id": "v6-n8-path-change-report",
-          "module": "engine",
-          "title": "N8：本端路径变化上报（旧 pair → 新 pair → 原因）",
-          "writes": [
             "src/engine/src/engine_transport.cpp",
-            "src/engine/src/engine.cpp",
-            "tests/acceptance/v6-n8-path-change-report/**",
-            "specs/slices/v6-n8-path-change-report.md",
-            "CHANGELOG.md"
-          ],
-          "specPath": "specs/slices/v6-n8-path-change-report.md",
-          "state": "draft"
-        },
-        {
-          "id": "v6-d7-call-state",
-          "module": "engine",
-          "title": "D7：call-state 回调 + 失败枚举 + 生命周期 start/stop/hangup",
-          "writes": [
-            "src/engine/src/engine_call_state.**",
-            "src/engine/src/engine.cpp",
-            "src/engine/src/engine_transport.cpp",
+            "src/engine/src/transport_manager.cpp",
             "src/engine/src/engine_session_state.hpp",
-            "tests/acceptance/v6-d7-call-state/**",
-            "specs/slices/v6-d7-call-state.md",
-            "docs/adr/ADR-035-call-state-surface.md",
-            "docs/api/engine_api.md",
+            "src/engine/src/engine_srtp_profile.hpp",
+            "src/engine/src/engine_srtp_profile.cpp",
+            "src/engine/CMakeLists.txt",
+            "src/engine/tests/test_engine_srtp_profile.cpp",
+            "src/engine/tests/CMakeLists.txt",
+            "src/modules/dtls/include/nimrtc/dtls/dtls_types.hpp",
+            "src/modules/dtls/backends/gmssl/**",
+            "src/modules/dtls/backends/wolfssl/**",
+            "src/modules/transport/include/nimrtc/transport/transport_stack.hpp",
+            "src/modules/transport/src/webrtc_classic_stack.cpp",
+            "src/modules/transport/tests/test_webrtc_classic_stack.cpp",
+            "src/modules/transport/tests/CMakeLists.txt",
+            "tests/test_engine_transport_manager.cpp",
+            "tests/acceptance/v1-gm-srtp-profile/**",
+            "docs/api/engine_config.md",
+            "specs/slices/v1-gm-srtp-profile.md",
             "CHANGELOG.md"
           ],
-          "specPath": "specs/slices/v6-d7-call-state.md",
+          "specPath": "specs/slices/v1-gm-srtp-profile.md",
+          "state": "completed",
+          "delivery": {
+            "codeCommitted": true,
+            "commit": "13011a4d",
+            "branch": "feat/v14-turn-tls",
+            "freezeGateSign": true,
+            "signedAt": "2026-11-30",
+            "merged": true,
+            "gate": {
+              "passed": true,
+              "commands": [
+                "build",
+                "test"
+              ],
+              "acceptance": "tests/acceptance/v1-gm-srtp-profile"
+            },
+            "note": "Signed on 2026-11-30 (owner decision). The gate had already been run and green (build + ctest 2625 tests + the slice acceptance test 19/19), and both public-surface gates (api_freeze_scan.js, check_api_manifest.py) are green, so only the human signature was missing. The same spec-drift cycle was repeated here for the same reason: the spec was updated to record the signature, the drift check caught the frozenHash mismatch, and the slice was sent back for rework, re-frozen, re-gated and re-signed. The merge was then run explicitly (ADR-018: a signature does not merge). Merged into version/v6 on 2026-11-30 as a noop merge (ADR-071): the code was already on the version branch, so there was no branch to merge — the trace chain records merge.completed with mode=noop and target=version/v6.",
+            "mergedInto": "version/v6",
+            "mergedAt": "2026-11-30"
+          }
+        },
+        {
+          "id": "v1-video-pipeline-collaborator",
+          "module": "引擎 (engine)",
+          "title": "A1: VideoPipeline 协作类（video source/codec/sender/receiver/sink 编排收口）",
+          "writes": [
+            "src/engine/src/video_pipeline.hpp",
+            "src/engine/src/video_pipeline.cpp",
+            "src/engine/src/engine_media.cpp",
+            "src/engine/src/engine_impl.hpp",
+            "src/engine/CMakeLists.txt",
+            "tools/check_engine_layering.py",
+            "tests/test_engine_video_pipeline.cpp",
+            "tests/CMakeLists.txt",
+            "tests/acceptance/v1-video-pipeline-collaborator/**",
+            "CHANGELOG.md",
+            "specs/slices/v1-video-pipeline-collaborator.md"
+          ],
+          "specPath": "specs/slices/v1-video-pipeline-collaborator.md",
           "state": "draft"
         },
         {
-          "id": "v6-d6-connectivity-profile",
-          "module": "engine",
-          "title": "D6：connectivity_profile 配置词汇与默认策略收口（N1/N2/N3 落地后才有意义）",
+          "id": "v1-audio-pipeline-collaborator",
+          "module": "引擎 (engine)",
+          "title": "A2: AudioPipeline 协作类（audio3a/codec/receiver/JB 编排收口）",
           "writes": [
-            "src/engine/src/engine.cpp",
-            "src/engine/include/nimrtc/engine/engine.hpp",
-            "src/modules/ice/**",
-            "tests/acceptance/v6-d6-connectivity-profile/**",
-            "specs/slices/v6-d6-connectivity-profile.md",
-            "CHANGELOG.md"
+            "src/engine/src/audio_pipeline.hpp",
+            "src/engine/src/audio_pipeline.cpp",
+            "src/engine/src/engine_media.cpp",
+            "src/engine/src/engine_audio_frames.cpp",
+            "src/engine/src/engine_impl.hpp",
+            "src/engine/CMakeLists.txt",
+            "tools/check_engine_layering.py",
+            "tests/test_engine_audio_pipeline.cpp",
+            "tests/CMakeLists.txt",
+            "tests/acceptance/v1-audio-pipeline-collaborator/**",
+            "CHANGELOG.md",
+            "specs/slices/v1-audio-pipeline-collaborator.md"
           ],
-          "specPath": "specs/slices/v6-d6-connectivity-profile.md",
+          "specPath": "specs/slices/v1-audio-pipeline-collaborator.md",
           "state": "draft"
         }
       ],
-      "integrationTestDir": "tests/version/v6",
-      "status": "planned"
+      "integrationTestDir": "tests/acceptance/v6/",
+      "status": "in_progress",
+      "baseCommit": "8da3f739fe2fab473f58f2b078d43d2eb41c5b07",
+      "adopted": true,
+      "adoptedAt": "2026-11-30T04:43:59.949Z"
     }
   ],
   "status": "confirmed",

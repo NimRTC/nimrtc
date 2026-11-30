@@ -68,6 +68,40 @@ nimrtc-zelto/
 - DCO 签名（`Signed-off-by:`）
 - 提交信息用英文
 
+## 验证成本分级
+
+全量 `ctest` 是 2647 个用例、约 11 分钟。别在每次改动后都跑它 ——
+按改动的影响面选验证范围。
+
+**先跑定向用例**，覆盖真实影响面即可：
+
+```bash
+ctest --test-dir build -C Debug -R srtp --output-on-failure
+```
+
+**只在这些情况跑全量 `ctest`**：改了 `CMakeLists.txt` / `cmake/*.cmake` /
+`docs/api/public_headers.manifest` 这类全局文件；或切片门禁明确要求；
+或提交信息里要写「N/N 全绿」这个数字。
+
+**只跑一次，把摘要行抓全**：
+
+```bash
+ctest --test-dir build -C Debug 2>&1 | Select-String "tests passed|tests failed|Total Test time"
+```
+
+摘要行在 ctest 输出的**尾部**。用 `-Last 25` 之类的尾部截取会把
+「100% tests passed, 0 tests failed out of 2647」那几行切掉 ——
+那就得为了拿摘要再跑一遍同样的全量，白白多花 11 分钟。
+要摘要就用 `Select-String`，要细节再单独过滤。
+
+**Windows 上有些测试需要 `gmssl.exe` 在 PATH 上**（例如
+`test_dtls_gmssl_use_srtp`），否则会以「不是内部或外部命令」失败 ——
+那是环境问题，不是代码问题：
+
+```powershell
+$env:PATH = "$PWD\build\gmssl-bin\Debug;$env:PATH"
+```
+
 ## 禁区
 
 - 不许改 `src/core/` 为非 header-only

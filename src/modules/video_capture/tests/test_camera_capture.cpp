@@ -1,4 +1,4 @@
-// modules/video_capture/tests/test_camera_capture.cpp
+﻿// modules/video_capture/tests/test_camera_capture.cpp
 // ----------------------------------------------------------------------------
 // The camera capture layer's tests (remote-desktop plan A9).
 //
@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <memory>
+#include <mutex>
 #include <nimrtc/core/registry.hpp>
 #include <nimrtc/video_capture/camera_capture.hpp>
 #include <string>
@@ -286,16 +287,16 @@ class FakeCameraSource final : public nimrtc::video_capture::ICameraFrameSource 
         if (device_id != "fake-camera:0") return nimrtc::plugins::kErrInvalidParam;
         width_ = format.width;
         height_ = format.height;
-        open_ = true;
+        open_.store(true, std::memory_order_release);
         return nimrtc::plugins::kOk;
     }
 
-    void close() noexcept override { open_ = false; }
+    void close() noexcept override { open_.store(false, std::memory_order_release); }
 
     plugins::Status next_frame(std::vector<std::uint8_t>& pixels, std::size_t& size,
                                std::int32_t& stride, std::uint32_t& width,
                                std::uint32_t& height, std::int64_t& ts) noexcept override {
-        if (!open_) return plugins::kErrNotReady;
+        if (!open_.load(std::memory_order_acquire)) return plugins::kErrNotReady;
         const std::size_t needed = static_cast<std::size_t>(width_) * height_ * 3u / 2u;
         if (pixels.size() < needed) pixels.assign(needed, 0x40);
         size = needed;
@@ -307,11 +308,117 @@ class FakeCameraSource final : public nimrtc::video_capture::ICameraFrameSource 
     }
 
   private:
-    bool open_ = false;
+    // `open_` is read by the capture thread and written by `open()` /
+    // `close()`, which the caller runs on its own thread -- so it is
+    // atomic, not a plain bool.
+    std::atomic<bool> open_{false};
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
     std::uint64_t frames_ = 0;
 };
+
+/**
+ * @brief A fake camera frame source with a controllable device list.
+ *
+ * The hot-plug seam (v4-d4-camera-hotplug) is driven by the device
+ * list: `devices` is the set that is currently "plugged in", and
+ * `fail_frames` injects the hardware error that a physically removed
+ * camera produces.  The tests drive both to simulate an unplug and a
+ * replug without any OS.
+ */
+class HotplugCameraSource final : public nimrtc::video_capture::ICameraFrameSource {
+  public:
+    /** The devices that are currently "plugged in". */
+    std::vector<CaptureDevice> devices;
+    /** When true, `next_frame()` fails with a hardware error. */
+    std::atomic<bool> fail_frames{false};
+    std::atomic<int> open_calls{0};
+    std::atomic<int> close_calls{0};
+
+    /**
+     * @brief Replace the "plugged in" device list.
+     *
+     * The capture thread reads this list (`open()`, `enumerate_cameras()`)
+     * while the test writes it to simulate a hot-plug, so the write needs
+     * the same lock the readers take.  Assigning to `devices` directly
+     * from the test is a data race — ThreadSanitizer caught exactly that
+     * on the v4-d4 hot-plug test (2026-11-30).
+     */
+    void set_devices(std::vector<CaptureDevice> next) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        devices = std::move(next);
+    }
+
+    [[nodiscard]] std::vector<CaptureDevice> enumerate_cameras() const noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return devices;
+    }
+
+    [[nodiscard]] std::vector<CaptureFormat>
+    supported_formats(const std::string&) const noexcept override {
+        CaptureFormat format;
+        format.width = 1280;
+        format.height = 720;
+        format.fps = 30;
+        format.tag = "nv12-fake";
+        return {format};
+    }
+
+    plugins::Status open(const std::string& device_id, const CaptureFormat& format) noexcept
+        override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& d : devices) {
+            if (d.id == device_id) {
+                ++open_calls;
+                width_ = format.width;
+                height_ = format.height;
+                open_.store(true, std::memory_order_release);
+                return nimrtc::plugins::kOk;
+            }
+        }
+        return nimrtc::plugins::kErrInvalidParam;
+    }
+
+    void close() noexcept override {
+        ++close_calls;
+        open_.store(false, std::memory_order_release);
+    }
+
+    plugins::Status next_frame(std::vector<std::uint8_t>& pixels, std::size_t& size,
+                               std::int32_t& stride, std::uint32_t& width,
+                               std::uint32_t& height, std::int64_t& ts) noexcept override {
+        if (!open_.load(std::memory_order_acquire)) return plugins::kErrNotReady;
+        if (fail_frames) return plugins::kErrHardwareError;
+        const std::size_t needed = static_cast<std::size_t>(width_) * height_ * 3u / 2u;
+        if (pixels.size() < needed) pixels.assign(needed, 0x40);
+        size = needed;
+        stride = static_cast<std::int32_t>(width_);
+        width = width_;
+        height = height_;
+        ts = 1000 + (++frames_ * 10);
+        return plugins::kOk;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    // `open_` is read by the capture thread and written by `close()`, which
+    // the caller runs on its own thread -- so it is atomic, not a plain bool.
+    std::atomic<bool> open_{false};
+    std::uint32_t width_ = 0;
+    std::uint32_t height_ = 0;
+    std::uint64_t frames_ = 0;
+};
+
+CaptureDevice make_hotplug_device(const char* id, const char* name) {
+    CaptureDevice device;
+    device.id = id;
+    device.name = name;
+    device.kind = CaptureDeviceKind::kCamera;
+    device.max_width = 1280;
+    device.max_height = 720;
+    device.max_fps = 30;
+    return device;
+}
 
 } // anonymous namespace
 
@@ -426,6 +533,172 @@ TEST(CameraCapture, AnUnknownDeviceIdIsAnError) {
     CameraCapture camera{cfg, std::make_unique<FakeCameraSource>(), opts};
     EXPECT_EQ(camera.open(), nimrtc::plugins::kErrInvalidParam);
     EXPECT_FALSE(camera.is_open());
+}
+
+// ---------------------------------------------------------------------------
+// The hot-plug seam (v4-d4-camera-hotplug)
+// ---------------------------------------------------------------------------
+
+TEST(CameraHotplug, TheEventSourceSeamIsProbeable) {
+    // The engine probes the optional seam with a `dynamic_cast` (the
+    // same extension pattern as `ITransport` / `IIceTransport`): a
+    // camera that implements it reports structured change events instead
+    // of an engine-side enumeration diff.
+    CameraCaptureOptions opts;
+    opts.backend = CameraBackend::kSynthetic;
+
+    CameraCapture camera{CaptureConfig{}, std::make_unique<HotplugCameraSource>(), opts};
+    auto* events = dynamic_cast<nimrtc::plugins::ICaptureDeviceEventSource*>(&camera);
+    ASSERT_NE(events, nullptr);
+}
+
+TEST(CameraHotplug, ChangeNotificationSeesRemovedThenAdded) {
+    CameraCaptureOptions opts;
+    opts.backend = CameraBackend::kSynthetic;
+
+    auto source = std::make_unique<HotplugCameraSource>();
+    HotplugCameraSource* raw = source.get();
+    raw->set_devices({make_hotplug_device("cam:front", "Front camera")});
+
+    CameraCapture camera{CaptureConfig{}, std::move(source), opts};
+
+    // The first call only seeds the snapshot; the seed is not a change.
+    EXPECT_TRUE(camera.take_device_changes().empty());
+
+    // The camera is unplugged: a kRemoved event for the known device.
+    raw->set_devices({});
+    auto events = camera.take_device_changes();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].change, plugins::CaptureDeviceChange::kRemoved);
+    EXPECT_EQ(events[0].device_id, "cam:front");
+    EXPECT_EQ(events[0].device_name, "Front camera");
+
+    // The camera is plugged back in: a kAdded event, with the kind.
+    raw->set_devices({make_hotplug_device("cam:front", "Front camera")});
+    events = camera.take_device_changes();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].change, plugins::CaptureDeviceChange::kAdded);
+    EXPECT_EQ(events[0].device_id, "cam:front");
+    EXPECT_EQ(events[0].device_name, "Front camera");
+    EXPECT_EQ(events[0].kind, CaptureDeviceKind::kCamera);
+
+    // A second poll with no change reports nothing.
+    EXPECT_TRUE(camera.take_device_changes().empty());
+}
+
+TEST(CameraHotplug, DeviceRemovalReportsErrorOnceAndStops) {
+    CameraCaptureOptions opts;
+    opts.backend = CameraBackend::kSynthetic;
+
+    auto source = std::make_unique<HotplugCameraSource>();
+    HotplugCameraSource* raw = source.get();
+    raw->set_devices({make_hotplug_device("cam:front", "Front camera")});
+
+    CameraCapture camera{CaptureConfig{}, std::move(source), opts};
+    ASSERT_EQ(camera.open(), nimrtc::plugins::kOk);
+
+    // Wait for a frame, to prove the camera is delivering.
+    CaptureFrame frame{};
+    nimrtc::plugins::Status status = nimrtc::plugins::kErrNotReady;
+    for (int i = 0; i < 200 && status != nimrtc::plugins::kOk; ++i) {
+        status = camera.pop_frame(frame);
+        if (status != nimrtc::plugins::kOk) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    ASSERT_EQ(status, nimrtc::plugins::kOk);
+    EXPECT_GT(camera.stats().frames_captured, 0u);
+
+    // The camera is unplugged: the next frame call fails, and the
+    // capture thread reports the device error *once* and stops.
+    raw->fail_frames = true;
+    raw->set_devices({});
+
+    std::uint64_t errors = 0;
+    for (int i = 0; i < 200 && errors == 0; ++i) {
+        errors = camera.stats().device_errors;
+        if (errors == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    EXPECT_EQ(errors, 1u);
+
+    // The loop stopped on the first failure: the counter never climbs.
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    EXPECT_EQ(camera.stats().device_errors, 1u);
+
+    // Whatever was already queued may still be popped, but nothing new
+    // arrives after the removal — a clean failure, not a hang.
+    while (camera.pop_frame(frame) == nimrtc::plugins::kOk) {
+    }
+    EXPECT_EQ(camera.pop_frame(frame), nimrtc::plugins::kErrNotReady);
+
+    camera.close();
+    EXPECT_EQ(raw->close_calls.load(), 1);
+}
+
+TEST(CameraHotplug, ReopenAfterRemovalResumesFrames) {
+    CameraCaptureOptions opts;
+    opts.backend = CameraBackend::kSynthetic;
+
+    auto source = std::make_unique<HotplugCameraSource>();
+    HotplugCameraSource* raw = source.get();
+    raw->set_devices({make_hotplug_device("cam:front", "Front camera")});
+
+    CameraCapture camera{CaptureConfig{}, std::move(source), opts};
+    ASSERT_EQ(camera.open(), nimrtc::plugins::kOk);
+
+    // One frame, to prove the stream is live.
+    CaptureFrame frame{};
+    nimrtc::plugins::Status status = nimrtc::plugins::kErrNotReady;
+    for (int i = 0; i < 200 && status != nimrtc::plugins::kOk; ++i) {
+        status = camera.pop_frame(frame);
+        if (status != nimrtc::plugins::kOk) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    ASSERT_EQ(status, nimrtc::plugins::kOk);
+    EXPECT_EQ(raw->open_calls.load(), 1);
+
+    // Unplug: the camera leaves the enumeration and the next frame call
+    // fails; the capture thread reports the error once and stops.
+    raw->fail_frames = true;
+    raw->set_devices({});
+    std::uint64_t errors = 0;
+    for (int i = 0; i < 200 && errors == 0; ++i) {
+        errors = camera.stats().device_errors;
+        if (errors == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    EXPECT_EQ(errors, 1u);
+
+    // The engine's reconnect path: close, then reopen once the camera is
+    // physically back.  While it is still gone, `open()` is an honest
+    // error (the engine's bounded backoff retries it).
+    camera.close();
+    EXPECT_FALSE(camera.is_open());
+    EXPECT_EQ(raw->open_calls.load(), 1);
+    EXPECT_EQ(camera.open(), nimrtc::plugins::kErrInvalidParam);
+
+    // The camera is plugged back in: the reopen succeeds and the frames
+    // resume.
+    raw->set_devices({make_hotplug_device("cam:front", "Front camera")});
+    raw->fail_frames = false;
+    ASSERT_EQ(camera.open(), nimrtc::plugins::kOk);
+    EXPECT_EQ(raw->open_calls.load(), 2);
+
+    status = nimrtc::plugins::kErrNotReady;
+    for (int i = 0; i < 200 && status != nimrtc::plugins::kOk; ++i) {
+        status = camera.pop_frame(frame);
+        if (status != nimrtc::plugins::kOk) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    ASSERT_EQ(status, nimrtc::plugins::kOk);
+    EXPECT_GT(camera.stats().frames_captured, 0u);
+
+    camera.close();
 }
 
 // ---------------------------------------------------------------------------

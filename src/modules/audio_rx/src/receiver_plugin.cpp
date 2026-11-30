@@ -99,6 +99,14 @@ public:
         pipeline_.reset_stream(ssrc);
     }
 
+    void set_stream_dtx(std::uint32_t ssrc, bool enabled) noexcept {
+        pipeline_.set_stream_dtx(ssrc, enabled);
+    }
+
+    bool stream_dtx_stats(std::uint32_t ssrc, DtxStats& out) const noexcept {
+        return pipeline_.stream_dtx_stats(ssrc, out);
+    }
+
     Stats stats() const noexcept override {
         return pipeline_.stats();
     }
@@ -112,6 +120,30 @@ private:
     /** Whether the pipeline resolved its injected plugins. */
     bool opened_ = false;
 };
+
+// ---------------------------------------------------------------------------
+// Per-stream DTX control (D5 R3)
+// ---------------------------------------------------------------------------
+//
+// These are the module-level switches declared in the public header.  The
+// caller holds the receiver through the `plugins::IAudioReceiver` seam, so
+// the downcast is the module's own business — a foreign implementation
+// reports nothing rather than being coerced (the same rule as
+// `ice::connectivity_diagnostics_of`).
+
+void set_stream_dtx(plugins::IAudioReceiver& rx, std::uint32_t ssrc,
+                    bool enabled) noexcept {
+    auto* receiver = dynamic_cast<Receiver*>(&rx);
+    if (!receiver) return;   // not one of ours — nothing to switch
+    receiver->set_stream_dtx(ssrc, enabled);
+}
+
+bool stream_dtx_stats(plugins::IAudioReceiver& rx, std::uint32_t ssrc,
+                      DtxStats& out) noexcept {
+    auto* receiver = dynamic_cast<Receiver*>(&rx);
+    if (!receiver) return false;   // not one of ours — no module facts
+    return receiver->stream_dtx_stats(ssrc, out);
+}
 
 // ---------------------------------------------------------------------------
 // ReceiverFactory

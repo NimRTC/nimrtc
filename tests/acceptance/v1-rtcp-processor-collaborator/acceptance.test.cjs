@@ -292,10 +292,36 @@ test('判据 12：守卫的自测能红（把 rtp::RrBuilder 塞回 engine_media
 
 // 会话前就存在的工作区杂讯：wolfssl 是 vendored 子模块，其工作区是会话前
 // 就存在的脏状态 —— 与其它切片的 KNOWN_OUTSIDE_ARTIFACTS 同形。
+//
+// gmssl 同理，但原因不同且是**设计如此**：NimRTC 本地的 `use_srtp` 扩展
+// 补丁（ADR-081 路线 A）以版本化的 patch 文件存在
+// `src/third_party/gmssl/patches/`，构建时由
+// `tools/apply_gmssl_patches.py` 打进子模块的工作树 —— 所以
+// `git status` 永远把 `src/third_party/gmssl/src` 报成 `-dirty`。
+// 那个 patch 是 A6/A7/A8 的写集，本片与它不相交。
 const KNOWN_OUTSIDE_ARTIFACTS = [
     'src/third_party/wolfssl/src',
+    'src/third_party/gmssl/src',
 ];
 
+// 这一片被**实现过两次**，两条互不相干的开发线各自签收过同一个 slice id：
+//
+//   * `version/v3` 线：commit `6b935a5d`
+//     （`feat(v1-rtcp-processor-collaborator): slice approved`），
+//     单元测试文件叫 `tests/test_engine_rtcp_processor.cpp`；
+//   * `main` 线：PR #201 的 commit `9724b66d`
+//     （`feat(engine): collapse the RTCP plane into a single
+//     RtcpProcessor collaborator`），同一个文件被改名成
+//     `tests/test_rtcp_processor.cpp`，并且实现是前者的超集。
+//
+// 写集边界的判定（`writeset-boundary.cjs` 的 `sliceBoundaryCommit`）
+// 只认 slice id，不认实现次数，所以它会把**两次**签收的提交都算进本片
+// 的工作 —— 于是 v3 线那个旧文件名的单元测试也会出现在「本片改了哪些
+// 文件」里。旧实现的内容已被 PR #201 完全取代（那一次改的文件更多、
+// 覆盖更全），但提交仍在历史里，所以旧文件名必须留在写集里。
+//
+// 换句话说：这两行不是「放宽写集」，而是承认同一个 slice id 有两套
+// 实现留下的两个文件名。真正要防的是**第三**个文件名或别处的改动。
 const WRITE_SET = [
     'src/engine/src/rtcp_processor.hpp',
     'src/engine/src/rtcp_processor.cpp',
@@ -317,6 +343,8 @@ const WRITE_SET = [
     'src/engine/CMakeLists.txt',
     'tests/CMakeLists.txt',
     'tests/test_rtcp_processor.cpp',
+    // v3 线那次签收用的旧文件名（见上面关于「实现过两次」的说明）。
+    'tests/test_engine_rtcp_processor.cpp',
     'tools/check_engine_layering.py',
     'tests/acceptance/v1-rtcp-processor-collaborator',
     '.github/workflows/ci.yml',

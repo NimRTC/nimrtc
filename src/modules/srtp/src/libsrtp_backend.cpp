@@ -53,6 +53,7 @@ void ensure_srtp_init() {
 //     seam id 1 (AES-128-CM-SHA1-32) -> libsrtp profile id 3
 //     seam id 2 (AES-128-GCM)        -> libsrtp profile id 10
 //     seam id 3 (AES-256-CM-SHA1-80) -> libsrtp profile id 6
+//     seam id 4 (SM4-GCM)            -> (none — provided by "gmssl-sm4")
 //
 // An out-of-range id is REJECTED rather than defaulted.  The old
 // `default:` branch mapped every unknown id onto AES-128-CM-SHA1-80,
@@ -60,8 +61,15 @@ void ensure_srtp_init() {
 // a *different* protection profile instead of an error -- and the
 // wrong auth tag length with it.  A silently wrong crypto profile is
 // worse than a refused session.
+//
+// v1.4.0 (ADR-081): the seam gained `kSm4Gcm = 4`, so the upper bound
+// moves from 3 to 4.  Id 4 is a **valid seam value** that this backend
+// simply cannot install -- which is a different failure from "not a
+// seam id at all", and the error messages say so differently.
+constexpr std::uint32_t kMaxSeamSuiteId = 4u;
+
 bool suite_id_is_valid(std::uint32_t suite_id) noexcept {
-    return suite_id <= 3u;
+    return suite_id <= kMaxSeamSuiteId;
 }
 
 // The vendored libsrtp is built against its "internal" crypto backend,
@@ -70,6 +78,11 @@ bool suite_id_is_valid(std::uint32_t suite_id) noexcept {
 // profile is a valid seam value, yet libsrtp cannot create a context
 // for it.  Refusing it here turns a generic "srtp_create failed" into
 // a message that says what is actually wrong.
+//
+// SM4-GCM (id 4) is the same kind of case but for a different reason:
+// it is not a libsrtp profile **at all**.  It is provided by the
+// national-crypto backend ("gmssl-sm4", ADR-081) — a separate seam
+// implementation with its own PRF, nonce construction, and GCM mode.
 bool suite_is_supported(std::uint32_t suite_id) noexcept {
     if (suite_id == 2u) {   // kAes128Gcm_128
 #if defined(NIMRTC_LIBSRTP_HAS_GCM) && (NIMRTC_LIBSRTP_HAS_GCM == 0)
@@ -77,6 +90,9 @@ bool suite_is_supported(std::uint32_t suite_id) noexcept {
 #else
         return true;
 #endif
+    }
+    if (suite_id == 4u) {   // kSm4Gcm
+        return false;
     }
     return suite_id_is_valid(suite_id);
 }
@@ -131,11 +147,24 @@ core::Result<void> create_context(std::span<const std::uint8_t> master_key,
         return core::Result<void>::fail(
             core::ErrorCode::InvalidArgument,
             "SRTP backend: invalid suite id " + std::to_string(suite_id) +
-                " (expected a plugins::SrtpCryptoSuite value 0..3)");
+                " (expected a plugins::SrtpCryptoSuite value 0..4)");
     }
 
     if (!suite_is_supported(suite_id)) {
         // A valid seam value that this libsrtp build cannot provide.
+        //
+        // v1.4.0 (ADR-081): the two reasons need different wording.
+        // "AES-128-GCM is not in this libsrtp build" and "SM4-GCM is
+        // not a libsrtp profile at all -- use the gmssl-sm4 backend" are
+        // different diagnoses with different fixes, and a caller that
+        // gets the wrong one will keep retrying the same thing.
+        if (suite_id == 4u) {   // kSm4Gcm
+            return core::Result<void>::fail(
+                core::ErrorCode::NotImplemented,
+                "SRTP backend: SM4-GCM (suite id 4) is not a libsrtp "
+                "protection profile -- it is provided by the \"gmssl-sm4\" "
+                "backend (ADR-081); select that backend instead");
+        }
         return core::Result<void>::fail(
             core::ErrorCode::NotImplemented,
             "SRTP backend: suite id " + std::to_string(suite_id) +

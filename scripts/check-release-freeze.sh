@@ -538,11 +538,29 @@ if want hardware; then
     hw_require=""
     [ "$NO_NETWORK" -eq 1 ] && hw_offline="--offline" || hw_offline=""
     [ "$FINAL_TAG" -eq 1 ] && hw_require="--require-source" || hw_require=""
-    if command -v python3 >/dev/null 2>&1; then
-        hw_output=$(python3 "$REPO_ROOT/tools/read_hardware_evidence.py" \
-                         "$candidate" $hw_offline $hw_require 2>/dev/null)
-    elif command -v python >/dev/null 2>&1; then
-        hw_output=$(python "$REPO_ROOT/tools/read_hardware_evidence.py" \
+    # A Python that actually *works* is needed, not merely one that is
+    # on the PATH.  The Windows Store's `python3.exe` alias is on the
+    # PATH of every Windows machine and exits with a failure code and
+    # no output -- so `command -v python3` succeeds, the reader is
+    # run, it produces nothing, and the check reports "no Python
+    # interpreter on PATH" on a machine that has one.  That message
+    # sends the reader looking for a missing interpreter when the
+    # interpreter was there and the *alias* was in the way.
+    #
+    # So the interpreter is tried and the first one that answers is
+    # used.  A real interpreter answers a version query with a
+    # version; the alias answers with nothing and a non-zero code.
+    hw_python=""
+    for hw_candidate in python3 python; do
+        if command -v "$hw_candidate" >/dev/null 2>&1; then
+            if "$hw_candidate" -c "import sys" >/dev/null 2>&1; then
+                hw_python="$hw_candidate"
+                break
+            fi
+        fi
+    done
+    if [ -n "$hw_python" ]; then
+        hw_output=$("$hw_python" "$REPO_ROOT/tools/read_hardware_evidence.py" \
                          "$candidate" $hw_offline $hw_require 2>/dev/null)
     fi
     hw_field() {
@@ -557,8 +575,24 @@ if want hardware; then
     hw_dirty=$(hw_field dirty)
 
     if [ -z "$hw_source" ]; then
-        # No Python: the reader did not run at all.
-        notes="no Python interpreter on PATH, so neither build/hardware/ nor the archived hardware run could be read"
+        # The reader produced nothing at all.  There are two very
+        # different causes, and reporting the wrong one sends the
+        # reader looking in the wrong place:
+        #
+        #   * there is no Python interpreter, so the reader never ran;
+        #   * the reader ran and failed -- most often because the
+        #     GitHub CLI is not on PATH, so the archived run could not
+        #     be read.
+        #
+        # The second one used to be reported as the first: the
+        # interpreter was there, and the check said "no Python
+        # interpreter on PATH" -- a message about a tool that was
+        # present, naming a cause that was not the cause.
+        if [ -z "$hw_python" ]; then
+            notes="no Python interpreter on PATH, so neither build/hardware/ nor the archived hardware run could be read"
+        else
+            notes="the hardware-evidence reader ($hw_python) produced no answer, so neither build/hardware/ nor the archived hardware run could be read"
+        fi
         if [ "$FINAL_TAG" -eq 1 ]; then
             report FAIL hardware "$notes" \
                 "a tag cut must not skip the hardware-evidence check"

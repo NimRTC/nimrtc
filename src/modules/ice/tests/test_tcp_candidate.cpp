@@ -43,6 +43,36 @@ TEST(TcpCandidate, ActivePriorityExceedsPassive) {
     EXPECT_GT(active.priority(), passive.priority());
 }
 
+TEST(TcpCandidate, Rfc6544Section43PrioritiesArePinned) {
+    // RFC 6544 §4.3 prescribes the type preferences 110 (active) / 100
+    // (passive); RFC 8445 §5.1.2.1 computes
+    //   priority = (2^24)*type_pref + (2^8)*local_pref + component_id.
+    // With local_pref 32767 (the IPv4 host preference libjuice uses) and
+    // component_id 1 the two host TCP values are exactly these numbers.
+    // Pinning the values (not a relative "active > passive" comparison)
+    // catches a drift in either the formula or the type preferences.
+    TcpCandidate active;
+    active.foundation = "tcp-2";
+    active.host = "127.0.0.1";
+    active.port = 5000;
+    active.tcptype = TcpCandidateRole::Active;
+    EXPECT_EQ(active.priority(), 1853882113u);
+
+    TcpCandidate passive;
+    passive.foundation = "tcp-1";
+    passive.host = "127.0.0.1";
+    passive.port = 5000;
+    passive.tcptype = TcpCandidateRole::Passive;
+    EXPECT_EQ(passive.priority(), 1686109953u);
+
+    // RFC 6544 §4.3: TCP candidates rank below UDP host candidates of the
+    // same component.  A libjuice UDP host candidate packs a 16-bit type
+    // preference and with local_pref 32767 lands in [0x7F00_0000,
+    // 0x7FFF_0000); both TCP values sit strictly below that range.
+    EXPECT_LT(active.priority(),  0x7F000000u);
+    EXPECT_LT(passive.priority(), 0x7F000000u);
+}
+
 TEST(TcpCandidate, PriorityDisjointFromLibjuiceUdp) {
     // RFC 6544 §4.3 prescribes a 24-bit type preference (110 / 100), while
     // libjuice packs a 16-bit one (ice_compute_priority).  Every TCP value

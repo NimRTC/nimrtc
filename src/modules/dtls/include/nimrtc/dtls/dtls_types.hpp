@@ -98,12 +98,57 @@ enum class NIMRTC_API_STABLE DtlsState : std::uint8_t {
     Failed,
 };
 
+// The SRTP protection profile (RFC 5764 §4.1.2 `SRTPProtectionProfile`).
+//
+// The four IANA-registered values keep their IANA integer ids, because
+// those ids are what goes on the wire in the `use_srtp` extension.
+// `Sm4Gcm` is NOT an IANA-allocated id -- SM4-GCM has no entry in the
+// IANA SRTP Protection Profile registry.  `0xFF01` is a NimRTC-private
+// id in the unassigned `0xFFxx` range; it is negotiated only between
+// two NimRTC endpoints that both run the NimRTC `use_srtp` negotiation
+// layer, and it is NOT interoperable with wolfSSL / Chrome / Firefox
+// (wolfSSL's receiver requires the profile id to be < 16).
 enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
     Aes128CmSha1_80 = 0x0001,
     Aes128CmSha1_32 = 0x0002,
     Aes128Gcm       = 0x0007,
     Aes256CmSha1_80 = 0x0003,
+    /// SM4-GCM (national crypto, AEAD).  NimRTC-private profile id --
+    /// NOT allocated by IANA.
+    Sm4Gcm          = 0xFF01,
 };
+
+// The master-salt length (in bytes) implied by an SRTP protection
+// profile.
+//
+// RFC 5764 §4.2 exports `2 * (master_key_len + master_salt_len)` bytes,
+// so the export length is a function of the *profile*, not a constant.
+// The AEAD (GCM) profiles use a 96-bit (12-byte) master salt
+// (RFC 7714 §8.1 / §11 Table 2: `cipher_salt_length` = 96 bits); the
+// AES-CM profiles use a 112-bit (14-byte) master salt.
+//
+// This matters because the fixed-size `SrtpKeyingMaterial` struct can
+// only carry the longest salt; a profile with a shorter salt must have
+// the *unused* tail zeroed, and the SRTP layer must be told how many
+// bytes are actually meaningful.
+NIMRTC_API_STABLE constexpr std::size_t srtp_master_salt_len(SrtpProfile p) noexcept {
+    switch (p) {
+        case SrtpProfile::Aes128Gcm:
+        case SrtpProfile::Sm4Gcm:
+            return 12;   // RFC 7714 Table 2: AEAD profiles -> 96-bit salt
+        case SrtpProfile::Aes128CmSha1_80:
+        case SrtpProfile::Aes128CmSha1_32:
+        case SrtpProfile::Aes256CmSha1_80:
+            return 14;   // RFC 5764 §4.2: AES-CM profiles -> 112-bit salt
+    }
+    return 14;
+}
+
+/// The total DTLS-SRTP keying-material export length (in bytes) for a
+/// profile: `2 * (master_key_len + master_salt_len)` (RFC 5764 §4.2).
+NIMRTC_API_STABLE constexpr std::size_t srtp_keying_material_len(SrtpProfile p) noexcept {
+    return 2 * (kSrtpMasterKeyLen + srtp_master_salt_len(p));
+}
 
 // -----------------------------------------------------------------------------
 // Endpoint address (mirrors ICE-selected pair)
@@ -134,6 +179,19 @@ struct NIMRTC_API_STABLE SrtpKeyingMaterial {
     std::array<std::uint8_t, kSrtpMasterSaltLen> client_master_salt{};
     std::array<std::uint8_t, kSrtpMasterKeyLen>  server_master_key{};
     std::array<std::uint8_t, kSrtpMasterSaltLen> server_master_salt{};
+
+    /** Number of bytes of each master salt that are MEANINGFUL.
+     *
+     *  The arrays above are sized for the longest master salt
+     *  (14 bytes, the AES-CM profiles).  The AEAD profiles
+     *  (AES-GCM / SM4-GCM) use a 12-byte master salt
+     *  (RFC 7714 Table 2), so their last two bytes are zero padding.
+     *
+     *  This field says how far the meaningful salt reaches.  It
+     *  defaults to `kSrtpMasterSaltLen` (14) so that a backend that
+     *  does not set it keeps the AES-CM behaviour.
+     */
+    std::size_t              master_salt_len = kSrtpMasterSaltLen;
 
     /** Number of times each direction may rollover without re-keying
      *  (informational; libsrtp doesn't need this). */

@@ -514,8 +514,16 @@ test('判据 21：规格的「实施发现」章节已填写', () => {
 
 // 会话前就存在的工作区杂讯：wolfssl 是 vendored 子模块，其工作区是会话前
 // 就存在的脏状态 —— 与其它切片的 KNOWN_OUTSIDE_ARTIFACTS 同形。
+//
+// gmssl 同理，但原因不同且是**设计如此**：NimRTC 本地的
+// `use_srtp` 扩展补丁（ADR-081 路线 A）以版本化的 patch 文件存在
+// `src/third_party/gmssl/patches/`，构建时由
+// `tools/apply_gmssl_patches.py` 打进子模块的工作树 —— 所以
+// `git status` 永远把 `src/third_party/gmssl/src` 报成 `-dirty`。
+// 那个 patch 是 A6/A7/A8 的写集，本片与它不相交。
 const KNOWN_OUTSIDE_ARTIFACTS = [
     'src/third_party/wolfssl/src',
+    'src/third_party/gmssl/src',
 ];
 
 const WRITE_SET = [

@@ -163,10 +163,14 @@ bool Pipeline::open_stream(StreamState& st, std::uint32_t ssrc) noexcept {
     fmt.packet_loss_perc = cfg_.packet_loss_perc < 0 ? 0
                               : (cfg_.packet_loss_perc > 100 ? 100
                                                            : cfg_.packet_loss_perc);
-    // The negotiated DTX state (D5): a peer that negotiated `usedtx=1`
+    // The stream's DTX state (D5 R3): the host-level override wins over
+    // the negotiated `peer_dtx_enabled`, and the override may be set
+    // before the stream exists.  A peer that negotiated `usedtx=1`
     // suppresses silent frames on the wire, and the decoder has to mark
     // the resulting TOC-only packets as sender-side silence.
-    fmt.use_dtx = cfg_.peer_dtx_enabled;
+    st.use_dtx = dtx_override_.count(ssrc) ? dtx_override_.at(ssrc)
+                                           : cfg_.peer_dtx_enabled;
+    fmt.use_dtx = st.use_dtx;
     st.decoder->update_format(fmt);
 
     return true;
@@ -190,6 +194,42 @@ void Pipeline::reset_stream(std::uint32_t ssrc) noexcept {
     if (it->second.decoder) it->second.decoder->reset();
     if (it->second.jb) it->second.jb->flush();
     streams_.erase(it);
+}
+
+void Pipeline::set_stream_dtx(std::uint32_t ssrc, bool enabled) noexcept {
+    dtx_override_[ssrc] = enabled;
+
+    const auto it = streams_.find(ssrc);
+    if (it == streams_.end() || !it->second.decoder) return;
+
+    StreamState& st = it->second;
+    if (st.use_dtx == enabled) return;
+
+    // The stream exists and the toggle differs from what the decoder was
+    // told: re-push the format so the decoder reflects the new DTX state
+    // (D5 R3).  The decoder's own format is the base — it already carries
+    // every negotiated parameter of the stream.
+    st.use_dtx = enabled;
+    plugins::AudioDecodeFormat fmt = st.decoder->format();
+    fmt.use_dtx = enabled;
+    st.decoder->update_format(fmt);
+}
+
+bool Pipeline::stream_dtx_stats(std::uint32_t ssrc,
+                                nimrtc::audio_rx::DtxStats& out) const noexcept {
+    const auto it = streams_.find(ssrc);
+    if (it == streams_.end()) {
+        // The stream is not created yet: report the effective switch
+        // (the override if one was set, else the negotiated default) with
+        // a zero silence count.
+        out.use_dtx = dtx_override_.count(ssrc) ? dtx_override_.at(ssrc)
+                                                : cfg_.peer_dtx_enabled;
+        out.dtx_silence_frames = 0;
+        return false;
+    }
+    out.use_dtx = it->second.use_dtx;
+    out.dtx_silence_frames = it->second.dtx_silence_frames;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -315,6 +355,7 @@ void Pipeline::consume(StreamState& st, const plugins::MediaSample& sample,
             // concealment is produced and none is counted; the missing
             // slots in front of it (a real loss) were already concealed
             // by the loop above.
+            if (st.use_dtx) st.dtx_silence_frames++;
             st.consecutive_concealed = 0;
         }
 

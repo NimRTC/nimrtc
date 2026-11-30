@@ -34,7 +34,7 @@ v1.4 补充项 A2（`docs/plan/v1.4-plan.md` §11.4.1；
 
 与 A1 同样的结论（gap inventory §5.1：「状态已完成，行为未开始」）：
 
-- `detail::AudioState`（`engine_audio_state.hpp`）持有音频计数器、
+- `detail::AudioState`（`src/engine/src/engine_audio_state.hpp`）持有音频计数器、
   协商结果、接收端配置、`audio_rx` 子状态等。
 - **本片不搬状态**，只搬**编排行为**。
 
@@ -83,14 +83,14 @@ A1 与 A2 都改 `src/engine/src/engine_media.cpp` —— **写集重叠**，
 
 1. 新建 `src/engine/src/audio_pipeline.hpp` / `audio_pipeline.cpp`：
    - header **不含任何具体 `nimrtc::` 模块类型**（与
-     `src/engine/src/rtp_packetizer.hpp` / `rtcp_processor.hpp` 同一纪律）；
+     `src/engine/src/rtp_packetizer.hpp` / `src/engine/src/rtcp_processor.hpp` 同一纪律）；
    - 承载音频的**编排行为**：`init_audio_modules()` 的子系统创建与接线、
      `send_audio()` 的编码链路、3A 渲染、
      码率自适应（ceiling / maybe_update / apply）。
 2. `engine_media.cpp` 里的**引擎成员函数保留签名**
    （它们是 `NimRTCEngine` 的私有方法或公共 API），
    但函数体缩减为「把参数转交给 `impl_->audio_pipeline`」。
-3. **状态不搬**：`detail::AudioState` 已经在 `engine_audio_state.hpp`，
+3. **状态不搬**：`detail::AudioState` 已经在 `src/engine/src/engine_audio_state.hpp`，
    本片**不动**它。`AudioPipeline` 持有对它的**引用**。
 4. `engine_impl.hpp` 的行数**不得增长**（现在是 398，预算 400）。
 5. `engine_audio_frames.cpp` 的两个函数按 §设计 三的判断处理。
@@ -108,7 +108,8 @@ A1 与 A2 都改 `src/engine/src/engine_media.cpp` —— **写集重叠**，
   若实施中发现必须改公共头，**停下来**写 ADR。
 - **不做** 引入新依赖。
 - **不做** 音频设备泵（device pump）的搬迁 ——
-  gap inventory §5.2.2 提到设备泵属于 D1 的 `engine_audio_pump.cpp`；
+  gap inventory §5.2.2 提到设备泵属于 D1 的
+  只读 `src/engine/src/engine_audio_pump.cpp`；
   本片**不碰**设备层。
 
 ## 范围
@@ -146,20 +147,21 @@ A1 与 A2 都改 `src/engine/src/engine_media.cpp` —— **写集重叠**，
 - 只读 `src/engine/src/engine_audio_state.hpp` —— 音频状态，**不搬**。
 - 只读 `src/engine/src/engine_impl.hpp` 的协作者表 —— 本片要加一行。
 - 只读 `src/engine/include/nimrtc/engine/engine.hpp` —— 公共头，**不改**。
-- 只读 `src/modules/audio3a/**`、`src/modules/audio_rx/**`、
-  `src/modules/audio_device/**` —— 音频模块，**不改**。
+- 只读 `src/modules/audio3a/**` —— 音频模块，**不改**。
+- 只读 `src/modules/audio_rx/**` —— 音频模块，**不改**。
+- 只读 `src/modules/audio_device/**` —— 音频模块，**不改**。
 - 只读 `src/plugins/include/nimrtc/plugins/audio3a.hpp` ——
   3A seam（`plugins::IAudio3A`）。
-- 只读 `tests/test_engine_audio_device.cpp`、
-  `tests/test_engine_call_state.cpp` —— 已有音频回归用例。
-- 只读 `docs/plan/v1.4-plan.md` §11.4.1、
-  `docs/plan/post-v1.4-gap-inventory.md` §5.2.2 —— 规划出处。
+- 只读 `tests/test_engine_audio_device.cpp` —— 已有音频回归用例。
+- 只读 `tests/test_engine_call_state.cpp` —— 已有音频回归用例。
+- 只读 `docs/plan/v1.4-plan.md` §11.4.1 —— 规划出处。
+- 只读 `docs/plan/post-v1.4-gap-inventory.md` §5.2.2 —— 规划出处。
 
 > 若实施中发现必须改公共头，**停下来**写 ADR。
 
 ## 设计
 
-### 一、`audio_pipeline.hpp` 的纪律（照抄 `rtp_packetizer.hpp` / A1）
+### 一、`audio_pipeline.hpp` 的纪律（照抄 `src/engine/src/rtp_packetizer.hpp` / A1）
 
 ```cpp
 /**
@@ -295,6 +297,17 @@ private:
 规格实施时读 `engine_impl.hpp` 的当前行数，
 把它记进「实施发现」，并以它为基准。
 
+**基准已核实（2026-12-01，A1 落地后）**：A1 交付时
+`src/engine/src/engine_impl.hpp` 是 **400 行**（按 `check_engine_layering.py`
+的 `wc -l` 量法，即**恰好等于** `STATE_HEADER_MAX_LINES = 400` 的预算上限，
+**零余量**）。
+本片**不得增长** —— 判据 11 的「不大于 A1 交付时的行数」即 400 行。
+
+⚠️ **零余量意味着本片必须先挪出再加入**：
+加一个 `detail::AudioPipeline audio_pipeline;` 成员（哪怕只是一行）
+就必须同时挪走至少等量的行，否则 `check_engine_layering.py`
+的行预算规则立刻失败。
+
 **挪法**（至少要挪够行数）：
 - 音频平面**只被音频侧用**的成员（`audio_codec_`、`audio_sender_`、
   `audio_receiver_`、`audio_3a_` 等）移进 `detail::AudioState`
@@ -304,7 +317,7 @@ private:
 ### 七、验收测试的落法
 
 `tests/acceptance/v1-audio-pipeline-collaborator/acceptance.test.cjs`，
-沿用 `tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs`
+沿用只读 `tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs`
 与 A1 的形状：
 
 - 静态断言：新文件存在、`AudioPipeline` 类名与命名空间对、
@@ -312,10 +325,10 @@ private:
   `engine_impl.hpp` 行数**不大于 A1 交付时的行数**、
   `audio_pipeline.hpp` **不含**具体 `nimrtc::` 模块类型、
   `engine_audio_frames.cpp` 的文件头注释已更新、
-  `CHANGELOG` 有条目、规格的实施发现已填。
+   `CHANGELOG.md` 有条目、规格的实施发现已填。
 - 真跑：`python tools/check_engine_layering.py --verbose`、
-  `--self-test`、`scripts/api_freeze_scan.js`、
-  `scripts/check_api_manifest.py`、`ctest -R 'Audio|audio'`。
+  `--self-test`、只读 `scripts/api_freeze_scan.js`、
+  只读 `scripts/check_api_manifest.py`、`ctest -R 'Audio|audio'`。
 - 判据「行为等价」由门禁②的**全量 build + ctest** 腿覆盖。
 
 ## 验收标准
@@ -351,7 +364,7 @@ private:
     （选项 X），且该文件的**文件头注释已更新**，
     说明编排行为在 `audio_pipeline.cpp`、本文件是帧查询面。
 11. `engine_impl.hpp` 的行数**不大于 A1 交付时的行数**
-    （不只是「小于 400」）；A1 交付时的行数记在「实施发现」里。
+    （不只是「小于 400」）；A1 交付时的行数是 **400**（见 §设计 六）。
 
 ### 三、守则
 
@@ -373,9 +386,9 @@ private:
 16. **行为等价**：全量 `ctest` 绿；既有音频回归用例
     （`test_engine_audio_device` / `test_engine_call_state` 等）不受影响。
 17. **公共头零改动**：`git diff src/engine/include/` 为空。
-18. `scripts/api_freeze_scan.js` 通过（公共面无新增）。
-19. `scripts/check_api_manifest.py` 通过（未新增公共头）。
-20. `detail::AudioState`（`engine_audio_state.hpp`）**未被修改**。
+18. 只读 `scripts/api_freeze_scan.js` 通过（公共面无新增）。
+19. 只读 `scripts/check_api_manifest.py` 通过（未新增公共头）。
+20. `detail::AudioState`（`src/engine/src/engine_audio_state.hpp`）**未被修改**。
 21. `src/modules/audio3a/**`、`src/modules/audio_rx/**`、
     `src/modules/audio_device/**` **零改动**。
 22. `src/modules/srtp/**`、`src/plugins/**`、`src/modules/dtls/**`

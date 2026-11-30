@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # Copyright (c) 2026 NimRTC contributors.
 # SPDX-License-Identifier: MIT
 """Run the v1.3 plan's Q7 hardware evidence job without any external action.
@@ -70,11 +70,24 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+# GitHub's cap on workflow-command annotations per step: 10 notices,
+# 10 warnings and 10 errors.  The publication is bounded to the notice
+# quota, because that is the level this job uses.
+#
+# The bound is not cosmetic.  Past the cap the runner *drops* the
+# excess annotations -- silently, and it drops the **newest** ones --
+# so a job that publishes more than the cap keeps the oldest records
+# and loses the record about the tree it just measured.  The reader
+# then finds evidence, all of it about other trees, and reports a green
+# day for the wrong commit.
+ANNOTATION_LIMIT = 10
 
 # --------------------------------------------------------------------------
 # Where the Visual Studio install lives, and how to ask for it
@@ -213,18 +226,84 @@ def find_records(out_dir: Path) -> list[Path]:
     return sorted(out_dir.glob("*.jsonl"))
 
 
-def record_text(records: list[Path]) -> str:
-    """Every record, verbatim, as one block of text."""
-    out = []
+def read_entries(records: list[Path]) -> list[dict]:
+    """Every evidence entry, in file order."""
+    entries: list[dict] = []
     for path in records:
         try:
-            out.append(path.read_text(encoding="utf-8"))
+            lines = path.read_text(encoding="utf-8",
+                                   errors="replace").splitlines()
         except OSError:
             continue
-    return "".join(out)
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict):
+                entries.append(entry)
+    return entries
 
 
-def publish(records: list[Path], summary_path: Path | None,
+def entries_for_commit(records: list[Path], commit: str) -> list[dict]:
+    """The entries that were measured on `commit`.
+
+    A self-hosted runner's work directory **survives from one job to
+    the next**, so `build/hardware/` accumulates: after a few runs it
+    holds records for several days, measured on several different
+    commits.  Publishing all of them is wrong twice over --
+
+      * the annotations overflow GitHub's per-step quota (10 notices
+        per step), and the ones that survive are the *oldest*, so the
+        record about **this** tree is the one that gets dropped; and
+      * a record about another tree is not evidence about this one.
+
+    So the publish step only carries the entries whose `git_commit` is
+    the commit this job measured.  `commit` is empty when the tree's
+    provenance could not be read -- and then *nothing* is published,
+    because a record of unknown provenance is not evidence.
+
+    The filter is on the **entry**, not on the file: the recorder
+    appends to one file per day, so a file can hold entries for
+    several commits.  Filtering by file would carry the neighbours
+    along with it.
+    """
+    if not commit:
+        return []
+    return [e for e in read_entries(records) if e.get("git_commit") == commit]
+
+
+def head_commit(work: Path) -> str:
+    """The commit the tree is on, or "" when it cannot be read."""
+    try:
+        proc = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"],
+                              capture_output=True, text=True,
+                              errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
+def entries_text(entries: list[dict]) -> str:
+    """The entries, as the JSONL block the destinations carry.
+
+    The block is written in the **compact** form (no space after the
+    separators), which is the form the recorder writes into the
+    archive.  The destinations carry the record verbatim, so what the
+    reader parses out of an annotation is the same bytes the archive
+    holds.
+    """
+    return "".join(
+        json.dumps(e, sort_keys=True, separators=(",", ":")) + "\n"
+        for e in entries)
+
+
+def publish(entries: list[dict], summary_path: Path | None,
             outputs_path: Path | None,
             annotations_path: Path | None = None,
             tree: Path | None = None) -> str:
@@ -249,7 +328,7 @@ def publish(records: list[Path], summary_path: Path | None,
     A copy is also written next to the job's output directory, so the
     raw file stays reachable on the machine.
     """
-    body = record_text(records)
+    body = entries_text(entries)
 
     if summary_path is not None:
         with summary_path.open("a", encoding="utf-8") as handle:
@@ -292,13 +371,19 @@ def publish(records: list[Path], summary_path: Path | None,
             handle.write("evidence<<%s\n%s%s\n" % (delimiter, body, delimiter))
 
     if annotations_path is not None:
-        # The workflow-file "error annotation" format.  The runner
-        # parses a line that starts with `::<command> key=value,...::`
-        # and turns it into a check-run annotation; the API serves the
-        # annotations of a check run over `actions:read`.  The record
-        # is carried in a `file=`/`line=` pair pointing at an existing
-        # tree file (GitHub drops an annotation whose file does not
-        # exist), with one escaped line per record.
+        # The workflow-file annotation format.  The runner parses a line
+        # that starts with `::<command> key=value,...::` and turns it
+        # into a check-run annotation; the API serves the annotations
+        # of a check run over `actions:read`.  The record is carried
+        # in a `file=`/`line=` pair pointing at an existing tree file
+        # (GitHub drops an annotation whose file does not exist), with
+        # one escaped line per record.
+        #
+        # The command is `notice`, not `error`: an `::error::` marks
+        # the step as failed, and a *green* evidence record is not a
+        # failure -- it is the whole point of the job.  The reader
+        # peels the title off the message either way, so the level
+        # does not change what it finds.
         #
         # Escaping: the property *values* escape `%`, CR, LF, `:` and
         # `,`; the message escapes only `%`, CR and LF.  An
@@ -311,12 +396,65 @@ def publish(records: list[Path], summary_path: Path | None,
         def msg(text: str) -> str:
             return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
-        anchor = "build/hardware"
-        lines = ["::error title=nimrtc hardware evidence,file=%s,line=1::%s"
+        # The anchor MUST be a file that exists in the tree at the
+        # commit the run checks out: GitHub drops an annotation whose
+        # `file=` does not exist, and it drops it SILENTLY -- the job
+        # still succeeds, the step summary still carries the record,
+        # and the check run simply has no annotations.  That is what
+        # happened with `build/hardware`: `build*/` is gitignored, so
+        # the directory never exists in a checked-out tree, and every
+        # annotation anchored there was discarded.  The evidence was
+        # produced and published, and the reader found nothing.
+        #
+        # `tools/run_hardware_job.py` is the file that writes the
+        # annotation, so it exists in every tree that runs it -- and it
+        # is the right thing to point at, because the annotation is
+        # about that tool's output.
+        anchor = "tools/run_hardware_job.py"
+        lines = ["::notice title=nimrtc hardware evidence,file=%s,line=1::%s"
                  % (prop(anchor), msg(line))
                  for line in body.splitlines() if line.strip()]
+
+        # GitHub caps workflow-command annotations at **10 notices per
+        # step** (and 50 per job).  What happens past the cap is the
+        # trap: the runner does not reject the overflow, it **drops
+        # the excess**, and it drops the *newest* ones -- so a job that
+        # publishes thirteen records keeps the first ten and loses the
+        # three that were actually about the tree it measured.  The
+        # reader then finds evidence, all of it about *other* trees,
+        # and reports a green day for the wrong commit.
+        #
+        # So the publication is bounded here, and the bound is applied
+        # to the *newest* records: the ones this run produced.  A
+        # record that does not fit in the quota is dropped with a
+        # warning rather than silently, because a silent drop is what
+        # made this invisible in the first place.
+        if len(lines) > ANNOTATION_LIMIT:
+            dropped = len(lines) - ANNOTATION_LIMIT
+            lines = lines[-ANNOTATION_LIMIT:]
+            print("WARNING: %d evidence record(s) exceed GitHub's %d-"
+                  "annotation-per-step limit and were NOT published; "
+                  "the newest %d were kept"
+                  % (dropped + ANNOTATION_LIMIT, ANNOTATION_LIMIT,
+                     ANNOTATION_LIMIT),
+                  file=sys.stderr)
+
         with annotations_path.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write("\n".join(lines) + "\n")
+
+        # The runner parses workflow commands out of the step's
+        # **stdout**, not out of a file.  Writing the annotation to a
+        # file and stopping there produces a file nobody reads: the
+        # check run gets no annotations, and the run's page shows
+        # nothing.  The file is kept for whoever reads the machine
+        # afterwards, but the command has to be *printed* as well, or
+        # the annotation never reaches the API.
+        #
+        # This is why the evidence was produced and published and still
+        # not found: `tools/read_hardware_evidence.py` looked in the
+        # one place the record had never been.
+        for line in lines:
+            print(line)
 
     return body
 
@@ -487,8 +625,29 @@ def main() -> int:
         print("FAIL: the recorder wrote no evidence record", file=sys.stderr)
         return 1
 
+    # Only the records measured on **this** tree are published.
+    #
+    # A self-hosted runner's work directory survives from one job to the
+    # next, so `build/hardware/` holds the records of every earlier job
+    # as well.  Publishing all of them is wrong in two ways: the
+    # annotations overflow GitHub's per-step quota (and the ones that
+    # survive are the *oldest*, so the record about this tree is the
+    # one that gets dropped), and a record about another tree is not
+    # evidence about this one.
+    commit = head_commit(work)
+    scoped = entries_for_commit(records, commit)
+    if not scoped:
+        print("FAIL: no evidence record names the measured commit %s"
+              % (commit or "<unknown>"), file=sys.stderr)
+        print("      the recorder wrote %d record(s), none of them about "
+              "this tree" % len(records), file=sys.stderr)
+        return 1
+    if len(scoped) < len(read_entries(records)):
+        print("publishing %d of %d record(s): the rest name other trees"
+              % (len(scoped), len(read_entries(records))))
+
     body = publish(
-        records,
+        scoped,
         Path(args.summary_file) if args.summary_file else None,
         Path(args.output_file) if args.output_file else None,
         Path(args.annotations_file) if args.annotations_file else None,
@@ -499,9 +658,8 @@ def main() -> int:
         with Path(args.summary_file).open("a", encoding="utf-8") as handle:
             handle.write("\nThe same record is attached as check-run "
                          "annotations on [this run](%s).\n" % args.run_url)
-    print("published %d record(s), %d byte(s)"
-          % (len(records), len(body.encode("utf-8"))))
-
+    print("published %d record(s) for %s, %d byte(s)"
+          % (len(scoped), commit[:10], len(body.encode("utf-8"))))
     return rc
 
 
@@ -531,10 +689,12 @@ def self_test() -> int:
 
         found = find_records(records_dir)
         check(len(found) == 2, "both records must be found")
+        entries = read_entries(found)
+        check(len(entries) == 2, "both entries must be read")
 
         summary = root / "summary.md"
         outputs = root / "output.txt"
-        body = publish(found, summary, outputs)
+        body = publish(entries, summary, outputs)
 
         check('"verdict":"PASS"' in body, "the record must reach the body")
         check(body.count('"verdict":"PASS"') == 2,
@@ -582,15 +742,29 @@ def self_test() -> int:
         # is the workflow-file one; a `,` in a property value would
         # split it into a new property, so it must be escaped.
         ann = root / "annotations.txt"
-        publish(found, None, None, ann)
+        import contextlib
+        import io
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            publish(entries, None, None, ann)
         ann_lines = ann.read_text(encoding="utf-8").splitlines()
         check(len(ann_lines) == 2, "one annotation line per record")
-        check(ann_lines[0].startswith("::error title=nimrtc hardware evidence,"),
+        check(ann_lines[0].startswith("::notice title=nimrtc hardware evidence,"),
               "an annotation line starts with the runner's marker")
-        check("file=build/hardware,line=1::" in ann_lines[0],
+        check("file=tools/run_hardware_job.py,line=1::" in ann_lines[0],
               "the annotation anchors on a tree file and line")
         check(ann_lines[0].count('"verdict":"PASS"') == 1,
               "the annotation carries the record")
+        # The annotation has to be *printed* as well as written: the
+        # runner parses workflow commands out of the step's stdout, so
+        # a file nobody reads is an annotation that never reaches the
+        # API.  That is what made the evidence unfindable.
+        printed = [line for line in captured.getvalue().splitlines()
+                   if line.startswith("::notice title=nimrtc hardware evidence,")]
+        check(len(printed) == len(ann_lines),
+              "every annotation is printed for the runner to parse")
+        check(printed and printed[0] == ann_lines[0],
+              "the printed annotation is the one that was written")
         # Every comma in the prefix is a property separator; every comma
         # in the message is escaped.  Split on the first `::` after the
         # prefix: what comes before holds exactly two separators, what
@@ -603,8 +777,55 @@ def self_test() -> int:
         # no-op on a record that happens to contain one.
         check("::" not in message, "the message must not re-open the marker")
         check("%" not in message, "a '%' in the record must be escaped")
-        escaped = publish(found, None, None, root / "ann2.txt")
+        escaped = publish(entries, None, None, root / "ann2.txt")
         check(escaped, "publish returns the body")
+
+        # --- the annotation quota ------------------------------------
+        #
+        # GitHub caps workflow-command annotations at 10 notices per
+        # step, and past the cap it **drops the excess** -- the
+        # newest ones, which are the ones about the tree this job just
+        # measured.  A job that published thirteen records kept the
+        # first ten and lost the three that mattered, so the reader
+        # found evidence about *other* trees and reported a green day
+        # for the wrong commit.
+        #
+        # So the publication is bounded to the quota, keeping the
+        # newest records.
+        many = [{"verdict": "PASS", "n": i} for i in range(13)]
+        capped = root / "capped.txt"
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            publish(many, None, None, capped)
+        capped_lines = capped.read_text(encoding="utf-8").splitlines()
+        check(len(capped_lines) == ANNOTATION_LIMIT,
+              "the publication must not exceed GitHub's per-step quota")
+        check('"n":12' in capped_lines[-1],
+              "the newest record must be the one that is kept")
+        check('"n":0' not in "".join(capped_lines),
+              "the oldest record must be the one that is dropped")
+
+        # --- only this tree's records are published -------------------
+        #
+        # The runner's work directory survives from one job to the
+        # next, so the archive holds records for other commits too.
+        # A record about another tree is not evidence about this one,
+        # and it eats the annotation quota.
+        mixed_dir = root / "mixed"
+        mixed_dir.mkdir()
+        (mixed_dir / "windows-today.jsonl").write_text(
+            '{"schema":"s","git_commit":"%s","status":"PASS"}\n'
+            '{"schema":"s","git_commit":"%s","status":"PASS"}\n'
+            % ("a" * 40, "b" * 40), encoding="utf-8")
+        mixed = find_records(mixed_dir)
+        mine = entries_for_commit(mixed, "a" * 40)
+        check(len(mine) == 1, "only the records about this tree are kept")
+        check(mine and mine[0]["git_commit"] == "a" * 40,
+              "the kept record names this tree")
+        check(entries_for_commit(mixed, "") == [],
+              "an unknown commit publishes nothing")
+        check(entries_for_commit(mixed, "c" * 40) == [],
+              "a tree with no record publishes nothing")
 
         # --- a missing record is a failure, not an empty success ----
         empty = root / "empty"

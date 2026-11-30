@@ -575,8 +575,24 @@ if want hardware; then
     hw_dirty=$(hw_field dirty)
 
     if [ -z "$hw_source" ]; then
-        # No Python: the reader did not run at all.
-        notes="no Python interpreter on PATH, so neither build/hardware/ nor the archived hardware run could be read"
+        # The reader produced nothing at all.  There are two very
+        # different causes, and reporting the wrong one sends the
+        # reader looking in the wrong place:
+        #
+        #   * there is no Python interpreter, so the reader never ran;
+        #   * the reader ran and failed -- most often because the
+        #     GitHub CLI is not on PATH, so the archived run could not
+        #     be read.
+        #
+        # The second one used to be reported as the first: the
+        # interpreter was there, and the check said "no Python
+        # interpreter on PATH" -- a message about a tool that was
+        # present, naming a cause that was not the cause.
+        if [ -z "$hw_python" ]; then
+            notes="no Python interpreter on PATH, so neither build/hardware/ nor the archived hardware run could be read"
+        else
+            notes="the hardware-evidence reader ($hw_python) produced no answer, so neither build/hardware/ nor the archived hardware run could be read"
+        fi
         if [ "$FINAL_TAG" -eq 1 ]; then
             report FAIL hardware "$notes" \
                 "a tag cut must not skip the hardware-evidence check"

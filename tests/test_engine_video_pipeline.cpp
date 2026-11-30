@@ -156,6 +156,25 @@ public:
         return np::kOk;
     }
 
+    // The base seam has **three** `render` overloads (the CPU frame, the
+    // GPU surface, and the GPU surface with its timeline metadata).
+    // Overriding only one of them *hides* the other two — which GCC
+    // rejects with `-Werror=overloaded-virtual` (`-Woverloaded-virtual`
+    // is on by default and this project builds warnings-as-errors).
+    // The fake only exercises the CPU path, so the GPU overloads simply
+    // report "unsupported", which is also what the base does.
+    np::Status render(const np::GpuBuffer& surface) noexcept override {
+        (void)surface;
+        return np::kErrUnsupported;
+    }
+
+    np::Status render(const np::GpuBuffer& surface,
+                      const np::VideoFrameInfo& info) noexcept override {
+        (void)surface;
+        (void)info;
+        return np::kErrUnsupported;
+    }
+
     np::VideoSinkStats stats() const noexcept override { return {}; }
     np::VideoSinkConfig config() const noexcept override { return {}; }
 

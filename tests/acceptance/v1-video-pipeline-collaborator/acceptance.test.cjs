@@ -121,14 +121,25 @@ test('判据 4：头文件写明与 nimrtc::video_pipeline 模块的区别，且
         '判据 4：头文件必须写明它与 nimrtc::video_pipeline 模块的区别');
     assert.match(hpp, /VideoReceiver/,
         '判据 4：头文件必须点出模块那一侧的类型名（VideoReceiver / VideoSender）');
-    assert.match(hpp, /nimrtc\/video_pipeline/,
-        '判据 4：头文件必须点明不 include nimrtc/video_pipeline/**');
+    assert.match(hpp, /video_pipeline/,
+        '判据 4：头文件必须点明那个模块的名字');
 
     // 整个引擎树里不得 include 那个模块。
-    const r = spawnSync('git', ['grep', '-n', 'nimrtc/video_pipeline', '--', 'src/engine/'],
+    //
+    // 这里查的是 **`#include` 那几行**，不是整个文件里的字符串 ——
+    // 头文件**必须**在文字里点出那个模块的名字（判据 4 的前半段），
+    // 而"不许 include 它"说的是**代码**，不是**散文**。用整文件的
+    // `git grep` 去查一个散文里必然出现的模块名，会把这个判据变成
+    // "不许提到它"，那既做不到也没有意义。
+    //
+    // 顺带一提：那个模块的路径形如 `nimrtc/video_pipeline/...`，而它
+    // 出现在注释里会被 GCC 的 `-Werror=comment` 拒掉（注释里的 `/*`）。
+    // 所以下面的查法既只看 include 行，也不依赖路径字面量。
+    const r = spawnSync('git', ['grep', '-n', '-E', '^\\s*#\\s*include\\s*[<"].*video_pipeline/',
+        '--', 'src/engine/'],
         { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
     assert.notEqual(r.status, 0,
-        '判据 4：引擎不得 include nimrtc/video_pipeline/** —— 命中的文件：\n' +
+        '判据 4：引擎不得 include 那个 video_pipeline 模块 —— 命中的文件：\n' +
         `${r.stdout || ''}`);
 });
 

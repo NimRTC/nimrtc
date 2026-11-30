@@ -29,9 +29,9 @@
  *     and drives those plugins (and the codec, the source, the sink,
  *     the capture device, the bitrate controller).
  *
- * The engine deliberately does **not** include `nimrtc/video_pipeline/**`
- * (Layout Invariant 4).  If an implementation ever needs to, the design
- * has gone wrong — stop and write an ADR.
+ * The engine deliberately does **not** include the `video_pipeline`
+ * module's headers (Layout Invariant 4).  If an implementation ever
+ * needs to, the design has gone wrong — stop and write an ADR.
  *
  * ## The header names no concrete module type
  *

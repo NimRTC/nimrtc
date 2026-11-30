@@ -217,6 +217,97 @@ CONCENTRATED_SYMBOLS = {
 }
 
 # ---------------------------------------------------------------------------
+# The v1.4 plan A1 rule: the *video plane's* concrete vocabulary is
+# concentrated in one file.
+# ---------------------------------------------------------------------------
+#
+# The `video_frame` / `video_sdp_attributes` / `video_stats` modules are
+# on the module-level exemption list, so the engine may include their
+# headers anywhere.  That exemption is only honest if the *use* of those
+# modules is concentrated the way ADR-025 Decision 4 concentrates the
+# RTP vocabulary -- and after the A1 slice it is: the video plane's
+# orchestration lives in `detail::VideoPipeline`, and the concrete video
+# types are named in `video_pipeline.cpp` only.
+#
+# Without this rule the exemption is a licence to spread: any engine
+# file could name `video_frame::VideoFrameBuffer` again, and the
+# collaborator would stop being the single owner of the video plane.
+#
+# The symbols below are the concrete video types the engine builds, and
+# the file (or files) that own them.
+#
+# A symbol with **one** owner is a symbol the A1 slice concentrated:
+# before the slice, the engine named the decoded frame's layout and the
+# GPU surface types wherever it liked; now `video_pipeline.cpp` is the
+# only file that names them, and this rule keeps it that way.
+#
+# A symbol with **two** owners has a second owner that is *not* a
+# layering violation but a genuine second concern:
+#
+#   * `engine_video_staging.hpp` owns the *staging* vocabulary — the
+#     buffer type the caller's frame is staged into, and the colour
+#     conversions that staging performs.  It is the adapter, and the
+#     adapter is what the collaborator calls.
+#   * `engine_video_params.hpp` owns the *scaling* vocabulary — the
+#     ROI's scale factor.
+#   * `engine_scratch.hpp` owns the *pool* — the buffer the staging
+#     adapter draws from.
+#   * `engine_gpu_mailbox.hpp` and `engine_video_pump.cpp` own the
+#     *extra-stream* GPU surface — the mailbox that carries a capture
+#     device's surface to the tick thread.
+#   * `video_stats_bridge.hpp` owns the *quality counters* — it is the
+#     adapter that makes the `video_stats` module optional.
+#   * `video_negotiation.hpp` and `engine_signaling.cpp` own the *SDP
+#     attribute* vocabulary — the format parameters the negotiation
+#     path reads and writes.  Negotiation is not the video *plane*.
+#
+# The rule's value is the same for both kinds: a symbol that already
+# has an owner may not acquire a *new* one.  A new file that names
+# `video_frame::VideoFrameBuffer` is a violation, which is exactly the
+# drift the A1 slice set out to stop.
+#
+# The rule is symbol-level, for the same reason ADR-025 Decision 4's is:
+# an include-level rule would forbid the *legal* half of each use (the
+# plugin seams are named everywhere), and the question the rule really
+# asks is "does this piece of the video vocabulary have ONE owner in the
+# engine?".
+#
+# `nimrtc::video_pipeline::` (the *module*) is deliberately NOT in this
+# list: it is a plugin-implementation module, reached through the
+# `plugins::IVideo*` seams, and the engine names none of its types.
+VIDEO_CONCENTRATED_SYMBOLS = {
+    # ---- The A1 slice's own concentrations (one owner each) -----------
+    "video_frame::VideoFrameLayout": ("video_pipeline.cpp",),
+    "video_frame::is_planar_yuv_420": ("video_pipeline.cpp",),
+    "video_frame::GpuHandle": ("video_pipeline.cpp",),
+    "video_frame::GpuBackend": ("video_pipeline.cpp",),
+
+    # ---- The staging adapter's vocabulary -----------------------------
+    "video_frame::VideoFrameBuffer": ("video_pipeline.cpp",
+                                      "engine_video_staging.hpp"),
+    "video_frame::VideoFrameBufferPool": ("engine_video_staging.hpp",
+                                           "engine_scratch.hpp"),
+    "video_frame::convert_bgra_to_i420": ("engine_video_staging.hpp",),
+    "video_frame::convert_nv12_to_i420": ("engine_video_staging.hpp",),
+    "video_frame::compute_layout": ("engine_video_staging.hpp",),
+
+    # ---- The ROI scaling vocabulary -----------------------------------
+    "video_frame::scale_region": ("engine_video_params.hpp",),
+
+    # ---- The extra-stream GPU surface ---------------------------------
+    "video_frame::GpuBuffer": ("video_pipeline.cpp",
+                               "engine_gpu_mailbox.hpp",
+                               "engine_video_pump.cpp"),
+
+    # ---- The SDP attribute vocabulary (the negotiation path) ----------
+    "video_sdp_attributes::": ("video_negotiation.hpp",
+                               "engine_signaling.cpp"),
+
+    # ---- The quality counters (behind the adapter) --------------------
+    "video_stats::": ("video_stats_bridge.hpp",),
+}
+
+# ---------------------------------------------------------------------------
 # The remediation plan §4.3 (D1) rule: the engine's internal state header
 # must stay under its line budget.
 # ---------------------------------------------------------------------------
@@ -343,6 +434,16 @@ def check_concentration(root: Path) -> list[tuple[Path, int, str, str]]:
                     continue
                 if re.search(r"\b" + re.escape(symbol) + r"\b", line):
                     violations.append((path, lineno, symbol, allowed))
+            for symbol, allowed in VIDEO_CONCENTRATED_SYMBOLS.items():
+                if name in allowed:
+                    continue
+                # A symbol that is a *prefix* of a longer one must not
+                # match the longer one: `video_frame::VideoFrameBuffer`
+                # must not fire on `video_frame::VideoFrameBufferPool`.
+                # The lookahead is what tells them apart.
+                tail = "" if symbol.endswith("::") else r"(?!\w)"
+                if re.search(re.escape(symbol) + tail, line):
+                    violations.append((path, lineno, symbol, allowed[0]))
     return violations
 
 
@@ -486,9 +587,13 @@ def report_concentration(root: Path, violations, verbose: bool) -> int:
             "vocabulary (the demux, the report builders, the RFC 3611 / "
             "RFC 5104\nparsers) in src/engine/src/rtcp_processor.cpp, so that "
             "the engine's exemption\nfrom Layout Invariant 4 has a visible "
-            "boundary on both sides.  Route the packet\nthrough the "
-            "`detail::RtpPacketizer` / `detail::RtcpProcessor`\ncollaborators "
-            "instead of naming the concrete types here.  See\n"
+            "boundary on both sides.  The video plane's\nconcrete vocabulary "
+            "(the `video_frame::` types, the SDP attribute\nvocabulary, the "
+            "quality counters) is concentrated in\n"
+            "src/engine/src/video_pipeline.cpp.  Route the packet through "
+            "the\n`detail::RtpPacketizer` / `detail::RtcpProcessor` / "
+            "`detail::VideoPipeline`\ncollaborators instead of naming the "
+            "concrete types here.  See\n"
             "docs/adr/ADR-025-sdp-rtp-not-pluggable.md (Decision 4).",
             file=sys.stderr,
         )
@@ -497,7 +602,8 @@ def report_concentration(root: Path, violations, verbose: bool) -> int:
     if verbose:
         print("ADR-025 Decision 4 (rtp:: concentration): OK "
               "(the RTP builder is named in rtp_packetizer.cpp only; the "
-              "RTCP vocabulary in rtcp_processor.cpp only)")
+              "RTCP vocabulary in rtcp_processor.cpp only; the video "
+              "vocabulary in video_pipeline.cpp only)")
     return 0
 
 
@@ -691,6 +797,67 @@ def self_test(root: Path) -> int:
         "the receive-side parser is not concentrated",
         "engine_media.cpp",
         "rtp::Parser rp;\n", False)
+
+    # ---- The video plane (v1.4 plan A1) --------------------------------
+    #
+    # The video plane's concrete vocabulary has one owner per symbol.
+    check_concentration_case(
+        "the video pipeline owns the frame-layout type",
+        "video_pipeline.cpp",
+        "video_frame::VideoFrameLayout layout;\n", False)
+    check_concentration_case(
+        "the video pipeline owns the GPU surface type",
+        "video_pipeline.cpp",
+        "video_frame::GpuHandle surface{};\n", False)
+    check_concentration_case(
+        "the staging adapter owns the buffer type",
+        "engine_video_staging.hpp",
+        "std::shared_ptr<video_frame::VideoFrameBuffer> buf;\n", False)
+    check_concentration_case(
+        "the quality-counter adapter owns the counters",
+        "video_stats_bridge.hpp",
+        "video_stats::Counter c;\n", False)
+    check_concentration_case(
+        "the negotiation path owns the SDP attribute vocabulary",
+        "video_negotiation.hpp",
+        "video_sdp_attributes::ParsedFmtp p;\n", False)
+
+    # Everywhere else, the video vocabulary is a violation -- even
+    # though the *modules* themselves are exempt.
+    check_concentration_case(
+        "another engine file naming the frame-layout type",
+        "engine_media.cpp",
+        "video_frame::VideoFrameLayout layout;\n", True)
+    check_concentration_case(
+        "another engine file naming the GPU surface type",
+        "engine_video_pump.cpp",
+        "video_frame::GpuHandle surface{};\n", True)
+    check_concentration_case(
+        "an engine header naming the SDP attribute vocabulary",
+        "engine_impl.hpp",
+        "    video_sdp_attributes::Attr a;\n", True)
+    check_concentration_case(
+        "another engine file naming the quality counters",
+        "engine_stats.cpp",
+        "video_stats::Counter c;\n", True)
+
+    # A *longer* symbol does not trip the shorter one's rule: the
+    # buffer pool is the staging adapter's, and the buffer type is the
+    # staging adapter's too -- but `VideoFrameBufferPool` must not be
+    # reported as a use of `VideoFrameBuffer` in a file that owns only
+    # the pool.
+    check_concentration_case(
+        "the scratch buffer owns the pool without owning the buffer",
+        "engine_scratch.hpp",
+        "video_frame::VideoFrameBufferPool pool;\n", False)
+
+    # A mention in a *comment* is not a use -- the same rule the RTP
+    # side follows.
+    check_concentration_case(
+        "a comment naming the frame-layout type",
+        "engine_media.cpp",
+        "// the old code used video_frame::VideoFrameLayout directly\n",
+        False)
 
     # ---- The §4.3 state-header line budget -----------------------------
     def check_budget_case(name: str, body: str, expect_violation: bool,

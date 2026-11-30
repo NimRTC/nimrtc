@@ -3305,6 +3305,87 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # ---------------------------------------------------------------------------
+# v1.4 plan A1 (ADR-025 Decision 4) — the engine's video plane.
+#
+# The video plane's *orchestration* used to live in `engine_media.cpp`,
+# in a 1329-line function that created and wired ten unrelated
+# subsystems in one body.  It now lives in `detail::VideoPipeline`
+# (`src/engine/src/video_pipeline.hpp`), whose dependencies are
+# *injected*: the plugin slots are borrowed and the engine-level actions
+# arrive as narrow callables.
+#
+# The test drives that collaborator directly — with fakes for the video
+# plugin seams — because that is the shape it has: a unit-testable
+# object with no engine, no ICE, no DTLS and no crypto behind it.  It
+# asserts one promise per test, so a promise that silently stopped
+# being true fails loudly instead of failing somewhere else.
+#
+# The collaborator's TU is compiled straight into the test (the same
+# shape `test_rtcp_processor` uses), and the test compiles the engine's
+# *private* header directory into its include path (constraint L4).
+# ---------------------------------------------------------------------------
+add_executable(test_engine_video_pipeline
+    test_engine_video_pipeline.cpp
+    # The TU under test, compiled straight into the test — the
+    # collaborator is engine-private and the test is its unit test.
+    "${CMAKE_SOURCE_DIR}/src/engine/src/video_pipeline.cpp"
+    # The collaborator's collaborators: the three policy/resolution
+    # helpers it calls into, and the feedback guard its `VideoState`
+    # holds by value.  They are engine-private TUs as well, so they
+    # are compiled here rather than pulled in from the engine library
+    # (which would drag the whole engine in).
+    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_device_policy.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_render_policy.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_feedback_guard.cpp")
+target_link_libraries(test_engine_video_pipeline PRIVATE
+    nimrtc::core
+    nimrtc::plugins
+    # The `nimrtc::video_frame` module: the collaborator's TU includes
+    # `<nimrtc/video_frame/frame.hpp>` (the concrete pixel-storage
+    # types), and the test builds a decoded frame with them.
+    nimrtc::video_frame
+    # The video SDP-attribute module: the collaborator's TU pulls in
+    # the engine's codec-config header, which names the fmtp parsers.
+    nimrtc::video_sdp_attributes
+    # The RTP module: the collaborator's TU pulls in the engine's
+    # scratch buffers (`engine_scratch.hpp`), and that header names
+    # `rtp::RtcpBlock` for the RTCP-demux scratch.  The module's
+    # headers are needed; its implementation is not.
+    nimrtc::rtp
+    GTest::gtest_main)
+target_include_directories(test_engine_video_pipeline PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_engine_video_pipeline PRIVATE _WIN32_WINNT=0x0601)
+endif()
+# The video-quality counters are an *optional* module, and the bridge
+# that reaches them (`video_stats_bridge.hpp`) compiles to no-ops when
+# it is absent.  The engine's `VideoState` embeds that bridge **by
+# value**, so the layout of `VideoState` differs between the two
+# configurations — the test and the collaborator must agree on it, or
+# the object layout is undefined.
+#
+# So the test follows the engine: when the module is active, the test
+# links it and carries the same definition the engine carries.
+if(NIMRTC_MODULE_VIDEO_STATS AND TARGET nimrtc::video_stats)
+    target_link_libraries(test_engine_video_pipeline PRIVATE nimrtc::video_stats)
+    target_compile_definitions(test_engine_video_pipeline PRIVATE
+        NIMRTC_HAS_VIDEO_STATS=1)
+endif()
+nimrtc_apply_options(test_engine_video_pipeline LENIENT)
+add_test(NAME test_engine_video_pipeline
+    COMMAND $<TARGET_FILE:test_engine_video_pipeline>)
+set_tests_properties(test_engine_video_pipeline PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_video_pipeline
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()
+
+# ---------------------------------------------------------------------------
 # WP-A (remote-desktop plan A1 / E1) — the decoded-frame delivery-path
 # rule and the frozen capture-capability semantics.
 #

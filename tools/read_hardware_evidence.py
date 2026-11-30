@@ -161,9 +161,13 @@ def remote_records(candidate: str) -> tuple[list[dict], str, str]:
         return [], "no successful hardware run", ""
     chosen = next((r for r in ok if r.get("head_sha") == candidate), ok[0])
     run_id = str(chosen["id"])
-    # The annotations come with the job objects of *this* run, and are
-    # served by the same endpoint -- one call, and it is the one the
-    # `actions:read` scope grants.
+    # The job list gives the job *ids*; the annotations are served by
+    # the check-run endpoint, one call per job.  The job objects used
+    # to carry an `annotations` array themselves, and the reader used
+    # to read them from there -- but that array is no longer part of
+    # the job payload, so a reader that looks there finds nothing on
+    # a run whose annotations are perfectly visible at
+    # `GET /check-runs/{job_id}/annotations`.
     runs_api = gh(["repos/%s/actions/runs/%s/jobs?per_page=100"
                    % (REPO, run_id)])
     if runs_api.returncode != 0:
@@ -173,6 +177,20 @@ def remote_records(candidate: str) -> tuple[list[dict], str, str]:
     except json.JSONDecodeError:
         return [], "run %s: the job list is unparseable" % run_id, ""
     records = annotation_records(jobs)
+    for job in jobs:
+        job_id = job.get("id")
+        if not job_id:
+            continue
+        ann_api = gh(["repos/%s/check-runs/%s/annotations?per_page=100"
+                      % (REPO, job_id)])
+        if ann_api.returncode != 0:
+            continue
+        try:
+            anns = json.loads(ann_api.stdout)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(anns, list):
+            records.extend(annotation_records([{"annotations": anns}]))
     if not records:
         return [], ("run %s: no evidence annotation (the run predates "
                     "the annotation copy, or the job failed before the "

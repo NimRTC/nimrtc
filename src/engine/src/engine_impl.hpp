@@ -7,19 +7,10 @@
  * ## What this header holds (architecture remediation plan §4.3 / D1)
  *
  * The engine's internal state, shared by the engine translation units.
- * The header used to be a 1674-line catch-all that mixed three very
- * different things:
- *
- *   1. **free helper functions** — the SDP direction algebra, the
- *      payload-type parser, the base64 / hex decoders and the
- *      `a=rtcp-fb` / `a=rtcp-xr` parsers.  These are grouped by
- *      concern into `engine_sdp_helpers.hpp` and
- *      `engine_rtcp_helpers.hpp`.
- *   2. **the `Impl` state** — what this header is now: the per-session
- *      state the engine owns.
- *   3. **the `Impl` methods** — the ref-frame table's open-addressed
- *      hash table, which is self-contained and belongs with its own
- *      state; it now lives in `engine_ref_frame_table.hpp`.
+ * The header used to be a 1674-line catch-all mixing free helper
+ * functions, the `Impl` state and the `Impl` methods; the helpers now
+ * live in `engine_sdp_helpers.hpp` / `engine_rtcp_helpers.hpp` and the
+ * ref-frame table in `engine_ref_frame_table.hpp`.
  *
  * ## The state is grouped by concern
  *
@@ -44,15 +35,15 @@
  *   | `detail::FeedbackState`         | `engine_feedback_state.hpp`   |
  *   | `detail::SecurityState`         | `engine_security_state.hpp`   |
  *   | `detail::DataChannelState`      | `engine_datachannel_state.hpp`|
+ *   | `detail::VideoPipeline`         | `video_pipeline.hpp`          |
  *
  * The rule is simple: a member that only one feature reads or writes
- * belongs to that feature's collaborator, not to `Impl`.  The engine's
- * own composition stays here.
+ * belongs to that feature's collaborator, not to `Impl`.
  *
- * The collaborators the plan §4.3 proposes (a `VideoPipeline`, an
- * `AudioPipeline`, …) are introduced one at a time, each in its own
- * reviewable slice.  `detail::RtcpProcessor` is the first of them
- * (v1.4 plan §11.4.1 A3).
+ * The plan §4.3 collaborators (a `VideoPipeline`, an `AudioPipeline`, …)
+ * are introduced one at a time, each in its own reviewable slice:
+ * `detail::RtcpProcessor` first (v1.4 plan §11.4.1 A3),
+ * `detail::VideoPipeline` second (A1).
  *
  * ## The `detail` namespace
  *
@@ -108,9 +99,7 @@
 #include "engine_video_state.hpp"
 #include "engine_rtcp_adapters.hpp"
 #include "rtcp_processor.hpp"
-#include "video_codec_config.hpp"
-#include "video_negotiation.hpp"
-#include "video_stats_bridge.hpp"
+#include "video_pipeline.hpp"
 
 #include <array>
 #include <atomic>
@@ -332,6 +321,15 @@ struct NimRTCEngine::Impl {
     // matching collaborator; see the table in the file header.
     detail::AudioState   audio_state;
     detail::VideoState   video_state;
+
+    // ---- The video plane's *behaviour* ---------------------------------
+    //
+    // v1.4 plan A1: the video plane's orchestration (the capture device,
+    // the sink, the bitrate controller, the source, the codec, the
+    // receiver / sender / RTX stream and the pipeline callbacks) lives in
+    // `detail::VideoPipeline` (`video_pipeline.hpp`).  It *borrows* the
+    // plugin slots and the state — it owns neither.
+    detail::VideoPipeline video_pipeline;
     detail::InboundState inbound_state;
     detail::SessionState session_state;
     detail::ScratchBuffers scratch;

@@ -163,6 +163,8 @@ SM4-GCM 后端，但 DTLS 握手时协商的仍是 `SRTP_AES128_CM_SHA1_80`，
 - 只读 `sdp/src/munger.cpp` —— 表格里 SDP 层证据的写法。
 - 只读 `session_description.hpp` —— 同上（SDP 头）。
 - 只读 `api_freeze_scan.js` —— 判据里提到公开面扫描脚本的写法。
+- 只读 `check_api_manifest.py` —— 同上（公开面清单校验脚本的裸名写法；
+  全路径 `scripts/check_api_manifest.py` 在上面的只读清单里）。
 - 只读 `CHANGELOG` —— 判据里提到 CHANGELOG 的写法，
   全路径 `CHANGELOG.md` **在**本片写集里（本片要改它），
   这里只读的是**散文里那个不带扩展名的写法**。
@@ -585,6 +587,24 @@ enum class NIMRTC_API_STABLE SrtpProfile : std::uint16_t {
 ## 实施发现
 
 （2026-11-29 实施完成。）
+
+**2026-11-30：已签字。**  本片的门禁在实施时就已经跑过并全绿
+（`build` + 全量 `ctest` 2625 项 + 本片验收测试 19/19，
+以及两个公开面门禁 `api_freeze_scan.js` / `check_api_manifest.py`），
+缺的只是人签字 —— owner 于 2026-11-30 签了字。
+
+**当前状态：已签字，未合并。**  Gate A 的条件是「signed **and** merged」，
+本片满足前半截、后半截还没有 —— 按 ADR-018，签字不自动合并，
+`zelto merge` 是显式的另一步。
+
+**同样走了一遍「退回 → 重新冻结 → 重新门禁 → 重新签字」。**  规格里
+记下「已签字」这段之后，规格内容变了，而 `frozenHash` 是**签字时比对的
+凭据** —— `zelto drift` 报 `spec.hash_mismatch`。这不是可以忽略的告警：
+签字覆盖的是**签字那一刻**的规格，规格改了而签字没重做，那条签字就是
+签在别的东西上。于是：`zelto sign --revise`（作废此前的批准、把片退回
+`frozen`）→ `zelto freeze --refreeze`（重算哈希、重走追溯 / 策略 / D-4）
+→ `zelto gate`（门禁再跑一遍）→ `zelto sign --approve`。
+事件流里这一整段都在。
 
 ### 一、字段与解析表
 

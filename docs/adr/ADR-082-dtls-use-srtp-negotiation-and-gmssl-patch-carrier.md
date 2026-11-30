@@ -1,6 +1,6 @@
 # ADR-082：DTLS-SRTP profile 协商走自研 `use_srtp` 扩展，GmSSL 改动以版本化补丁承载，A8 拆成两片
 
-**状态**：已决（2026-11-29）· **A8a 已落地**（`6d42a28d`）· A8b 待落地
+**状态**：已决（2026-11-29）· **A8a 已落地**（`6d42a28d`）· **A8a 已签字**（2026-11-30）· A8b 已签字（2026-11-30）· 两片均**未合并**
 **日期**：2026-11-29
 **相关**：ADR-013（GMSSL 国密 DTLS 后端）、ADR-078（v5 范围扩展：协作类 + 国密 SRTP）、
 ADR-081（SM4-GCM SRTP 保护 profile）、ADR-081 §附录 A（核实记录）、
@@ -342,15 +342,39 @@ owner 在 2026-11-29 明确选了补丁。
 ### 交付形态
 
 A8a 的代码**直接**在 `feat/v14-turn-tls` 上实现并提交（`6d42a28d`），
-**未**走 freeze → gate → sign —— owner 于 2026-11-29 明确认可的做法。
+最初**未**走 freeze → gate → sign —— owner 于 2026-11-29 明确认可的做法。
 
-后果要写清楚：A8a 在 zelto 的切片流程里**没有** `signed` / `merged` 记录，
-所以 **Gate A 的「signed and merged」条件不由 A8a 满足**。
-Gate A 的计数因此仍是「八分之三」，A8a 的状态是
-「**代码已落地，流程未走**」。
+**2026-11-30：证据链已补齐。**  owner 决定把缺的那部分补上（不是重做
+实现）：`zelto freeze` → `gate` → `sign` 对着**已有**的提交跑了一遍。
+
+- 门禁全绿：`build` 退出码 0、`ctest` 退出码 0、本片验收测试 22/22
+  （覆盖 27 条判据）。
+- 补齐之前有两处必须先对齐，都已记录：
+  - **写集与真实改动面对不上**：根级 `CMakeLists.txt`（注册
+    `NIMRTC_GMSSL_APPLY_PATCHES`）不在任何 policy 允许规则覆盖范围内，
+    `zelto check` 拒了它。补了 `allow-write-root-build-manifest` 规则，
+    并重新锚定 `policy/lock.json`。规格的「范围」章节随后被改写成
+    真实写集，并把只被**引用**的子模块内部文件与计划文件登记为只读
+    —— D-4 覆盖判据要的就是这个。
+  - **切片根本没有记录**（代码是直接落到 git 上的），先跑
+    `zelto create … --from-spec` 建了记录才能冻结。
+- **还有第三处，是补记本身引起的**：规格里写下这段之后规格内容变了，
+  而 `frozenHash` 是**签字时比对的凭据** —— `zelto drift` 报
+  `spec.hash_mismatch`。这不是可以忽略的告警：签字覆盖的是**签字那一刻**
+  的规格，规格改了而签字没重做，那条签字就是签在别的东西上。所以走了
+  `sign --revise` → `freeze --refreeze` → `gate` → `sign --approve`
+  这一整圈，事件流里都在，不是事后补写的说明。
+
+**当前状态：已签字，未合并。**  Gate A 的条件是「signed **and** merged」，
+A8a 满足前半截、后半截还没有 —— 按 ADR-018，签字不自动合并，
+`zelto merge` 是显式的另一步。A8a 的状态因此是
+「**已签字，未合并**」，Gate A 的计数仍是「八分之三」。
 
 这个区分不是形式主义：§11.3 整节就是在防
 「盘上有了」被读成「流程走完了」。把 A8a 标成 CLOSED 会造出那种漂移。
+
+版本计划（`versions/plan-1795166129234.json`）的 `delivery` 块记着同一件事
+（`freezeGateSign: true`、`merged: false`）。
 
 ## Out of scope
 

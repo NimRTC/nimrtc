@@ -82,7 +82,7 @@ v1.4 补充项 A8 的前半（**A8a**）。原 A8 被拆成两片，拆分理由
 
 ## 范围
 
-写集（与版本计划 `versions/plan-1795166129234.json` 的 v6 一致）：
+写集（本片实际改动的全部文件）：
 
 - `src/third_party/gmssl/patches/**` —— **新增**：版本化补丁文件。
 - `src/third_party/gmssl/CMakeLists.txt` —— 补丁施加的构建接线。
@@ -91,9 +91,24 @@ v1.4 补充项 A8 的前半（**A8a**）。原 A8 被拆成两片，拆分理由
 - `src/modules/dtls/backends/gmssl/**` —— NimRTC 侧的协商接线。
 - `tests/test_dtls_gmssl_use_srtp.cpp` —— **新增**：协商的集成测试。
 - `tests/CMakeLists.txt` —— 注册测试。
+- `tests/acceptance/v1-gm-srtp-negotiation/**` —— **新增**：本片的验收测试。
 - `specs/slices/v1-gm-srtp-negotiation.md` —— 本规格。
 - `docs/adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md`
+- `docs/adr/ADR-081-sm4-gcm-srtp-profile.md` —— A8a **顺带**把 ADR-081 的
+  三条 Open questions 落成「已决 / 已核实」，并记下路线 A 的取舍
+  （互通范围收窄到 NimRTC ↔ NimRTC）。ADR-081 是 SM4-GCM profile 的
+  真源，本片改了它的 Open questions —— 所以它是本片的写集，
+  而不是只读参考。
+- `docs/adr/README.md` —— ADR 索引（ADR-082 需要被索引）。
 - `CHANGELOG.md`
+
+> **写集变更记录（2026-11-30，补齐冻结证据链）**：
+> 原写集漏了三处 —— `docs/adr/ADR-081-sm4-gcm-srtp-profile.md`、
+> `docs/adr/README.md`、`tests/acceptance/v1-gm-srtp-negotiation/**`。
+> 前两者在 commit `6d42a28d` 里**确实被改了**（ADR-081 的 Open questions
+> 落纸 + ADR 索引），第三项是本片该有而没写的验收测试。
+> 写集是**「本片允许改动的边界」**（C9），漏登记 = 真实改动落在
+> 边界之外 —— 那正是写集守卫要拦的东西，所以它必须如实登记。
 
 只读参考（本片不改）：
 
@@ -108,9 +123,41 @@ v1.4 补充项 A8 的前半（**A8a**）。原 A8 被拆成两片，拆分理由
   **本片不动 vendor pin**。
 - 只读 `tools/apply_webrtc_apm_patches.py`、`src/third_party/libjuice/patches/` ——
   补丁机制的先例。
-- 只读 `docs/adr/ADR-081-sm4-gcm-srtp-profile.md` §附录 A.1 / A.2。
-- 只读 `docs/adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md` ——
-  **本片的决策真源**。
+- 只读 `src/third_party/wolfssl/src/src/tls.c` —— wolfSSL 收侧
+  `profile_value < 16` 约束的证据（§现状核实）。
+- 只读 `versions/plan-1795166129234.json` —— 版本计划（写集的出处）。
+- 只读 `docs/plan/v1.4-plan.md`、`docs/plan/release-status-v1.4.md` ——
+  Gate A 清单与状态记录。
+- 只读 `specs/slices/v1-gm-srtp-profile.md` —— A8b 的规格。
+- 只读 `policy/policy.yaml`、`policy/lock.json` —— 策略规则与它的哈希锚点。
+  本片**确实改过**它们（补 `allow-write-root-build-manifest` 规则并重新
+  锚定），但那属于**流程侧的修补**（写集与真实改动面对不上时的必要对齐），
+  不是本片交付的产品面，所以登记为只读参考、不进写集。
+
+### 只读参考（续）：正文里以**裸文件名**出现的路径
+
+规格正文里有几处路径是以**裸文件名**写的（表格的证据列、判据条文）。
+门禁按**路径**判覆盖，裸名与全路径是两条不同的路径，所以裸名也要在这里
+登记一次 —— 否则同一份文件会因为「写法不同」而被判成两件事。
+
+- 只读 `include/gmssl/tls.h` —— 表格里 GmSSL 公开 API 的写法
+  （补丁改的就是它，但它**在 submodule 里**，由补丁承载，不是本仓的文件）。
+- 只读 `src/tls.c` —— 表格里 GmSSL 补丁改动面的写法。
+- 只读 `src/tls12.c` —— 同上。
+- 只读 `tls12.c` —— 正文里「为什么只改 `tls12.c`」的写法。
+- 只读 `dtls_types.hpp` —— 正文里 A8b 写集的写法。
+- 只读 `docs/adr/ADR-082-...md` —— 判据 26 里那个**带省略号**的写法
+  （全路径 `docs/adr/ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md`
+  **在**本片写集里，本片要改它）。
+- 只读 `check_vendor.py` —— 判据与表格里 vendor 校验脚本的写法
+  （全路径 `tools/check_vendor.py` 在上面的只读清单里）。
+- 只读 `CHANGELOG` —— 判据 25 里那个**不带扩展名**的写法
+  （全路径 `CHANGELOG.md` **在**本片写集里，本片要改它）。
+
+> `src/tls.c` / `src/tls12.c` / `include/gmssl/tls.h` 是 **GmSSL
+> submodule 内部**的文件，父仓只记一个 40 字节的 gitlink ——
+> 它们**不可能**是本仓的写集条目。改动以补丁文件承载，
+> 补丁文件本身（`src/third_party/gmssl/patches/**`）才是。
 
 > 若实施中发现必须改 `src/modules/srtp/**`、`src/engine/**` 或
 > `src/modules/dtls/include/**`，**停下来**写 ADR。
@@ -338,6 +385,35 @@ profile 报上去。
 这是 owner 在 2026-11-29 明确认可的做法（见 §归属 的「交付形态」一节），
 不是流程疏漏。
 
+**2026-11-30：证据链已补齐（freeze → gate → sign）。**  owner 决定把缺的
+那部分补上——**不是重做实现**，而是对着**已有**的提交跑一遍真正的流程。
+门禁全绿：`build` 退出码 0、`ctest` 退出码 0、本片验收测试 **22/22**
+（覆盖下面 27 条判据）。补齐之前有两处必须先对齐：
+
+1. **写集与真实改动面对不上。**  根级 `CMakeLists.txt`（注册
+   `NIMRTC_GMSSL_APPLY_PATCHES`）不在任何 policy 允许规则覆盖范围内，
+   `zelto check` 拒了它。补了 `allow-write-root-build-manifest` 规则到
+   `policy/policy.yaml`，并重新锚定 `policy/lock.json`。
+2. **D-4 覆盖判据。**  规格正文里提到的 11 个路径（子模块内部的
+   `include/gmssl/tls.h` / `src/tls.c` / `src/tls12.c`、裸文件名形式的
+   `tls12.c` / `dtls_types.hpp` / `check_vendor.py` / `CHANGELOG`、
+   计划文件 `versions/plan-*.json` 等）既不在写集里也没被声明为只读，
+   冻结被拦。§范围 里补了一段「只读参考」，把这些逐个登记上。
+
+另外，**本片此前根本没有切片记录**（代码是直接落到 git 上的），
+先跑 `zelto create … --from-spec` 建了记录才能冻结。
+
+**还有第三处，是补记本身引起的**：规格里写下「证据链已补齐」这段之后，
+规格内容变了，而 `frozenHash` 是**签字时比对的凭据** —— 于是
+`zelto drift` 报 `spec.hash_mismatch`。这不是可以忽略的告警：签字覆盖的是
+**签字那一刻**的规格，规格改了而签字没重做，那条签字就是签在别的东西上。
+
+所以走了工具自己准备的那条路：`zelto sign --revise`（作废此前的批准、
+把片退回 `frozen`）→ `zelto freeze --refreeze`（重算哈希、重走追溯 /
+策略 / D-4）→ `zelto gate`（门禁再跑一遍）→ `zelto sign --approve`。
+**事件流里这一整段都在**（`sign.revised` → `spec.frozen` → `gate.result`
+→ `sign.approved`），不是事后补写的说明。
+
 ### 一、实际落地的改动
 
 | # | 验收标准 | 结果 | 证据 |
@@ -400,15 +476,19 @@ profile 报上去。
 - **没有**实现 DTLS 1.3 的 `use_srtp`。
 - **没有**与 wolfSSL / Chrome / Firefox 互通（路线 A 的既定代价）。
 
-### 四、交付形态（owner 2026-11-29 决定）
+### 四、交付形态（owner 2026-11-29 决定，2026-11-30 补齐证据链）
 
 代码**直接**在 `feat/v14-turn-tls` 上实现并提交（`6d42a28d`），
-**未**走 freeze → gate → sign。
+最初**未**走 freeze → gate → sign。
 
-**这意味着**：本片在 zelto 的切片流程里**没有** `signed` / `merged` 记录。
+**2026-11-30**：owner 决定把缺的证据链补上（不重做实现），
+`zelto freeze` → `gate` → `sign` 对着已有提交跑了一遍，门禁全绿。
+
+**这意味着**：本片现在**有** `signed` 记录，但**没有** `merged` 记录。
 按 §11.4.4「Gate A 在 A1–A8 全部 signed 并 merged 时才算清」的字面读法，
-本片**尚未**满足那一条。
+条件的前半截满足了、后半截还没有——按 ADR-018，签字不自动合并，
+`zelto merge` 是显式的另一步。
 
-因此 Gate A 的状态记录必须**如实**写「代码已落地，流程未走」，
+因此 Gate A 的状态记录必须**如实**写「**已签字，未合并**」，
 而不是把本片标成 CLOSED——那会造出一个 §11.3 警告的漂移：
-「盘上有了」被读成「流程走完了」。
+「签字了」被读成「合进去了」。

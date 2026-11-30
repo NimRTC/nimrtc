@@ -15,7 +15,7 @@
 | **Released line** | `v1.3.1` (the last tag on this repository) |
 | **`version/v3` branch** | delivered into `feat/v14-turn-tls` — the hold is on the *tag*, not on the branch |
 | **`version/v5` branch** | delivered into `feat/v14-turn-tls` on 2026-11-28 (tag `plan-1795166129234/v5`) — carries A3, A4, A5 |
-| **`version/v6` branch** | **planned** (`dependsOn: v5`) — carries the remaining work: A1, A2, A6+A7, A8a, A8b.  Not started; specs written, `zelto check` green.  **A8a's and A8b's code landed** on `feat/v14-turn-tls` (`6d42a28d` and `13011a4d`) without the freeze/gate/sign flow — by owner decision, recorded so the plan does not read "on disk" as "flow complete" |
+| **`version/v6` branch** | **planned** (`dependsOn: v5`) — carries the remaining work: A1, A2, A6+A7, A8a, A8b.  Not started; specs written, `zelto check` green.  **A8a and A8b are now signed**: A8a's evidence chain was backfilled on 2026-11-30 (`zelto freeze` → `gate` → `sign` against the existing commit `6d42a28d`; gate green — build exit 0, ctest exit 0, slice acceptance 22/22), and A8b was signed the same day (its gate had already run green).  **Neither is merged yet** — per ADR-018 a signature does not merge, and `zelto merge` is still an explicit step |
 | **zelto version tags** | `plan-1795166129234/v3`, `plan-1795166129234/v5` — zelto's *version addresses* (ADR-110), **not** release tags |
 
 ## The three gates (all must hold)
@@ -24,7 +24,7 @@ From `docs/plan/v1.4-plan.md` §11.2.  They are independent.
 
 | Gate | Requirement | Status |
 |---|---|---|
-| **A** | The supplementary items (§11.4, A1—A8) are developed, each via a frozen slice merged into the current version branch | open — **three of eight closed** (A3, A4, A5 — delivered on `version/v5`, 2026-11-28).  The remaining work is on **`version/v6`** (`dependsOn: v5`), **all five slices have written specs and pass `zelto check`**, but none is frozen yet.  **A8a and A8b are the exceptions to "none is frozen yet": their code landed on `feat/v14-turn-tls` (`6d42a28d` and `13011a4d`, 2026-11-29) without the freeze/gate/sign flow, by owner decision — so neither has a `signed`/`merged` record and **neither** counts toward the three |
+| **A** | The supplementary items (§11.4, A1—A8) are developed, each via a frozen slice merged into the current version branch | open — **three of eight closed** (A3, A4, A5 — delivered on `version/v5`, 2026-11-28).  The remaining work is on **`version/v6`** (`dependsOn: v5`), **all five slices have written specs and pass `zelto check`**.  **A8a and A8b are now signed** (2026-11-30): A8a's evidence chain was backfilled with `zelto freeze` → `gate` → `sign` against the existing commit `6d42a28d` (gate green — build exit 0, ctest exit 0, slice acceptance 22/22), and A8b was signed the same day (its gate had already run green).  **Neither is merged yet**, so **neither** counts toward the three — §11.4.4's condition is "*signed **and** merged*".  (Writing the backfill into the specs changed their content, which invalidated the frozen hashes; both slices were revised, re-frozen, re-gated and re-signed through `zelto` so the signature covers the spec as written) |
 | **B** | M3's evidence exists (real-device real-NAT D7 call; archived two-machine run; no E/S/Q regression) | open — two items still open |
 | **C** | `RELEASING.md` §3.3 + `scripts/check-release-freeze.sh` pass | not started — M2's seven-day window makes the earliest cut **2026-12-08** |
 

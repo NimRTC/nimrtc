@@ -68,6 +68,43 @@ target_link_libraries(loopback-p2p PRIVATE
 # cert even for synthetic tests.  Cheap, idempotent.
 nimrtc_stage_runtime(loopback-p2p)
 
+# ---------------------------------------------------------------------------
+# `device-call-evidence` — the Gate B item-1 evidence recorder (v1.4 M3)
+# ---------------------------------------------------------------------------
+#
+# The v1.4 release gate asks for "a real-device, real-NAT call recorded
+# against the D7 call-state surface".  The CI leg (the sdk-sample's
+# two-process call) proves the **engine** pipe; this program proves the
+# **device** half: it drives the real capture device (screen / camera) and
+# the real microphone, negotiates through the TLS-only TURN relay, and
+# writes a JSON record naming every D7 call-state migration it saw.
+#
+# It links the capture module because the screen backends live there; the
+# camera backend is the same seam, so a host with a camera needs no
+# rebuild.
+add_executable(device-call-evidence device-call-evidence/device-call-evidence.cpp)
+nimrtc_apply_options(device-call-evidence)
+target_link_libraries(device-call-evidence PRIVATE
+    nimrtc::engine
+    nimrtc::core
+    nimrtc::plugins
+    nimrtc::datachannel     # the registrar table references it
+    nimrtc::web_transport   # ditto
+)
+if(NIMRTC_MODULE_VIDEO_CAPTURE)
+    target_link_libraries(device-call-evidence PRIVATE nimrtc::video_capture)
+endif()
+if(TARGET nimrtc::h264)
+    target_link_libraries(device-call-evidence PRIVATE nimrtc::h264)
+endif()
+if(TARGET nimrtc::nvcodec)
+    target_link_libraries(device-call-evidence PRIVATE nimrtc::nvcodec)
+endif()
+
+# The msquic runtime DLL and the Chrome-friendly DTLS cert: without them
+# the program dies with STATUS_DLL_NOT_FOUND before `main()`.
+nimrtc_stage_runtime(device-call-evidence)
+
 # demo-agent-gateway: PCM tap → streaming ASR → LLM mock flow demo.
 add_subdirectory(demo-agent-gateway)
 

@@ -51,7 +51,30 @@ set(WOLFSSL_SRTP "yes" CACHE BOOL "Enable SRTP")
 # The DTLS backend does not use RSA for the key exchange, so this does
 # not change the DTLS cipher suites; it only widens the set of
 # certificates the *verifier* accepts.
-set(WOLFSSL_RSA "yes" CACHE BOOL "Enable RSA")
+#
+# FORCE matters here, and not as a style choice.  A plain
+# `set(... CACHE BOOL ...)` only seeds the cache the FIRST time it is
+# read; an existing build tree keeps whatever value it already had.
+# The tree this was flipped in was configured while the option still
+# said "no", so its cache kept `WOLFSSL_RSA=no` through every later
+# reconfigure -- and the TURN/TLS client silently failed to verify the
+# reference relay's RSA certificate:
+#
+#   TURN/TLS: failed to load the CA file .../secrets/ca/ca.pem
+#   ice: the TURN/TLS client is unusable (...); the TURN allocation will fail
+#
+# The failure looks like a certificate problem, not a build-configuration
+# problem, and it is invisible until a host actually points the engine at
+# a TURN server: the CA is a valid PEM file, the file exists, and the
+# error names the file rather than the cause.  Under wolfSSL 5.9.2 the
+# symptom is `ASN_UNKNOWN_OID_E (-148)` out of
+# `wolfSSL_CTX_load_verify_locations`, because the RSA signature
+# algorithm's OID has no sum-id when RSA is compiled out.
+#
+# FORCE makes the option authoritative: no stale cache can silently
+# disable it.  The same reasoning applies to WOLFSSL_IP_ALT_NAME below,
+# which is already forced on for the same class of reason.
+set(WOLFSSL_RSA "yes" CACHE BOOL "Enable RSA" FORCE)
 set(WOLFSSL_DSA "no" CACHE BOOL "Disable DSA")
 set(WOLFSSL_PSK "no" CACHE BOOL "Disable PSK")
 set(WOLFSSL_ANON "no" CACHE BOOL "Disable Anonymous DH")

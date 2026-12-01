@@ -40,7 +40,7 @@ From `docs/plan/v1.4-plan.md` §11.2.  They are independent.
 > first.  Both statements came from the owner and both were true of their
 > own document, so neither could move.  The owner has now ruled that the
 > collaborators belong to **this** gate, which closes it.
-| **B** | M3's evidence exists (real-device real-NAT D7 call; archived two-machine run; no E/S/Q regression) | open — two items still open |
+| **B** | M3's evidence exists (real-device real-NAT D7 call; archived two-machine run; no E/S/Q regression) | open — **one item closed** (2026-12-01: no E/S/Q regression — the full `ctest` matrix is green, 2759 / 2759, 0 failed, both SRTP backends).  Two items still open, and both need hardware this host does not have: the real-device real-NAT D7 call (no camera on this host) and the archived two-machine run (no second machine).  Per the honesty rule, "no device on the host" is `SKIPPED`, never `PASS` — so neither can be closed here.  **N6's CI leg stopped being a false pass in the meantime** (2026-12-01): it used to assert only the frame counters, and because both processes run on one host their host candidates are reachable without the relay, the leg was green even when the TURN handshake had failed; it now passes the relay's trust anchor, hides the non-relay candidates (the spec's "simulated NAT"), and asserts `stats().transport.relayed == 1` on both sides |
 | **C** | `RELEASING.md` §3.3 + `scripts/check-release-freeze.sh` pass | not started — M2's seven-day window makes the earliest cut **2026-12-08** |
 
 ## What this page is *not* saying

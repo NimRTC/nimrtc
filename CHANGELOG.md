@@ -207,6 +207,27 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **写集边界判据的「签收边界」阶梯认不出只把切片 id 放在 `Refs-Slice:`
+  trailer 里的提交 —— A1 的验收因此在 CI 上报假越界**
+  （v1-video-pipeline-collaborator，A1；ADR-076）。
+  `sliceBoundaryCommit()` 的三步阶梯都在提交**标题**里找切片 id
+  （`Merge slice <id>` / `feat(<id>): slice approved` / `feat(<id>): ...`），
+  但有一类提交只把切片 id 放进 `Refs-Slice:` trailer，标题写的是模块名 ——
+  A1 是 `feat(engine): ...` 与 `fix(engine): ...`，A6+A7 是 `feat(srtp): ...`，
+  A8a 是 `fix(dtls): ...`。这类提交三步阶梯**全都匹配不上**，
+  边界于是为 `null`，ADR-076 §2.3 的边界过滤被**整条绕过**：
+  签收**之后**的事务性提交（`docs(plan): Gate A is 8/8 ...`）被算成
+  本片的工作 → 写集边界断言报假越界
+  （`docs/plan/release-status-v1.4.md`），A1 的验收在 `docs` job 上红。
+  阶梯新增第 4 步：**最新的**带 `Refs-Slice:` trailer 的**工作**提交，
+  排除汇总提交（整条版本线的收敛提交）与 `docs(...)` 事务性提交 ——
+  边界于是正好切在「工作结束、签收开始」处。
+  > 这次改动**不放宽越界检查**：签收之前的越界照旧被拦，判据的确定性
+  > 与「不触网、不调模型」的性质不变（ADR-076 §5 的验收标准 16-18 仍绿）。
+  > 84 个切片里有 **10 个**原本边界为 `null` 的切片因此拿到了边界，
+  > 其余 74 个的判定结果**逐字节不变**；ADR-076 自己的验收
+  > （含三个钉死的边界 hash）仍 11/11 绿。
+
 - **`to_libsrtp_profile(CryptoSuite::Sm4Gcm)` returned
   `srtp_profile_aes128_cm_sha1_80` — a fail-open**
   （v1-gm-srtp-backend，A6/A7；ADR-081 §3 / §6）。

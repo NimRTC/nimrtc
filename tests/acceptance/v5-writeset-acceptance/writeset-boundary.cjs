@@ -262,12 +262,35 @@ function findSliceCommits({ root, sliceId, baseCommit, headRef }) {
  * 算本片的「签收边界」提交。边界（含）及其全部祖先算本片的工作；边界**之后**
  * 的提交（签收之后的事务性提交，如 `docs(plan): X is signed`）不算。
  *
- * fallback 阶梯（一步找不到就落下一步；三步都找不到 → null，退回当前行为，
+ * fallback 阶梯（一步找不到就落下一步；四步都找不到 → null，退回当前行为，
  * 不判红）：
  *   1. `Merge slice <id>` 合并提交（最常见：切片以 merge commit 进主干）；
  *   2. `feat(<id>): slice approved` 签收提交；
  *   3. 最早的 `feat(<id>): ...` 提交（迭代开发的起点锚点 —— 边界应包含
- *      全部工作，不该切在途中）。
+ *      全部工作，不该切在途中）；
+ *   4. **最新的**带 `Refs-Slice: <id>` trailer 的**工作**提交（阶梯 3 找不到时）。
+ *
+ * 阶梯 4 为什么存在 —— 阶梯 1-3 都要求提交**标题**里有 slice id。
+ * 但有一类提交只把 slice id 放在 `Refs-Slice:` trailer 里，标题写的是
+ * 模块名：`feat(engine): move the video plane into a single VideoPipeline
+ * collaborator`（A1）、`feat(srtp): SM4-GCM SRTP 后端`（A6+A7）、
+ * `fix(dtls): ...`（A8a）。这类提交的标题是 `feat(<模块>): ...`，
+ * **不是** `feat(<slice id>): ...` —— 阶梯 3 的 `startsWith` 匹配不上，
+ * 于是边界为 null，ADR-076 的边界过滤被整条绕过：签收**之后**的事务性
+ * 提交（`docs(plan): ... is signed`）于是被算成本片的工作 → 假越界。
+ *
+ * 阶梯 4 的两个限制（缺一不可）：
+ *   - 排除**汇总提交**（`isAggregateCommit`）—— 那是整条版本线的收敛提交，
+ *     不是单一片的工作；
+ *   - 排除 `docs(...)` 标题的事务性提交 —— 那些正是「签收之后的事务」，
+ *     把它们当边界等于没过滤。
+ * 剩下的最新一条带 trailer 的提交，就是本片签收前最后一次动手 —— 它的
+ * 祖先集合恰好覆盖本片的全部工作，且不包含签收之后的事务性提交。
+ *
+ * 为什么取**最新**而不是「最早」：阶梯 3 取最早是因为 `feat(<id>):` 提交
+ * 是迭代开发的**一串**，最早的才是起点锚点。阶梯 4 面对的是另一类 ——
+ * 一串带同一个 trailer 的提交里，**最新的**那条才是「工作结束、签收开始」
+ * 的位置；取最早会把后续的收口提交（`fix(engine): ...`）也算成本片的工作。
  *
  * 为什么不用「具体路径白名单」：白名单要维护「哪些文件是事务性文档」，
  * 新来一个事务性提交照样误伤。边界只看提交时序与标题约定，不需要知道
@@ -306,6 +329,25 @@ function sliceBoundaryCommit(root, sliceId, headRef = 'HEAD') {
         return s.startsWith(`feat(${sliceId}):`);
     });
     if (own.length) return own[own.length - 1].hash;
+    // 阶梯 4：最新的带 trailer 的**工作**提交。
+    //
+    // 阶梯 1-3 都在**标题**里找 slice id；有一类提交只把 slice id 放进
+    // `Refs-Slice:` trailer，标题写的是模块名（`feat(engine): ...`、
+    // `feat(srtp): ...`、`fix(dtls): ...`）。阶梯 3 的标题匹配认不出它们，
+    // 边界于是为 null，ADR-076 的过滤被整条绕过 —— 签收之后的事务性提交
+    // 被算成本片的工作 → 假越界（A1 在 CI 上就是这么红的）。
+    //
+    // 两个限制缺一不可：
+    //   - 排除汇总提交（整条版本线的收敛提交，不是单一片的工作）；
+    //   - 排除 `docs(...)` 标题的事务性提交（那正是要被过滤掉的东西）。
+    const trailer = gitLogRecords(root, [headRef, '--grep',
+        `Refs-Slice: ${sliceId}`, '--fixed-strings']);
+    for (const rec of trailer) {
+        if (isAggregateCommit(rec.body)) continue;
+        const s = (rec.body || '').split('\n', 1)[0].trim();
+        if (/^docs\(/i.test(s)) continue;
+        return rec.hash;
+    }
     return null;
 }
 

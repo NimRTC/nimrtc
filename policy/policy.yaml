@@ -151,3 +151,8 @@ arch:
     action: ask
     basis: "policy.yaml#prototype-phase"
     guidance: "原型期：C++ include 跨模块耦合先暴露不拦，交付前收紧为 deny"
+
+  - kind: cycle
+    action: ask
+    basis: "nimrtc-v14#stable-type-layer"
+    guidance: "core / plugins / engine 属于同一稳定类型层（tools/check_engine_layering.py 的 ALWAYS_ALLOWED）；层内互依不构成架构分层违规。跨层成环仍需处理。"

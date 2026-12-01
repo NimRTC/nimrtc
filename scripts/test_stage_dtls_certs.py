@@ -1,0 +1,413 @@
+"""Self-test for the DTLS certificate staging rule.
+
+The pair (`server-ecc.pem` + `ecc-key.pem`) is a **build artefact** in
+`tests/wolfssl_dtls/certs/` (gitignored, `.gitignore:227`), and the
+build stages it into the test tree's `certs/` directories.
+
+## The defect this pins
+
+Staging used to be a bare `cmake -E copy_if_different`.  That command
+unlinks the destination and re-creates it, then re-stats the destination
+to confirm the copy landed.  The test tree stages the pair into a
+**shared** destination directory, from ~26 test targets' POST_BUILD
+rules, so under `make -j` two of those rules overlap.  Two concurrent
+copies of the same file into the same directory therefore interleave:
+
+    copy A: openat(dest)            -> fd
+    copy B: unlink(dest)             <- A's file is gone
+    copy B: openat(dest)            -> fd
+    copy A: stat(dest) -> ENOENT    <- A concludes the copy failed
+
+and A reports:
+
+    Error copying file (if different) from
+    ".../tests/wolfssl_dtls/certs/ecc-key.pem" to
+    ".../build/tests/certs/": No such file or directory
+
+The error names the **source**, so the failure reads as "the certificate
+is missing" when the source was present the whole time.  The macOS CI
+leg hit this on 2026-11-29 and again on 2026-12-01 -- both times red on
+the same `ecc-key.pem` copy, on a commit that had nothing to do with the
+certificate.
+
+## What the fix is
+
+`cmake/NimRTCStageCerts.cmake` copies to a scratch name nothing else
+uses and then renames it into place.  `rename()` replaces the
+destination atomically, so a concurrent reader sees either the old file
+or the new one -- never a missing one.
+
+This test runs the staging helper **concurrently**, the way the build
+does, and asserts that every run succeeds and that the staged pair is
+intact afterwards.  It runs against the real helper, so it fails if
+anyone goes back to a plain `copy_if_different`.
+
+Run:
+    python scripts/test_stage_dtls_certs.py
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+HELPER = REPO / "cmake" / "NimRTCStageCerts.cmake"
+
+# How many staging runs to launch at once, and how many times to repeat
+# the batch.  The race needs a few simultaneous writers to hit, and it
+# is intermittent by nature, so the batch is repeated.
+CONCURRENCY = 8
+ROUNDS = 6
+
+# The size of the staged pair.  It matters: `copy_if_different` only
+# copies when the destination *differs* from the source, and the window
+# in which the destination is absent is as long as the write takes.  A
+# few MiB makes that window observable on every platform, so the race
+# reproduces instead of depending on luck.
+PAIR_BYTES = 4 * 1024 * 1024
+
+
+def _sandbox() -> Path:
+    """A scratch directory (outside the repo: the helper takes plain paths)."""
+    return Path(tempfile.mkdtemp(prefix="nimrtc-stage-certs-"))
+
+
+def _make_pair(src: Path) -> None:
+    """A stand-in pair: the helper only cares that both files exist.
+
+    The files are a few MiB each, and the destination always starts out
+    *different* from the source -- both are required for the race to
+    reproduce (see `PAIR_BYTES`).
+    """
+    src.mkdir(parents=True, exist_ok=True)
+    for name in ("server-ecc.pem", "ecc-key.pem"):
+        (src / name).write_bytes(b"source-" + name.encode() + b"\0" * PAIR_BYTES)
+
+
+def _stage_once(src: Path, dst: Path) -> subprocess.CompletedProcess:
+    """Run the staging helper once, exactly as the build rule does."""
+    return subprocess.run(
+        [
+            "cmake",
+            f"-DNIMRTC_CERT_SRC={src}",
+            f"-DNIMRTC_CERT_DST={dst}",
+            "-P",
+            str(HELPER),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def _legacy_stage_once(src: Path, dst: Path) -> subprocess.CompletedProcess:
+    """Run the **pre-fix** staging strategy: a plain `copy_if_different`.
+
+    This is what the build used to do, and it is what the fix replaced.
+    The regression test runs it on purpose, to prove the race it closes
+    is real -- otherwise "the new code passes" would be evidence of
+    nothing.
+    """
+    return subprocess.run(
+        [
+            "cmake",
+            "-E",
+            "copy_if_different",
+            str(src / "ecc-key.pem"),
+            str(dst / "ecc-key.pem"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def case_helper_exists() -> tuple[bool, str]:
+    """The helper is the thing under test; without it there is nothing to run."""
+    if not HELPER.is_file():
+        return False, f"{HELPER} does not exist"
+    return True, ""
+
+
+def case_staging_succeeds_sequentially() -> tuple[bool, str]:
+    """A single staging run must produce the pair."""
+    sb = _sandbox()
+    try:
+        src = sb / "src"
+        dst = sb / "dst"
+        _make_pair(src)
+        proc = _stage_once(src, dst)
+        if proc.returncode != 0:
+            return False, f"the helper failed: {proc.stdout}{proc.stderr}"
+        for name in ("server-ecc.pem", "ecc-key.pem"):
+            if not (dst / name).is_file():
+                return False, f"{name} was not staged"
+        return True, ""
+    finally:
+        shutil.rmtree(sb, ignore_errors=True)
+
+
+def _run_concurrently(src: Path, dst: Path, legacy: bool) -> tuple[list[str], int, int]:
+    """Launch CONCURRENCY staging runs into the same destination.
+
+    Returns (failure descriptions, times the destination was observed
+    missing, times it was observed half-written).
+
+    The race has two faces and the platform decides which one shows:
+
+      * POSIX (Linux / macOS): the verification step re-stats the
+        destination, finds it gone (the other copy deleted it), and the
+        copy **fails loudly**:
+        "Error copying file (if different) from ... : No such file or
+        directory".
+      * Windows: the verification does not fail -- the copy succeeds --
+        but the destination is still *gone* (or half-written) for the
+        length of the write, because the implementation unlinks it
+        before re-creating it.  A reader (here: the DTLS session,
+        looking for its certificate) sees a missing or truncated file.
+
+    So the invariant that holds everywhere is: **the destination is
+    never missing or half-written while a staging run is in flight.**
+    The fixed strategy keeps that invariant; the pre-fix one breaks it
+    on every platform, it just fails differently.
+    """
+    if legacy:
+        cmd_base = [
+            "cmake",
+            "-E",
+            "copy_if_different",
+            str(src / "ecc-key.pem"),
+            str(dst / "ecc-key.pem"),
+        ]
+    else:
+        cmd_base = [
+            "cmake",
+            f"-DNIMRTC_CERT_SRC={src}",
+            f"-DNIMRTC_CERT_DST={dst}",
+            "-P",
+            str(HELPER),
+        ]
+
+    failures: list[str] = []
+    vanished = 0
+    partial = 0
+    denied = 0
+    stop = threading.Event()
+    lock = threading.Lock()
+    target = dst / "ecc-key.pem"
+    expected = (src / "ecc-key.pem").stat().st_size
+
+    def watcher() -> None:
+        """Poll the destination while the copies run.
+
+        Two things are watched, and both are ways the racy strategy
+        breaks the file:
+
+          * **absent** -- the destination does not exist.  `copy_if_different`
+            unlinks it before re-creating it, so it is gone for the
+            length of the write.
+          * **partial** -- the destination exists but is *shorter* than
+            the source.  It is opened O_TRUNC and then filled, so a
+            reader can catch it half-written.
+
+        The second is the reliable detector: the first is a narrow
+        window, the second covers the whole write.
+
+        The fixed strategy (copy to a scratch name, then rename) has
+        neither: the destination keeps its old, complete content until
+        the rename flips it atomically.
+
+        `os.stat` is used rather than `Path.exists()`, because
+        `Path.exists()` swallows a permission error and reports the
+        file as *absent* -- and Windows can refuse a stat while a file
+        is being replaced.  That refusal is not a missing file, so it is
+        counted separately instead of being reported as the race.
+        """
+        nonlocal vanished, partial, denied
+        while not stop.is_set():
+            try:
+                size = os.stat(target).st_size
+            except FileNotFoundError:
+                with lock:
+                    vanished += 1
+                continue
+            except OSError:
+                # The file is there but cannot be stat'ed right now.
+                with lock:
+                    denied += 1
+                continue
+            if size < expected:
+                with lock:
+                    partial += 1
+            time.sleep(0.0002)
+
+    for round_no in range(ROUNDS):
+        # The destination must exist *before* the round starts, and it
+        # must DIFFER from the source -- otherwise `copy_if_different`
+        # short-circuits and never touches the file, and there is no
+        # race to observe.  It is the same *size* as the source, so the
+        # "half-written" detector does not fire on the stale content
+        # itself.
+        target.write_bytes(b"S" * expected)
+
+        # Every run stages into the SAME destination directory, the way
+        # the test tree's ~26 POST_BUILD rules do.
+        procs = [
+            subprocess.Popen(
+                cmd_base,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            for _ in range(CONCURRENCY)
+        ]
+        w = threading.Thread(target=watcher, daemon=True)
+        w.start()
+        for p in procs:
+            out, _ = p.communicate(timeout=120)
+            if p.returncode != 0:
+                failures.append(f"round {round_no}: {out.strip()}")
+        stop.set()
+        w.join(timeout=5)
+        stop.clear()
+        # The staged pair must be intact and complete.
+        for name in ("server-ecc.pem", "ecc-key.pem"):
+            path = dst / name
+            if not path.is_file():
+                failures.append(
+                    f"round {round_no}: {name} is missing after staging"
+                )
+            elif path.read_bytes() != (src / name).read_bytes():
+                failures.append(
+                    f"round {round_no}: {name} was corrupted by the staging"
+                )
+
+        # No scratch file may be left behind.
+        leftovers = [p.name for p in dst.glob(".*.tmp")]
+        if leftovers:
+            failures.append(
+                f"round {round_no}: staging left scratch files behind: "
+                f"{leftovers}"
+            )
+    return failures, vanished, partial
+
+def case_concurrent_staging_is_race_free() -> tuple[bool, str]:
+    """Concurrent staging must not fail, and must leave the pair intact.
+
+    This is the regression: with a plain `copy_if_different` the
+    concurrent runs fail with the very error CI printed (POSIX), or the
+    destination goes missing / half-written under a reader (Windows).
+    The fixed strategy must do neither.
+    """
+    sb = _sandbox()
+    try:
+        src = sb / "src"
+        dst = sb / "dst"
+        _make_pair(src)
+        dst.mkdir(parents=True, exist_ok=True)
+
+        failures, vanished, partial = _run_concurrently(src, dst, legacy=False)
+        if failures:
+            return False, "; ".join(failures[:4])
+        if vanished or partial:
+            return False, (
+                f"the staged certificate was observed missing {vanished} "
+                f"time(s) and half-written {partial} time(s) while staging "
+                f"was in flight"
+            )
+        return True, ""
+    finally:
+        shutil.rmtree(sb, ignore_errors=True)
+
+
+def case_the_old_strategy_really_does_fail() -> tuple[bool, str]:
+    """The fix must be *necessary*, not decorative.
+
+    A test that only proves "the new code works" is evidence of nothing
+    unless the old code is shown to break the same invariant.  So this
+    case runs the pre-fix strategy (a plain `copy_if_different`) and
+    requires it to break the invariant -- either by failing outright, or
+    by letting the destination go missing or half-written.
+
+    If this case ever starts passing, the race is gone for a different
+    reason and the fix's rationale needs re-checking.
+    """
+    sb = _sandbox()
+    try:
+        src = sb / "src"
+        dst = sb / "dst"
+        _make_pair(src)
+        dst.mkdir(parents=True, exist_ok=True)
+
+        failures, vanished, partial = _run_concurrently(src, dst, legacy=True)
+        if not failures and not vanished and not partial:
+            return False, (
+                "the pre-fix strategy did not break the invariant -- so the "
+                "race this fix closes is no longer reproduced by this test, "
+                "and the fix's rationale needs re-checking"
+            )
+        return True, ""
+    finally:
+        shutil.rmtree(sb, ignore_errors=True)
+
+
+def case_missing_source_fails_loudly() -> tuple[bool, str]:
+    """A missing source must fail the helper, not stage an empty file.
+
+    A staging step that cannot find the certificate must not exit 0:
+    the build would carry on and the DTLS tests would fail later, with
+    a message that does not point at the cause.
+    """
+    sb = _sandbox()
+    try:
+        src = sb / "src"
+        dst = sb / "dst"
+        src.mkdir(parents=True, exist_ok=True)
+        (src / "server-ecc.pem").write_bytes(b"cert only\n")
+        # `ecc-key.pem` deliberately absent.
+        proc = _stage_once(src, dst)
+        if proc.returncode == 0:
+            return False, "the helper succeeded with a missing key"
+        if "does not exist" not in (proc.stdout + proc.stderr):
+            return False, (
+                "the helper failed without naming the missing file: "
+                f"{proc.stdout}{proc.stderr}"
+            )
+        return True, ""
+    finally:
+        shutil.rmtree(sb, ignore_errors=True)
+
+
+CASES = (
+    ("the staging helper exists", case_helper_exists),
+    ("a single staging run produces the pair", case_staging_succeeds_sequentially),
+    ("concurrent staging is race-free", case_concurrent_staging_is_race_free),
+    ("the pre-fix strategy really does fail", case_the_old_strategy_really_does_fail),
+    ("a missing source fails loudly", case_missing_source_fails_loudly),
+)
+
+
+def main() -> int:
+    failures = 0
+    for name, case in CASES:
+        ok, why = case()
+        print(f"{'ok  ' if ok else 'FAIL'}  {name}")
+        if not ok:
+            failures += 1
+            print(f"        {why}")
+    if failures:
+        print(f"\n{failures} case(s) failed.")
+        return 1
+    print("\nall cases passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

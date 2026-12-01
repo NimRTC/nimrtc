@@ -30,10 +30,18 @@ struct Turn {
     std::uint16_t port = 3478;
     std::string user;
     std::string pass;
+    std::string ca_file;              // --turn-ca (PEM trust anchor)
+    bool no_verify = false;           // --turn-no-verify (test relay only)
 };
 
 // N7 provider: pulled at open() and after every N3 restart.  The relay is
 // TLS-only, so the transport names Tls.
+//
+// The trust seam (ADR-037) travels with the credentials: the relay's
+// certificate is verified against `turn_tls_ca_file` unless the host
+// explicitly turns verification off.  A self-signed test relay therefore
+// needs either `--turn-ca <pem>` or `--turn-no-verify`; without either the
+// handshake fails and no relay candidate is ever produced.
 bool provide_turn(void* ctx, nimrtc::engine::TurnCredentials* out) noexcept {
     auto* t = static_cast<Turn*>(ctx);
     if (!t->host || !*t->host) return false;
@@ -42,14 +50,16 @@ bool provide_turn(void* ctx, nimrtc::engine::TurnCredentials* out) noexcept {
     out->username = t->user;
     out->password = t->pass;
     out->transport = nimrtc::plugins::TurnTransport::Tls;
+    out->turn_tls_verify_peer = !t->no_verify;
+    out->turn_tls_ca_file = t->ca_file;
     return true;
 }
 
 struct App {
     nimrtc::engine::NimRTCEngine* engine;
     nimrtc::plugins::IICETransport* ice;
-    bool callee, ice_up = false, ping_done = false;
-    std::uint64_t control_rx = 0, audio_tx = 0, video_tx = 0, video_rx = 0;
+    bool callee, ping_done = false;
+    std::uint64_t control_rx = 0, audio_tx = 0, video_tx = 0;
     double phase = 0.0;
     std::int64_t next_audio_ns = 0, next_video_ns = 0;
     int rc = 1;
@@ -65,11 +75,11 @@ void tick_loop(App& a, int sec) {
         a.engine->tick();
         const std::string st = a.engine->ice_state_string();
         if (st == "connected" || st == "completed") {
-            if (!a.ice_up) { a.ice_up = true;
-                if (a.callee) {
-                    a.engine->send_control_message({reinterpret_cast<const std::uint8_t*>("ping"), 4});
-                    a.ping_done = true;
-                }
+            // The callee opens the control exchange: it sends "ping" once
+            // the transport is up, and the caller answers with "pong".
+            if (a.callee && !a.ping_done) {
+                a.engine->send_control_message({reinterpret_cast<const std::uint8_t*>("ping"), 4});
+                a.ping_done = true;
             }
             const auto now_ns = steady_clock::now().time_since_epoch().count();
             if (now_ns >= a.next_audio_ns) {
@@ -86,9 +96,10 @@ void tick_loop(App& a, int sec) {
         std::this_thread::sleep_for(milliseconds(10));
     }
     a.rc = (a.control_rx > 0 && a.audio_tx > 0 && a.video_tx > 0) ? 0 : 1;
+    const auto st = a.engine->stats();
     std::fprintf(stderr, "[sdk-sample] summary au_tx=%llu au_rx=%llu v_tx=%llu v_rx=%llu c_rx=%llu rc=%d\n",
-                 (unsigned long long)a.audio_tx, (unsigned long long)a.engine->stats().audio_frames_received,
-                 (unsigned long long)a.video_tx, (unsigned long long)a.video_rx,
+                 (unsigned long long)a.audio_tx, (unsigned long long)st.audio_frames_received,
+                 (unsigned long long)a.video_tx, (unsigned long long)st.video_frames_received,
                  (unsigned long long)a.control_rx, a.rc);
 }
 
@@ -104,6 +115,9 @@ int main(int argc, char** argv) {
             else if (std::strcmp(a + 7, "port") == 0) turn.port = static_cast<std::uint16_t>(std::atoi(argv[++i]));
             else if (std::strcmp(a + 7, "user") == 0) turn.user = argv[++i];
             else if (std::strcmp(a + 7, "pass") == 0) turn.pass = argv[++i];
+            else if (std::strcmp(a + 7, "ca") == 0) turn.ca_file = argv[++i];
+        } else if (std::strcmp(a, "--turn-no-verify") == 0) {
+            turn.no_verify = true;
         } else if (std::strcmp(a, "--role") == 0 && i + 1 < argc) {
             callee = std::strcmp(argv[++i], "callee") == 0;
         }
@@ -140,7 +154,6 @@ int main(int argc, char** argv) {
             app.ping_done = true;
         }
     });
-    engine.set_on_video_frame([&](const std::uint8_t*, std::size_t, bool) { ++app.video_rx; });
 
     if (engine.pre_open() != 0 || engine.open() != 0 || !(app.ice = engine.get_ice_transport())) {
         std::fprintf(stderr, "[sdk-sample] open failed\n");
@@ -154,7 +167,6 @@ int main(int argc, char** argv) {
         for (const auto& c : app.ice->gathered_local_candidates())
             sdk::emit(stdout, "candidate", "candidate", c);
     };
-    std::thread ticker(tick_loop, std::ref(app), 10);
 
     if (!callee) {
         const std::string offer = engine.create_offer();
@@ -163,22 +175,39 @@ int main(int argc, char** argv) {
         emit_gathered();
     }
 
-    std::string line;
-    while (sdk::read_line(stdin, line)) {
-        std::string v;
-        if (sdk::get_string(line, "candidate", v)) {
-            if (v.rfind("a=", 0) != 0) v = "a=" + v;
-            app.ice->add_remote_candidate(v);
-        } else if (sdk::get_string(line, "sdp", v)) {
-            if (callee) {
-                const auto answer = engine.process_remote_sdp(v);
-                if (!answer) break;
-                sdk::emit(stdout, "answer", "sdp", *answer);
-                emit_gathered();
-            } else engine.process_remote_sdp(v);
+    // The signalling reader runs on its own thread.
+    //
+    // Why: the call has a *fixed* lifetime (10 s, the tick loop's budget),
+    // and the process must exit when it is over.  If the reader owned the
+    // main thread, the process would sit blocked in fgetc(stdin) waiting
+    // for a line that never comes -- the tick loop would finish, print the
+    // summary, and the process would still be alive, hanging the
+    // acceptance test until its timeout.
+    //
+    // The reader therefore blocks on stdin while the *tick loop* is the
+    // one that ends the process: after 10 s the ticker stops, the reader
+    // is detached, and main returns.
+    std::thread reader([&] {
+        std::string line;
+        while (sdk::read_line(stdin, line)) {
+            std::string v;
+            if (sdk::get_string(line, "candidate", v)) {
+                if (v.rfind("a=", 0) != 0) v = "a=" + v;
+                app.ice->add_remote_candidate(v);
+            } else if (sdk::get_string(line, "sdp", v)) {
+                if (callee) {
+                    const auto answer = engine.process_remote_sdp(v);
+                    if (!answer) break;
+                    sdk::emit(stdout, "answer", "sdp", *answer);
+                    emit_gathered();
+                } else engine.process_remote_sdp(v);
+            }
         }
-    }
+    });
+    reader.detach();
 
-    ticker.join();
+    // The call runs on the main thread: this is the process's lifetime.
+    tick_loop(app, 10);
+    engine.close();
     return app.rc;
 }

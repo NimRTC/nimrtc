@@ -286,6 +286,10 @@ test('判据 24-27：执行腿 —— 起两个进程过 TLS-only TURN 中继，
         let calleeErr = '';
         caller.stderr.on('data', (d) => { callerErr += d; });
         callee.stderr.on('data', (d) => { calleeErr += d; });
+        // A closed peer stdin is an EPIPE on our side; the 'error' event
+        // must be handled or Node turns it into an uncaught exception.
+        caller.stdin.on('error', () => {});
+        callee.stdin.on('error', () => {});
 
         const forwardLines = (from, to) => {
             let buf = '';
@@ -295,7 +299,20 @@ test('判据 24-27：执行腿 —— 起两个进程过 TLS-only TURN 中继，
                 while ((idx = buf.indexOf('\n')) >= 0) {
                     const line = buf.slice(0, idx).trim();
                     buf = buf.slice(idx + 1);
-                    if (line) to.stdin.write(`${line}\n`);
+                    if (!line) continue;
+                    // The peer may already have exited (the call has a fixed
+                    // 10 s lifetime, and the two processes do not stop at the
+                    // same instant).  Writing into its closed stdin raises
+                    // EPIPE, which surfaces as an unhandled 'error' event on
+                    // the socket and fails the whole test -- not the leg we
+                    // care about.  A line we cannot deliver any more is a
+                    // fact about the call's teardown, not a defect, so the
+                    // write is guarded and the peer exit code is what the
+                    // assertions below judge.
+                    if (to.stdin.destroyed || to.stdin.writableEnded) continue;
+                    to.stdin.write(`${line}\n`, (err) => {
+                        if (err) { /* peer already gone -- see above */ }
+                    });
                 }
             });
         };

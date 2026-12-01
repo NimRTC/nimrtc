@@ -36,6 +36,7 @@
  *   | `detail::SecurityState`         | `engine_security_state.hpp`   |
  *   | `detail::DataChannelState`      | `engine_datachannel_state.hpp`|
  *   | `detail::VideoPipeline`         | `video_pipeline.hpp`          |
+ *   | `detail::AudioPipeline`         | `audio_pipeline.hpp`          |
  *
  * The rule is simple: a member that only one feature reads or writes
  * belongs to that feature's collaborator, not to `Impl`.
@@ -52,28 +53,6 @@
  * engine translation unit and that carry no concern of their own.
  */
 #pragma once
-
-/**
- * @file src/engine/src/engine.cpp
- * @brief NimRTCEngine — wires ICE + SDP + RTP + JB + Audio3A + DTLS + SRTP + Opus.
- *
- * P1.1 implementation: `open()` creates the ICE transport, the SDP
- * parser/munger, Audio3A, the Opus codec, the DTLS session and the SRTP
- * context; `create_offer()` emits an RFC 8829-compliant audio-only offer;
- * `process_remote_sdp()` configures the ICE credentials, the DTLS role
- * and the peer fingerprint; `tick()` drains the transport and the DTLS
- * session and demuxes by first byte; `send_audio()` runs 3A → Opus
- * encode → RTP packetise → SRTP encrypt → ICE.send.
- *
- * ICE-specific methods (state(), local_ufrag(), wait_for_gathering(),
- * gathered_local_candidates(), set_remote_description(), etc.) are accessed
- * through `plugins::IICETransport*` — the engine stores the resolved
- * IICETransport as `ice_t_` and calls through that virtual interface; no
- * `dynamic_cast<ice::IceTransport*>` happens at the engine layer (the only
- * remaining cast is a one-shot safety-net inside open()/pre_open() that
- * lets a generic ITransport plugin still satisfy the ICE-aware surface if
- * the user chose not to register an IICETransportFactory).
- */
 
 #include "nimrtc/engine/engine.hpp"
 #include "audio_routing.hpp"
@@ -101,6 +80,7 @@
 #include "video_codec_config.hpp"
 #include "video_negotiation.hpp"
 #include "video_pipeline.hpp"      // A1: v1-video-pipeline-collaborator
+#include "audio_pipeline.hpp"      // A2: v1-audio-pipeline-collaborator
 #include "video_stats_bridge.hpp"
 
 #include <array>
@@ -158,7 +138,9 @@
 #include <nimrtc/sdp/session_description.hpp>
 #include <nimrtc/rtp/packet.hpp>
 #include <nimrtc/rtp/timeline.hpp>     // ADR-017 cross-end timeline seam
-#include <nimrtc/audio3a/audio3a.hpp>
+// NOTE (A2, v1-audio-pipeline-collaborator): the concrete `audio3a`
+// module header moved into `audio_pipeline.cpp` — the concrete fallback
+// vocabulary is concentrated there (the layering guard enforces it).
 // The video-quality statistics bridge (Phase 4.2 / D2).  The bridge makes
 // the `nimrtc::video_stats` dependency *optional* — the module may be
 // excluded from the build — while keeping the engine's call sites
@@ -254,7 +236,9 @@ struct NimRTCEngine::Impl {
     std::unique_ptr<sdp::Munger>    sdp_munger = std::make_unique<sdp::Munger>();
 
     // Concrete fallback classes (when no plugin adapter is registered).
-    std::unique_ptr<audio3a::IAudio3A> audio3a_concrete;
+    // Type-erased (shared_ptr<void>): the object is owned by
+    // `detail::AudioPipeline` (A2); close() only drops the engine's ref.
+    std::shared_ptr<void> audio3a_concrete;
 
     // SRTP / DTLS / Opus — DTLS is now PAL Slice 4 seam-exposed (TPAL-4
     // v0.11.0).  `Impl::dtls` holds a NON-OWNING pointer to
@@ -316,6 +300,10 @@ struct NimRTCEngine::Impl {
     // ---- The feature-scoped state --------------------------------------
     // One member per feature; see the table in the file header.
     detail::AudioState   audio_state;
+    // The audio plane's *behaviour* (A2, v1-audio-pipeline-collaborator):
+    // borrows `audio_state` and the engine's plugin slots; the engine
+    // keeps only the forwarders in engine_media.cpp.
+    detail::AudioPipeline audio_pipeline{audio_state};
     detail::VideoState   video_state;
 
     // ---- The video plane's *behaviour* ---------------------------------

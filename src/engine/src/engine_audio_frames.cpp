@@ -4,8 +4,10 @@
  *        WP-10, spec E-1 / E-2 / E-4).
  *
  * The *legacy* PCM tap and the 3A render stage live in
- * `engine_media.cpp` (`NimRTCEngine::on_audio_frame_decoded`); this file
- * carries the two things that came with the P1 public SDK:
+ * `audio_pipeline.cpp` (`detail::AudioPipeline::on_audio_frame_decoded`;
+ * the engine keeps only the `NimRTCEngine::on_audio_frame_decoded`
+ * forwarder in `engine_media.cpp`).  This file carries the two things
+ * that came with the P1 public SDK:
  *
  *   1. `deliver_audio_frame_info()` — builds the `AudioFrameInfo` the
  *      host receives through `set_on_audio_frame_info()` and fires it.

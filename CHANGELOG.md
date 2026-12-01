@@ -21,6 +21,17 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **音频编排行为收口到 `detail::AudioPipeline`（行为等价，无功能变更）**
+  （v1-audio-pipeline-collaborator，A2）。
+  音频平面的**编排行为**从 `engine_media.cpp` 搬进引擎私有的协作者
+  `detail::AudioPipeline`（`src/engine/src/audio_pipeline.hpp` /
+  `audio_pipeline.cpp`）：`init_audio_modules()`、`send_audio()`
+  （原本 356 行）、`on_audio_frame_decoded()`、BWE 联动码率自适应与
+  逐流统计的引擎侧函数体变成**转发器**，行为住进协作者的具名方法，
+  依赖全部**注入 / 借用**（插件槽位、引擎级动作）。
+  纯搬移 + 收口：`engine_impl.hpp` 的协作者表加了 `AudioPipeline` 一行，
+  分层守则新增 `AUDIO_CONCENTRATED_SYMBOLS`，把具体 `audio3a::` 类型
+  钉死在 `audio_pipeline.cpp`。
 - **新增 SM4-GCM SRTP 后端（自有 profile `SRTP_SM4_GCM`，见 ADR-081）**
   （v1-gm-srtp-backend，A6/A7）。
   新增 `srtp::Sm4GcmBackend` / `srtp::Sm4GcmBackendFactory`，

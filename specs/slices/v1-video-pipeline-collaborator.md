@@ -3,7 +3,7 @@
 > **Gate A / A1.** `docs/plan/v1.4-plan.md` §11.4.1 的 **A1** 项：
 > "`VideoPipeline` collaborator — move video source/codec/sender/receiver/sink
 > orchestration out of `engine_media.cpp`"，inventory 引用
-> `post-v1.4-gap-inventory.md` §5.2.1。
+> `docs/plan/post-v1.4-gap-inventory.md` §5.2.1。
 > 本片是 `v1.4.0` 打 tag 的 **Gate A** 补充项之一，slice id
 > `v1-video-pipeline-collaborator`，**在 tag 之前**落地。
 
@@ -13,7 +13,7 @@
 `engine_media.cpp` 不再既管视频又管别的。**
 
 v1.4 补充项 **A1**（`docs/plan/v1.4-plan.md` §11.4.1；
-`docs/plan/post-v1.4-gap-inventory.md` §5.2.1）。架构整改计划 §4.3（D1 —
+只读 `docs/plan/post-v1.4-gap-inventory.md` §5.2.1）。架构整改计划 §4.3（D1 —
 engine split）与 ADR-025 的目标形态是「`engine_impl.hpp` < 400 行，状态与
 行为都按关注点分入具名协作者」。`RtpPacketizer`（已落地）与
 `detail::RtcpProcessor`（A3，已落地）都做了这件事，**四个协作类里只剩本片
@@ -51,7 +51,7 @@ engine split）与 ADR-025 的目标形态是「`engine_impl.hpp` < 400 行，�
 ### 两个关键事实改变了本片的工作量判断
 
 1. **视频的「状态」已经拆好了** —— `detail::VideoState`
-   （`engine_video_state.hpp`）持有计数器、协商结果、capture 状态、RTX 状态、
+   （只读 `src/engine/src/engine_video_state.hpp`）持有计数器、协商结果、capture 状态、RTX 状态、
    渲染状态等。ADR-025 §4.3 的「状态按关注点分入具名协作者」在视频侧**已经
    完成**。**本片不搬状态**，只搬**编排行为** —— 这与 gap inventory §5.1 的
    原话一致（「状态已完成，行为未开始」）。
@@ -113,7 +113,8 @@ A1 与 A2 都改 `src/engine/src/engine_media.cpp` —— **写集重叠**，所
 2. `engine_media.cpp` 里的**引擎成员函数保留签名**（它们是 `NimRTCEngine` 的
    私有方法或回调入口），但函数体缩减为「把参数转交给
    `impl_->video_pipeline`」。
-3. **状态不搬**：`detail::VideoState` 已经住在 `engine_video_state.hpp`，本片
+3. **状态不搬**：`detail::VideoState` 已经住在只读
+   `src/engine/src/engine_video_state.hpp`，本片
    **不动**它。`VideoPipeline` 持有 `VideoState` 的**引用** —— 不复制、不接管
    所有权。
 4. `engine_impl.hpp` 的行数**不得增长**（现在是 **400**，预算 400）：加
@@ -188,7 +189,7 @@ A1 与 A2 都改 `src/engine/src/engine_media.cpp` —— **写集重叠**，所
 
 ## 设计
 
-### 一、`video_pipeline.hpp` 的形状（照抄 `rtcp_processor.hpp`）
+### 一、`video_pipeline.hpp` 的形状（照抄只读 `src/engine/src/rtcp_processor.hpp`）
 
 ```cpp
 /**
@@ -214,7 +215,7 @@ A1 与 A2 都改 `src/engine/src/engine_media.cpp` —— **写集重叠**，所
  */
 ```
 
-**为什么 header 不含具体类型**：`rtp_packetizer.hpp` 的纪律是「header 不含
+**为什么 header 不含具体类型**：只读 `src/engine/src/rtp_packetizer.hpp` 的纪律是「header 不含
 `rtp::` 类型」，因为 header 里的类型会**传染**给所有包含它的文件，把这两个文件
 在一堆信息变更上绑死。这条 header 在谁的**信息变更**上，谁就跟着被绑死。照抄
 这条纪律。
@@ -282,7 +283,7 @@ detail::VideoPipeline video_pipeline;   // 或 unique_ptr
 本片搬完之后，就是**加这条规则的时机**：把「搬移后规则仍有内容」变成
 「守则具有守旧内容」。
 
-**注意**：`video_pipeline.cpp` **不是** `rtp_packetizer.cpp`，所以 `engine_media.cpp`
+**注意**：`video_pipeline.cpp` **不是**只读 `src/engine/src/rtp_packetizer.cpp`，所以 `engine_media.cpp`
 里**现有**的视频类型引用**必须一并听**（否则守则会立刻失败）。这是**听音 +
 加规则**必须同片完成的原因。
 
@@ -314,12 +315,12 @@ private:
 ### 六、验收测试的方法
 
 `tests/acceptance/v1-video-pipeline-collaborator/acceptance.test.cjs`，沿用
-`tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs` 的形状：
+只读 `tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs` 的形状：
 
 - **静态断言**：新文件存在、`VideoPipeline` 类名与命名空间对、`engine_media.cpp`
   里的视频函数**体已减量**（不再是 1329 行的巨型函数）、`engine_impl.hpp` 行数
   **不大于**实施前的 400、`video_pipeline.hpp` **不含**具体 `nimrtc::` 模块类型、
-  `CHANGELOG` 有条目、规格的「实施发现」已填。
+  `CHANGELOG.md` 有条目、规格的「实施发现」已填。
 - **真跑**：`python tools/check_engine_layering.py --verbose`（新守则生效）、
   `python tools/check_engine_layering.py --self-test`、`scripts/api_freeze_scan.js`、
   `scripts/check_api_manifest.py`、`ctest -R 'Video|video'`。
@@ -372,7 +373,7 @@ private:
 14. **公共头零改动**：`git diff src/engine/include/` 为空。
 15. `scripts/api_freeze_scan.js` 通过（公共面无新增）。
 16. `scripts/check_api_manifest.py` 通过（未新增公共头）。
-17. `detail::VideoState`（`engine_video_state.hpp`）**没有被修改**。
+17. `detail::VideoState`（只读 `src/engine/src/engine_video_state.hpp`）**没有被修改**。
 18. `src/modules/srtp/**`、`src/plugins/**`、`src/modules/dtls/**` **零改动**
     （这些是 A6/A7/A8 的写集）。
 
@@ -401,7 +402,8 @@ private:
 
 - 与 **A6/A7**（`v1-gm-srtp-backend`）：写集**完全不相交**，可并行。
 - 与 **A8**（`v1-gm-srtp-profile`）：写集**完全不相交**，可并行（A8 动
-  `engine.hpp` / `engine_transport.cpp` / `src/modules/dtls/**`，本片动
+  只读 `src/engine/include/nimrtc/engine/engine.hpp` /
+  只读 `src/engine/src/engine_transport.cpp` / `src/modules/dtls/**`，本片动
   `engine_media.cpp` / `engine_impl.hpp`）。
 - 与 **A2**（`v1-audio-pipeline-collaborator`）：**串行**。两片共享
   `engine_media.cpp` / `engine_impl.hpp` / `src/engine/CMakeLists.txt` /
@@ -459,7 +461,7 @@ private:
    违反规格 §范围 的「不做引入新依赖」与「不做公共头变更」。
 
 3. **状态**（`detail::VideoState`）**一点没动。**
-   `engine_video_state.hpp` 零改动（验收判据 17 钉住）。协作者持有它的
+   只读 `src/engine/src/engine_video_state.hpp` 零改动（验收判据 17 钉住）。协作者持有它的
    **指针**（借用的引用），不拷贝、不接管所有权。
 
 4. **`src/plugins/**`、`src/modules/srtp/**`、`src/modules/dtls/**` 零改动**
@@ -468,15 +470,11 @@ private:
 ### 三、`engine_impl.hpp` 挪出了哪几行
 
 **实施前 400 行 → 实施后 398 行**（预算 400，**净减 2 行**）。挪出的是三行
-`#include`：
-
-```
--#include "video_codec_config.hpp"
--#include "video_negotiation.hpp"
--#include "video_stats_bridge.hpp"
-+#include "video_pipeline.hpp"
-```
-
+`#include`（那三个头是只读的，本片只把 include 挪走，不改它们）：
+只读 `src/engine/src/video_codec_config.hpp`、
+只读 `src/engine/src/video_negotiation.hpp`、
+只读 `src/engine/src/video_stats_bridge.hpp`；
+换来一行 `#include "video_pipeline.hpp"`。
 净效果 = −3（删）+ 1（加）= **−2 行**。加上协作者的成员声明与那一段
 注释（9 行），抵消掉被删掉的 3 行 include 与若干被压缩的注释段。
 
@@ -522,7 +520,7 @@ open()」，所以那条路径必须成立。
 
 | 绑定什么 | 何时 | 为什么 |
 |---|---|---|
-| 状态、配置、scratch、**全部插件槽位**、协商后的 backend 字符串 | **构造时**（`engine.cpp`） | 宿主可以在 `open()` 之前换 sink / source |
+| 状态、配置、scratch、**全部插件槽位**、协商后的 backend 字符串 | **构造时**（`src/engine/src/engine.cpp`） | 宿主可以在 `open()` 之前换 sink / source |
 | 引擎级**钩子**（14 个窄 `std::function`） | **open() 时**（`init_video_plugins()`） | 它们要读引擎的运行时状态，会话没开时没有意义 |
 
 `src/engine/src/engine.cpp` 因此进了本片的写集。验收判据（补）把这条
@@ -538,14 +536,14 @@ open()」，所以那条路径必须成立。
   `is_planar_yuv_420` / `GpuHandle` / `GpuBackend` —— 搬之前引擎到处
   都在用，现在只有 `video_pipeline.cpp` 用。
 - **本来就有的第二属主**（**不是**违规，是**真的两个关注点**）：
-  `engine_video_staging.hpp` 拥有**暂存**词汇（`VideoFrameBuffer` 与三种
-  色彩转换），`engine_video_params.hpp` 拥有**缩放**词汇
-  （`scale_region`），`engine_scratch.hpp` 拥有**池**
-  （`VideoFrameBufferPool`），`engine_gpu_mailbox.hpp` /
-  `engine_video_pump.cpp` 拥有**额外流**的 GPU surface，
-  `video_stats_bridge.hpp` 拥有**质量计数器**（它是让 `video_stats`
-  模块可选的那个适配器），`video_negotiation.hpp` /
-  `engine_signaling.cpp` 拥有 **SDP 属性**词汇（**协商路径不是视频平面**）。
+  只读 `src/engine/src/engine_video_staging.hpp` 拥有**暂存**词汇（`VideoFrameBuffer` 与三种
+  色彩转换），只读 `src/engine/src/engine_video_params.hpp` 拥有**缩放**词汇
+  （`scale_region`），只读 `src/engine/src/engine_scratch.hpp` 拥有**池**
+  （`VideoFrameBufferPool`），只读 `src/engine/src/engine_gpu_mailbox.hpp` /
+  只读 `src/engine/src/engine_video_pump.cpp` 拥有**额外流**的 GPU surface，
+  只读 `src/engine/src/video_stats_bridge.hpp` 拥有**质量计数器**（它是让 `video_stats`
+  模块可选的那个适配器），只读 `src/engine/src/video_negotiation.hpp` /
+  只读 `src/engine/src/engine_signaling.cpp` 拥有 **SDP 属性**词汇（**协商路径不是视频平面**）。
 
 规则的价值对两类**同样成立**：一个已经有属主的符号**不许再长出第二个
 属主**。所以守卫的表达是「符号 → (允许的属主集合)」，一个**新的**引擎

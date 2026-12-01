@@ -434,3 +434,55 @@ private:
 ## 实施发现
 
 （实施结束时填写。）
+
+### 拆成了哪几个方法
+
+音频平面的**编排行为**住进 `detail::AudioPipeline` 的七个具名方法
+（引擎侧同名成员函数保留签名，函数体变成转发器）：
+
+| 引擎侧函数 | 协作者方法 | 职责 |
+|---|---|---|
+| `init_audio_modules()` | `init_audio_modules()` | 3A / codec / 接收管线的创建与接线，`NullAudio3A` 兜底 |
+| `send_audio()` | `send_audio()` | 采集 → 3A → 累加 → 编码 → RTP → SRTP → 调度器 / ICE |
+| `on_audio_frame_decoded()` | `on_audio_frame_decoded()` | 解码帧计数、3A render 参考、设备路径、render clock |
+| `resolve_audio_bitrate_ceiling()` | `resolve_audio_bitrate_ceiling()` | 码率上限解析 |
+| `maybe_update_audio_bitrate()` | `maybe_update_audio_bitrate()` | BWE 联动自适应步进 |
+| `apply_audio_bitrate()` | `apply_audio_bitrate()` | 把新码率推进运行中的编码器 |
+| `append_audio_stream_stats()` | `append_audio_stream_stats()` | 逐流统计投影 |
+
+外加一个只读访问器 `concrete_3a_handle()`（供 `engine.cpp` 的
+`impl_->audio3a_concrete.reset()` 拿类型擦除句柄）。
+
+### `send_audio()` 拆开后各段去了哪
+
+原本 356 行的一段函数按五条判据（§设计 二）保持原序：
+
+1. 错误上报 lambda（`report_error`）留在 `send_audio()` 开头；
+2. 两条闸门（DTLS、ICE send gate）原地保留 —— 判据 1「DTLS 闸门再刷
+   一次」与判据 2「协商后的载荷类型」逐条带着注释搬过来；
+3. PCM 拷进 scratch → 3A（插件 seam 优先、`NullAudio3A` 兜底）→
+   累加器 → 按帧取出 —— 各段原地保留；
+4. 编码失败路径（A-8：计数 + 节流上报 + 序列号留隙、媒体时钟继续走）
+   原地保留；
+5. RTP 头（协商载荷类型）、abs-send-time（判据 3「时钟只读一次」，
+   同一次读取同时喂 SR 的 `audio_last_send_unix_us`）、
+   `detail::RtpPacketizer` 序列化进 scratch（判据 4）、
+   SRTP / 调度器两条路径（判据 5）原地保留。
+
+搬移是**机械的**：`send_audio()` 的五条判据注释原样出现在
+`audio_pipeline.cpp`，行为等价由既有音频回归用例 + 全量 `ctest` 覆盖。
+
+### `engine_impl.hpp` 挪出了哪几行
+
+- `#include <nimrtc/audio3a/audio3a.hpp>`（具体 3A 模块头）从
+  `engine_impl.hpp` 挪进 `audio_pipeline.cpp` —— 具体类型只在协作者
+  的 .cpp 里命名（守则 `AUDIO_CONCENTRATED_SYMBOLS` 强制）。
+- `Impl::audio3a_concrete` 成员从**具体** `unique_ptr` 改为**类型擦除**
+  `std::shared_ptr<void>`：对象由 `AudioPipeline` 持有，`close()` 只丢
+  引擎侧那一份引用（`engine.cpp` 原行不变）。
+- 协作者表（文件头）加了 `AudioPipeline | audio_pipeline.hpp` 一行。
+
+### 行数基准
+
+A1 交付时 `engine_impl.hpp` 是 **400 行**（§设计 六 的判据 11 基准）。
+A2 交付时实测 **388 行** —— 不大于 A1 交付值。

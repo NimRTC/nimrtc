@@ -3441,6 +3441,77 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # ---------------------------------------------------------------------------
+# A2 (v1-audio-pipeline-collaborator) — the audio plane's orchestrator,
+# `detail::AudioPipeline`.
+#
+# The slice moved the audio plane's *behaviour* out of the engine and into
+# an engine-private collaborator (`src/engine/src/audio_pipeline.cpp`), and
+# the move was mechanical.  The test drives that collaborator directly —
+# with fakes for the audio plugin seams and narrow callables for the
+# engine-level actions it borrows — because that is the shape it has: a
+# unit-testable object with no engine, no ICE, no DTLS and no crypto
+# behind it.  It asserts one promise per test (B-16 init resolution, the
+# A-8 loss counters, the five send_audio judgment criteria, the render
+# clock's capture instant, the BWE share rule and the peer-wins clamp,
+# the statistics projection), so a promise that silently stopped being
+# true fails loudly instead of failing somewhere else.
+#
+# The collaborator's TU is compiled straight into the test, along with its
+# two engine-private collaborators: the outbound RTP packetizer (whose
+# single naming site ADR-025 Decision 4 pins to `rtp_packetizer.cpp`) and
+# the audio bitrate-ceiling resolver.  As with the A1 test, the engine's
+# *private* header directory is on the include path (constraint L4).
+# ---------------------------------------------------------------------------
+add_executable(test_engine_audio_pipeline
+    test_engine_audio_pipeline.cpp
+    # The TU under test, compiled straight into the test — the
+    # collaborator is engine-private and the test is its unit test.
+    "${CMAKE_SOURCE_DIR}/src/engine/src/audio_pipeline.cpp"
+    # The collaborator's collaborators: the outbound RTP packetizer
+    # (ADR-025 Decision 4: `rtp::PacketBuilder` is named only there) and
+    # the audio bitrate-ceiling resolver.  They are engine-private TUs
+    # as well, so they are compiled here rather than pulled in from the
+    # engine library (which would drag the whole engine in).
+    "${CMAKE_SOURCE_DIR}/src/engine/src/rtp_packetizer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/src/engine_audio_bitrate_ceiling.cpp")
+target_link_libraries(test_engine_audio_pipeline PRIVATE
+    nimrtc::core
+    nimrtc::plugins
+    # The `nimrtc::audio3a` module: the collaborator's TU includes
+    # `<nimrtc/audio3a/audio3a.hpp>` (the concrete `NullAudio3A` fallback
+    # it installs when no 3A plugin answers, and the `audio3a::Config` it
+    # derives from the engine's PCM format).  The test asserts on the
+    # fallback's presence through the type-erased handle.
+    nimrtc::audio3a
+    # The RTP module: the collaborator's TU pulls in the engine's scratch
+    # buffers and timeline state (`engine_scratch.hpp`,
+    # `engine_timeline_state.hpp`), both of which name `rtp::` types for
+    # the RTCP-demux scratch and the Sender-Report tracker.
+    nimrtc::rtp
+    # The `nimrtc::video_frame` module: `engine_scratch.hpp` embeds the
+    # concrete `VideoFrameBufferPool` the frame pool aliases, so the
+    # fixture's `ScratchBuffers` member needs the module's types.
+    nimrtc::video_frame
+    GTest::gtest_main)
+target_include_directories(test_engine_audio_pipeline PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_engine_audio_pipeline PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_engine_audio_pipeline LENIENT)
+add_test(NAME test_engine_audio_pipeline
+    COMMAND $<TARGET_FILE:test_engine_audio_pipeline>)
+set_tests_properties(test_engine_audio_pipeline PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_audio_pipeline
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()
+
+# ---------------------------------------------------------------------------
 # WP-A (remote-desktop plan A1 / E1) — the decoded-frame delivery-path
 # rule and the frozen capture-capability semantics.
 #

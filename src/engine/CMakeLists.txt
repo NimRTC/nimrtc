@@ -61,6 +61,15 @@ add_library(nimrtc_engine STATIC
     # forwarders.  The collaborator speaks only in the `plugins::I*`
     # seams, so it adds no concrete module dependency.
     src/video_pipeline.cpp
+    # v1.4 plan A2 (v1-audio-pipeline-collaborator): the audio plane's
+    # *behaviour* — the 3A / codec / receive-pipeline creation, the
+    # capture → encode → RTP → SRTP → scheduler chain, the BWE-linked
+    # bitrate adaptation and the per-stream statistics — lives in
+    # `detail::AudioPipeline`.  This is the ONE engine TU that names the
+    # audio plane's orchestration (the concrete `audio3a` fallback
+    # vocabulary), so `engine_media.cpp` shrinks to forwarders.  The
+    # layering guard enforces the concentration at the symbol level.
+    src/audio_pipeline.cpp
     # v1.3 (remote-desktop plan A10): the capture → engine pump.  The
     # engine pops frames from the capture device's bounded queue and
     # drives them through the encoder ON THE TICK THREAD, so a capture

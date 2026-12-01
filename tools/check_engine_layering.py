@@ -393,6 +393,35 @@ VIDEO_CONCENTRATED_SYMBOLS = {
 }
 
 # ---------------------------------------------------------------------------
+# The v1.4 plan A2 rule: the *audio plane's* concrete vocabulary is
+# concentrated in one file.
+# ---------------------------------------------------------------------------
+#
+# The `audio3a` module is on the module-level exemption list (it is one of
+# the ADR-025 EXEMPT modules), so the engine may include its header
+# anywhere.  That exemption is only honest if the *use* of the module is
+# concentrated the way ADR-025 Decision 4 concentrates the RTP vocabulary
+# -- and after the A2 slice it is: the audio plane's orchestration lives
+# in `detail::AudioPipeline`, and the concrete fallback types are named in
+# `audio_pipeline.cpp` only.
+#
+# The symbols below are the concrete `audio3a` types the engine builds
+# when no 3A plugin was registered (`AudioPipeline::init_audio_modules`).
+# The *interface* (`audio3a::IAudio3A`) is deliberately NOT here -- it is
+# the module's own seam shape, the same precedent as `IDtlsSession` on the
+# transport side, and the engine names it nowhere at all after A2 (the
+# type-erased `shared_ptr<void>` in `engine_impl.hpp` hides it).
+AUDIO_CONCENTRATED_SYMBOLS = {
+    # The no-3A fallback the engine installs when the configured backend
+    # was not registered.
+    "audio3a::NullAudio3A": "audio_pipeline.cpp",
+    # The fallback's configuration (sample rate and channel counts).
+    "audio3a::Config": "audio_pipeline.cpp",
+    # The fallback's capture / render frame shape.
+    "audio3a::Frame": "audio_pipeline.cpp",
+}
+
+# ---------------------------------------------------------------------------
 # The remediation plan §4.3 (D1) rule: the engine's internal state header
 # must stay under its line budget.
 # ---------------------------------------------------------------------------
@@ -539,6 +568,20 @@ def check_concentration(root: Path) -> list[tuple[Path, int, str, str]]:
                 tail = "" if symbol.endswith("::") else r"(?!\w)"
                 if re.search(re.escape(symbol) + tail, line):
                     violations.append((path, lineno, symbol, allowed[0]))
+            # The audio plane's concrete fallback vocabulary (v1.4 plan
+            # A2) has one owner, exactly like the video plane's above.
+            # The `audio3a` module itself is exempt -- the module header
+            # may be included anywhere -- but naming one of these concrete
+            # types outside `audio_pipeline.cpp` would mean the fallback
+            # logic escaped its collaborator.
+            for symbol, allowed in AUDIO_CONCENTRATED_SYMBOLS.items():
+                if name == allowed:
+                    continue
+                # Same prefix discipline as the video loop: `audio3a::Config`
+                # must not fire on `audio3a::ConfigX`.
+                tail = "" if symbol.endswith("::") else r"(?!\w)"
+                if re.search(re.escape(symbol) + tail, line):
+                    violations.append((path, lineno, symbol, allowed))
     return violations
 
 
@@ -1157,6 +1200,51 @@ def self_test(root: Path) -> int:
         "engine_media.cpp",
         "// the old code used video_frame::VideoFrameLayout directly\n",
         False)
+
+    # ---- The audio plane (v1.4 plan A2) --------------------------------
+    #
+    # The audio plane's concrete fallback vocabulary has one owner.
+    check_concentration_case(
+        "the audio pipeline owns the NullAudio3A fallback",
+        "audio_pipeline.cpp",
+        "auto c = std::make_shared<audio3a::NullAudio3A>();\n", False)
+    check_concentration_case(
+        "the audio pipeline owns the 3A config type",
+        "audio_pipeline.cpp",
+        "audio3a::Config cfg;\n", False)
+    check_concentration_case(
+        "the audio pipeline owns the 3A frame type",
+        "audio_pipeline.cpp",
+        "audio3a::Frame frame;\n", False)
+
+    # Everywhere else, the concrete audio vocabulary is a violation --
+    # even though the `audio3a` module itself is exempt.
+    check_concentration_case(
+        "another engine file naming the NullAudio3A fallback",
+        "engine_media.cpp",
+        "audio3a::NullAudio3A* c;\n", True)
+    check_concentration_case(
+        "another engine file naming the 3A config type",
+        "engine_media.cpp",
+        "audio3a::Config cfg;\n", True)
+    check_concentration_case(
+        "an engine header naming the 3A frame type",
+        "engine_impl.hpp",
+        "    audio3a::Frame frame;\n", True)
+
+    # The *interface* is not the concrete type -- the word-boundary match
+    # excludes `IAudio3A`, the same precedent as `IDtlsSession` on the
+    # transport side.
+    check_concentration_case(
+        "the IAudio3A interface is not a concentrated concrete type",
+        "engine_media.cpp",
+        "std::unique_ptr<audio3a::IAudio3A> p;\n", False)
+
+    # A mention in a *comment* is not a use, for the audio plane too.
+    check_concentration_case(
+        "a comment naming the 3A config type",
+        "engine_media.cpp",
+        "// the old code used audio3a::Config directly\n", False)
 
     # ---- The §4.3 state-header line budget -----------------------------
     def check_budget_case(name: str, body: str, expect_violation: bool,

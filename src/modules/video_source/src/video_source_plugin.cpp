@@ -183,6 +183,11 @@ plugins::Status PluginAdapter::open() noexcept {
         SourceConfig cfg{};
         concrete_ = create_memory_source(cfg, {});
     }
+    // The translator must be in place before the first frame is produced.
+    // `open()` is the only point every host reaches -- `start()` is the
+    // cadence-driven path, and the step-driven path (`produce_one()`)
+    // never calls `start()` at all.
+    register_translator();
     opened_ = true;
     return plugins::kOk;
 }
@@ -194,18 +199,21 @@ void PluginAdapter::close() noexcept {
     opened_ = false;
 }
 
+void PluginAdapter::register_translator() noexcept {
+    if (!concrete_ || registered_with_concrete_) return;
+    registered_with_concrete_ = true;
+    auto wrapped_cb = [this](video_frame::VideoFrameBuffer buf,
+                             video_frame::VideoFrameInfo info) {
+        if (user_cb_) {
+            user_cb_(to_plugin_view(buf, info));
+        }
+    };
+    concrete_->set_callback(std::move(wrapped_cb));
+}
+
 plugins::Status PluginAdapter::start() noexcept {
     if (!concrete_) return plugins::kErrNotReady;
-    if (!registered_with_concrete_) {
-        registered_with_concrete_ = true;
-        auto wrapped_cb = [this](video_frame::VideoFrameBuffer buf,
-                                 video_frame::VideoFrameInfo info) {
-            if (user_cb_) {
-                user_cb_(to_plugin_view(buf, info));
-            }
-        };
-        concrete_->set_callback(std::move(wrapped_cb));
-    }
+    register_translator();
     auto rc = concrete_->start();
     return (rc.ok()) ? plugins::kOk : plugins::kErrInternal;
 }
@@ -233,7 +241,7 @@ void PluginAdapter::set_pattern(plugins::VideoSourcePattern p) noexcept {
 
 void PluginAdapter::set_callback(plugins::VideoSourceFrameCallback cb) noexcept {
     user_cb_ = std::move(cb);
-    // The translator is registered in start(); here we just store the
+    // The translator is registered in open(); here we just store the
     // user's callback for the translator to invoke.
 }
 

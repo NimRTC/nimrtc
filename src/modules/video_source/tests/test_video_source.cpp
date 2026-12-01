@@ -16,6 +16,8 @@
  *  11. Stats counters update
  *  12. Cadence (start + sleep + stats)
  *  13. Multiple consecutive frames have monotonically increasing frame_seq
+ *  14. PluginAdapter: the step-driven (produce_one) and the cadence-driven
+ *      (start) paths both reach the host callback
  */
 
 #include <gtest/gtest.h>
@@ -24,6 +26,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -31,6 +34,7 @@
 #include <nimrtc/core/error.hpp>
 #include <nimrtc/video_frame/frame.hpp>
 #include <nimrtc/video_source/video_source.hpp>
+#include <nimrtc/video_source/video_source_plugin.hpp>
 
 using nimrtc::video_source::Pattern;
 using nimrtc::video_source::SourceConfig;
@@ -404,4 +408,73 @@ TEST(MemorySource, FrameSeqMonotonic) {
     }
     EXPECT_EQ(seqs.front(), 1000u);
     EXPECT_EQ(seqs.back(),  1009u);
+}
+
+// -----------------------------------------------------------------------------
+// 14. PluginAdapter: the step-driven path reaches the host callback
+// -----------------------------------------------------------------------------
+//
+// The regression this pins down: PluginAdapter used to register its
+// translator callback onto the concrete source in start() ONLY.  A host
+// that drives the source step-by-step -- produce_one() from its own
+// loop -- never calls start(), so the translator was never installed,
+// the concrete source found a null callback, and every frame it
+// produced went nowhere.  The host's send_video() was never called, no
+// RTP left the machine, and the peer's received-frame counter stayed
+// at zero.
+//
+// The engine's own "memory" source is exactly this adapter
+// (MemoryPluginFactory::create returns a PluginAdapter), and the engine
+// drives it with produce_one() -- so this was not a corner case: it
+// made the engine's default video path produce nothing at all.
+
+TEST(VideoSourcePluginAdapter, ProduceOneReachesTheHostCallback) {
+    using nimrtc::plugins::VideoSourceConfig;
+    using nimrtc::plugins::VideoSourceFrame;
+    using nimrtc::video_source::MemoryPluginFactory;
+
+    MemoryPluginFactory factory;
+    std::unique_ptr<nimrtc::plugins::IVideoSource> src{
+        factory.create(VideoSourceConfig{})};
+    ASSERT_NE(src, nullptr);
+    ASSERT_EQ(src->open(), nimrtc::plugins::kOk);
+
+    int fired = 0;
+    src->set_callback([&](const VideoSourceFrame&) { ++fired; });
+
+    // Step-driven: no start() anywhere on this path.
+    src->produce_one();
+    src->produce_one();
+    src->produce_one();
+
+    EXPECT_EQ(fired, 3)
+        << "produce_one() produced frames that never reached the host "
+           "callback: the translator was not registered";
+    src->close();
+}
+
+TEST(VideoSourcePluginAdapter, StartReachesTheHostCallback) {
+    using nimrtc::plugins::VideoSourceConfig;
+    using nimrtc::plugins::VideoSourceFrame;
+    using nimrtc::video_source::MemoryPluginFactory;
+
+    MemoryPluginFactory factory;
+    std::unique_ptr<nimrtc::plugins::IVideoSource> src{
+        factory.create(VideoSourceConfig{})};
+    ASSERT_NE(src, nullptr);
+    ASSERT_EQ(src->open(), nimrtc::plugins::kOk);
+
+    int fired = 0;
+    src->set_callback([&](const VideoSourceFrame&) { ++fired; });
+    ASSERT_EQ(src->start(), nimrtc::plugins::kOk);
+
+    // The cadence-driven path: give the producer thread a moment.
+    for (int i = 0; i < 50 && fired == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    EXPECT_GT(fired, 0)
+        << "start() produced frames that never reached the host callback";
+    src->stop();
+    src->close();
 }

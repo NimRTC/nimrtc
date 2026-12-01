@@ -609,7 +609,7 @@
         }
       ],
       "integrationTestDir": "tests/acceptance/v6/",
-      "status": "in_progress",
+      "status": "integrated",
       "baseCommit": "8da3f739fe2fab473f58f2b078d43d2eb41c5b07",
       "adopted": true,
       "adoptedAt": "2026-11-30T04:43:59.949Z"

@@ -453,6 +453,19 @@ jobs:
       - name: SDK sample -- self-test
         run: python3 tools/check_sample_line_budget_self_test.py
 
+      # The execution leg.  On this runner there is **no TURN relay**,
+      # so the leg is *skipped* -- and the skip names the reason (a
+      # runner without a relay cannot prove "the call traverses a
+      # TLS-only relay", 判据 25).
+      #
+      # The leg that actually *proves* it lives in the `linux-gcc` job,
+      # which provisions a real coturn.  Running it here as well would
+      # be a second copy of the same proof on a runner that cannot
+      # support it.
+      #
+      # What this step still proves on Windows: the sample's shape,
+      # its line budget, the write-set boundary and the API freeze --
+      # everything except the two-process call.
       - name: SDK sample -- two-process call behind the TLS relay
         run: node --test tests/acceptance/v1-sdk-sample/acceptance.test.cjs
 
@@ -1659,6 +1672,74 @@ jobs:
             -DCMAKE_PREFIX_PATH="$PWD/build/_install/linux-x86_64"
           cmake --build build/downstream-proof/build
           ./build/downstream-proof/build/downstream_proof
+
+      # v1.4 N6: the SDK sample's execution leg, against a **real**
+      # TLS-only TURN relay.
+      #
+      # This is the leg that proves 判据 25 -- "the call traverses the
+      # TLS-only TURN relay" -- and it needs three things the other
+      # runners do not have:
+      #
+      #   * a relay to point at, so coturn is installed here (it is a
+      #     *deployment*, not a vendored dependency -- v1.4 plan §3 N5);
+      #   * a trust anchor, because the reference relay presents a
+      #     certificate issued by the one-off CA `gen-certs.sh` makes
+      #     (ADR-027 Decision 4, ADR-037's trust seam);
+      #   * the staged install tree, because the sample is a *host
+      #     project*: it consumes the installed engine through
+      #     `find_package(NimRTC)` (the Windows job stages into
+      #     `build/_install/windows-x86_64`, this one into
+      #     `build/_install/linux-x86_64`).  So this step must come
+      #     **after** the install step above.
+      #
+      # The relay is started and stopped **inside this step**, so it
+      # cannot outlive the step and leak a listener onto the runner.
+      - name: SDK sample -- two-process call behind a real TLS-only relay
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5; do sudo apt-get install -y coturn openssl && break || { sudo apt-get update; sleep 15; }; done
+          # The certificate, the CA and the credential.
+          bash ./examples/turn-server/gen-certs.sh
+          # The deployment's own configuration, with the container's
+          # absolute paths rewritten to the checkout's -- the same
+          # substitution the deployment's own scripts do, so CI
+          # exercises the *shipped* configuration.
+          mkdir -p examples/turn-server/secrets/logs
+          sed -e "s|/etc/coturn|$PWD/examples/turn-server/secrets|g" \
+              -e "s|^log-file=.*|log-file=$PWD/examples/turn-server/secrets/logs/turnserver.log|" \
+              examples/turn-server/turnserver.conf > "$PWD/build/turnserver-ci.conf"
+          # Ubuntu's coturn package starts a system service on 3478 the
+          # moment it is installed; that service would collide with the
+          # deployment's own plain listener.
+          sudo systemctl stop coturn.service  || true
+          sudo systemctl disable coturn.service || true
+          sudo systemctl mask coturn.service   || true
+          sudo pkill -x turnserver || true
+          sleep 1
+          turnserver -c "$PWD/build/turnserver-ci.conf" --no-cli \
+              > examples/turn-server/secrets/logs/turnserver.stdout 2>&1 &
+          relay_pid=$!
+          trap 'kill "$relay_pid" 2>/dev/null || true' EXIT
+          # Wait for the **TLS** listener: coturn opens the plain one
+          # first, so the plain port being up says nothing.
+          for _ in $(seq 1 60); do
+            if (exec 3<>"/dev/tcp/127.0.0.1/5349") 2>/dev/null; then exec 3<&- 3>&-; break; fi
+            sleep 0.5
+          done
+          (exec 3<>"/dev/tcp/127.0.0.1/5349") 2>/dev/null || {
+            echo "::error::the TLS-only relay never came up on 5349"
+            cat examples/turn-server/secrets/logs/turnserver.stdout || true
+            exit 1
+          }
+          # The acceptance run.  The trust anchor is the CA
+          # `gen-certs.sh` produced; without it the TURN handshake fails
+          # and the leg would (wrongly) prove a call over the loopback
+          # host candidates.
+          export NIMRTC_TURN_URI="turns:127.0.0.1:5349?transport=tcp"
+          export NIMRTC_TURN_USERNAME="nimrtc"
+          export NIMRTC_TURN_PASSWORD="nimrtc-test-secret"
+          export NIMRTC_TURN_CA_FILE="$PWD/examples/turn-server/secrets/ca/ca.pem"
+          node --test tests/acceptance/v1-sdk-sample/acceptance.test.cjs
 
       - name: Benchmark transport floor (Track A)
         run: |

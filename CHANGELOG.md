@@ -2112,6 +2112,26 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cross-checked by the acceptance test's own JS counter — a limit that drifts
   is a claim that drifted (ADR-041).  The sample consumes only the install
   tree via `find_package(NimRTC REQUIRED CONFIG)` + `nimrtc::engine`.
+  - **The execution leg now proves it went through the relay.**  It used
+    to assert only the frame counters, and the two processes run on the
+    *same* host, where their host candidates (127.0.0.1) are mutually
+    reachable without ever touching the relay -- so the leg was green
+    even when the TURN handshake had failed.  Two things changed:
+    the harness passes the relay's **trust anchor** (`--turn-ca`, the CA
+    `gen-certs.sh` makes -- ADR-037's seam), and it asserts
+    `stats().transport.relayed == 1` on both sides.  The signalling
+    bridge also **hides the non-relay candidates** (in the trickled
+    candidate lines *and* in the SDP), which is what the spec's
+    "same machine, simulated NAT" means: with the host candidates
+    hidden, the only pair that can form is a relayed one.  A runner
+    without a relay **skips** the leg and names the reason -- a skipped
+    leg is never a PASS, and a passed leg means the relay.
+  - **CI runs the leg against a real relay.**  The `linux-gcc` job
+    installs coturn, generates the certificate / CA / credential, starts
+    the TLS-only relay, exports `NIMRTC_TURN_URI` /
+    `NIMRTC_TURN_USERNAME` / `NIMRTC_TURN_PASSWORD` /
+    `NIMRTC_TURN_CA_FILE` and runs the acceptance file; the Windows job
+    has no relay and therefore skips the leg with the reason named.
 
 - **ICE-over-TCP (RFC 6544) — the TCP candidate shape (`slice v2-ice`).**
   NimRTC now gathers host TCP candidates (`tcptype active` / `passive`)

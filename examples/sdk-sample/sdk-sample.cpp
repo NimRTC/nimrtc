@@ -97,10 +97,15 @@ void tick_loop(App& a, int sec) {
     }
     a.rc = (a.control_rx > 0 && a.audio_tx > 0 && a.video_tx > 0) ? 0 : 1;
     const auto st = a.engine->stats();
-    std::fprintf(stderr, "[sdk-sample] summary au_tx=%llu au_rx=%llu v_tx=%llu v_rx=%llu c_rx=%llu rc=%d\n",
+    // `relayed=1` says the **selected** ICE pair goes through the TURN
+    // relay -- without it the summary cannot tell "the call went through
+    // the TLS-only relay" from "the two processes talked over the
+    // loopback host candidates", and the second is NOT what N6 claims.
+    std::fprintf(stderr, "[sdk-sample] summary au_tx=%llu au_rx=%llu v_tx=%llu "
+                 "v_rx=%llu c_rx=%llu relayed=%d rc=%d\n",
                  (unsigned long long)a.audio_tx, (unsigned long long)st.audio_frames_received,
                  (unsigned long long)a.video_tx, (unsigned long long)st.video_frames_received,
-                 (unsigned long long)a.control_rx, a.rc);
+                 (unsigned long long)a.control_rx, st.transport.relayed ? 1 : 0, a.rc);
 }
 
 }  // namespace

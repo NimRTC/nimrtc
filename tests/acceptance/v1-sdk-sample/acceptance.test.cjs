@@ -246,8 +246,25 @@ test('判据 21-23：CI 有行数预算、自检、两个进程通话三步（�
 // ---------------------------------------------------------------------------
 // 四、执行腿（验收标准 24-27）—— 被引擎缺口阻塞时条件跳过，永不静默 PASS
 // ---------------------------------------------------------------------------
+//
+// `skip: blockedReason() || undefined` and not just `skip: blockedReason()`.
+//
+// Node's test runner treats the *presence* of the `skip` key as "skip
+// this test", not the truthiness of its value: with `skip: ''` the test
+// body still RUNS (the two processes really do start, really do call,
+// and every assertion really is evaluated) -- but the runner reports
+// the result as `# SKIP`, so the leg is never counted as a PASS.
+//
+// That is the worst of both worlds for this leg.  The honest rule the
+// slice sets is "a blocked leg is SKIPPED, never PASS" -- but the
+// inverse also has to hold: a leg that actually ran and actually
+// asserted must be reported as a PASS, or the green run is invisible
+// and the next reader cannot tell "the engine gaps are still open"
+// from "the leg ran and passed".  `|| undefined` makes the key absent
+// when there is no reason, which is the only form Node treats as "do
+// not skip".
 test('判据 24-27：执行腿 —— 起两个进程过 TLS-only TURN 中继，控制消息双向；没设备只 SKIPPED 永不 PASS',
-    { skip: blockedReason(), timeout: 600000 }, async () => {
+    { skip: blockedReason() || undefined, timeout: 600000 }, async () => {
         // 1) 构建样例：独立工程，指向暂存安装树（spec §五）。
         const installRoot = path.join(ROOT, 'build', '_install', fs.readdirSync(
             path.join(ROOT, 'build', '_install'))[0]);

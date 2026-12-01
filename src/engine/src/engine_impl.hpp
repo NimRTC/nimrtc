@@ -36,6 +36,7 @@
  *   | `detail::SecurityState`         | `engine_security_state.hpp`   |
  *   | `detail::DataChannelState`      | `engine_datachannel_state.hpp`|
  *   | `detail::VideoPipeline`         | `video_pipeline.hpp`          |
+ *   | `detail::AudioPipeline`         | `audio_pipeline.hpp`          |
  *
  * The rule is simple: a member that only one feature reads or writes
  * belongs to that feature's collaborator, not to `Impl`.
@@ -43,7 +44,8 @@
  * The plan §4.3 collaborators (a `VideoPipeline`, an `AudioPipeline`, …)
  * are introduced one at a time, each in its own reviewable slice:
  * `detail::RtcpProcessor` first (v1.4 plan §11.4.1 A3),
- * `detail::VideoPipeline` second (A1).
+ * `detail::VideoPipeline` second (A1),
+ * `detail::AudioPipeline` third (A2).
  *
  * ## The `detail` namespace
  *
@@ -98,6 +100,7 @@
 #include "engine_timeline_state.hpp"
 #include "engine_video_state.hpp"
 #include "engine_rtcp_adapters.hpp"
+#include "audio_pipeline.hpp"
 #include "rtcp_processor.hpp"
 #include "video_pipeline.hpp"
 
@@ -157,7 +160,6 @@
 #include <nimrtc/rtp/packet.hpp>
 #include <nimrtc/rtp/rtcp.hpp>          // RTCP demux (v1.2.0 M1, F1)
 #include <nimrtc/rtp/timeline.hpp>     // ADR-017 cross-end timeline seam
-#include <nimrtc/audio3a/audio3a.hpp>
 // The video-quality statistics bridge (Phase 4.2 / D2).  The bridge makes
 // the `nimrtc::video_stats` dependency *optional* — the module may be
 // excluded from the build — while keeping the engine's call sites
@@ -252,9 +254,6 @@ struct NimRTCEngine::Impl {
     std::unique_ptr<sdp::Parser>    sdp_parser = std::make_unique<sdp::Parser>();
     std::unique_ptr<sdp::Munger>    sdp_munger = std::make_unique<sdp::Munger>();
 
-    // Concrete fallback classes (when no plugin adapter is registered).
-    std::unique_ptr<audio3a::IAudio3A> audio3a_concrete;
-
     // SRTP / DTLS / Opus — DTLS is now PAL Slice 4 seam-exposed (TPAL-4
     // v0.11.0).  `Impl::dtls` holds a NON-OWNING pointer to
     // `nimrtc::dtls::IDtlsSession` — the OWNING instance lives inside
@@ -322,14 +321,15 @@ struct NimRTCEngine::Impl {
     detail::AudioState   audio_state;
     detail::VideoState   video_state;
 
-    // ---- The video plane's *behaviour* ---------------------------------
+    // ---- The media planes' *behaviour* ---------------------------------
     //
-    // v1.4 plan A1: the video plane's orchestration (the capture device,
-    // the sink, the bitrate controller, the source, the codec, the
-    // receiver / sender / RTX stream and the pipeline callbacks) lives in
-    // `detail::VideoPipeline` (`video_pipeline.hpp`).  It *borrows* the
-    // plugin slots and the state — it owns neither.
+    // v1.4 plan A1 / A2: the video and audio planes' orchestration (the
+    // devices, the codecs, the send / receive paths, the bitrate
+    // controllers) lives in `detail::VideoPipeline` and
+    // `detail::AudioPipeline`.  They *borrow* the plugin slots and the
+    // state — they own neither.
     detail::VideoPipeline video_pipeline;
+    detail::AudioPipeline audio_pipeline;
     detail::InboundState inbound_state;
     detail::SessionState session_state;
     detail::ScratchBuffers scratch;

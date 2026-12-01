@@ -3386,6 +3386,75 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # ---------------------------------------------------------------------------
+# v1.4 plan A2 (ADR-025 Decision 4) - the engine's audio plane.
+#
+# The audio plane's *orchestration* used to live in `engine_media.cpp`,
+# spread across six engine member functions: the subsystem creation
+# (`init_audio_modules()`, ~222 lines), the outbound chain
+# (`send_audio()`, ~357 lines), the receive-side hand-off and the
+# bitrate-adaptation trio.  It now lives in `detail::AudioPipeline`
+# (`src/engine/src/audio_pipeline.hpp`), whose dependencies are
+# *injected*: the plugin slots are borrowed and the engine-level actions
+# arrive as narrow callables.
+#
+# The test drives that collaborator directly - with fakes for the audio
+# plugin seams - because that is the shape it has: a unit-testable
+# object with no engine, no ICE, no DTLS and no crypto behind it.  It
+# asserts one promise per test, so a promise that silently stopped
+# being true fails loudly instead of failing somewhere else.
+#
+# The five judgements the outbound chain makes (the DTLS gate is
+# re-checked on the media path, the payload type is the *negotiated*
+# one, the clock is read *once* per packet, the packet goes into the
+# reused scratch, and both transport paths are present) each have a
+# test of their own.
+#
+# The collaborator's TU is compiled straight into the test (the same
+# shape `test_engine_video_pipeline` uses), and the test compiles the
+# engine's *private* header directory into its include path (L4).
+# ---------------------------------------------------------------------------
+add_executable(test_engine_audio_pipeline
+    test_engine_audio_pipeline.cpp
+    # The TU under test, compiled straight into the test - the
+    # collaborator is engine-private and the test is its unit test.
+    "${CMAKE_SOURCE_DIR}/src/engine/src/audio_pipeline.cpp"
+    # The collaborator's collaborator: the RTP packet builder (the
+    # outbound header + payload serialisation).  It is an engine-private
+    # TU as well, so it is compiled here rather than pulled in from the
+    # engine library (which would drag the whole engine in).
+    "${CMAKE_SOURCE_DIR}/src/engine/src/rtp_packetizer.cpp")
+target_link_libraries(test_engine_audio_pipeline PRIVATE
+    nimrtc::core
+    nimrtc::plugins
+    # The `nimrtc::audio3a` module: the collaborator's TU includes
+    # `<nimrtc/audio3a/audio3a.hpp>` (the concrete 3A types, behind the
+    # type-erased fallback), and the module's headers are needed.
+    nimrtc::audio3a
+    # The RTP module: the collaborator's TU pulls in the engine's
+    # scratch buffers (`engine_scratch.hpp`), and the RTP packet builder
+    # names the concrete `rtp::` types.  The module's headers are
+    # needed; its implementation is not.
+    nimrtc::rtp
+    GTest::gtest_main)
+target_include_directories(test_engine_audio_pipeline PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_engine_audio_pipeline PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_engine_audio_pipeline LENIENT)
+add_test(NAME test_engine_audio_pipeline
+    COMMAND $<TARGET_FILE:test_engine_audio_pipeline>)
+set_tests_properties(test_engine_audio_pipeline PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_engine_audio_pipeline
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()
+
+# ---------------------------------------------------------------------------
 # WP-A (remote-desktop plan A1 / E1) — the decoded-frame delivery-path
 # rule and the frozen capture-capability semantics.
 #

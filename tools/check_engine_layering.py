@@ -308,6 +308,41 @@ VIDEO_CONCENTRATED_SYMBOLS = {
 }
 
 # ---------------------------------------------------------------------------
+# The v1.4 plan A2 rule: the *audio plane's* concrete vocabulary is
+# concentrated in one file.
+# ---------------------------------------------------------------------------
+#
+# The `audio3a` module is on the module-level exemption list, so the
+# engine may include its header anywhere.  That exemption is only
+# honest if the *use* of the module is concentrated the way ADR-025
+# Decision 4 concentrates the RTP vocabulary -- and after the A2 slice
+# it is: the audio plane's orchestration lives in
+# `detail::AudioPipeline`, and the concrete 3A types are named in
+# `audio_pipeline.cpp` only.
+#
+# The A2 slice goes one step further than A1 did on the video side:
+# the collaborator's *header* (`audio_pipeline.hpp`) names **no**
+# concrete module type at all.  The concrete 3A fallback is held as
+# an erased `std::shared_ptr<void>` with a custom deleter, so the
+# header speaks only in the `plugins::I*` seams and in the engine's
+# own state types.  That is what makes the rule below enforceable:
+# the concrete vocabulary has exactly one owner, and that owner is a
+# `.cpp`.
+#
+# The symbols below are the concrete 3A types the engine builds, and
+# the file that owns them.
+AUDIO_CONCENTRATED_SYMBOLS = {
+    # The module's own interface -- the fallback implements it.
+    "audio3a::IAudio3A": ("audio_pipeline.cpp",),
+    # The module's passthrough stub, used as the no-3A fallback.
+    "audio3a::NullAudio3A": ("audio_pipeline.cpp",),
+    # The 3A configuration.
+    "audio3a::Config": ("audio_pipeline.cpp",),
+    # The 3A frame, exchanged with the plugin.
+    "audio3a::Frame": ("audio_pipeline.cpp",),
+}
+
+# ---------------------------------------------------------------------------
 # The remediation plan §4.3 (D1) rule: the engine's internal state header
 # must stay under its line budget.
 # ---------------------------------------------------------------------------
@@ -441,6 +476,12 @@ def check_concentration(root: Path) -> list[tuple[Path, int, str, str]]:
                 # match the longer one: `video_frame::VideoFrameBuffer`
                 # must not fire on `video_frame::VideoFrameBufferPool`.
                 # The lookahead is what tells them apart.
+                tail = "" if symbol.endswith("::") else r"(?!\w)"
+                if re.search(re.escape(symbol) + tail, line):
+                    violations.append((path, lineno, symbol, allowed[0]))
+            for symbol, allowed in AUDIO_CONCENTRATED_SYMBOLS.items():
+                if name in allowed:
+                    continue
                 tail = "" if symbol.endswith("::") else r"(?!\w)"
                 if re.search(re.escape(symbol) + tail, line):
                     violations.append((path, lineno, symbol, allowed[0]))
@@ -593,7 +634,9 @@ def report_concentration(root: Path, violations, verbose: bool) -> int:
             "src/engine/src/video_pipeline.cpp.  Route the packet through "
             "the\n`detail::RtpPacketizer` / `detail::RtcpProcessor` / "
             "`detail::VideoPipeline`\ncollaborators instead of naming the "
-            "concrete types here.  See\n"
+            "concrete types here.  The audio plane's concrete 3A\n"
+            "vocabulary is concentrated in src/engine/src/audio_pipeline.cpp.\n"
+            "See\n"
             "docs/adr/ADR-025-sdp-rtp-not-pluggable.md (Decision 4).",
             file=sys.stderr,
         )
@@ -603,7 +646,8 @@ def report_concentration(root: Path, violations, verbose: bool) -> int:
         print("ADR-025 Decision 4 (rtp:: concentration): OK "
               "(the RTP builder is named in rtp_packetizer.cpp only; the "
               "RTCP vocabulary in rtcp_processor.cpp only; the video "
-              "vocabulary in video_pipeline.cpp only)")
+              "vocabulary in video_pipeline.cpp only; the audio 3A "
+              "vocabulary in audio_pipeline.cpp only)")
     return 0
 
 
@@ -858,6 +902,46 @@ def self_test(root: Path) -> int:
         "engine_media.cpp",
         "// the old code used video_frame::VideoFrameLayout directly\n",
         False)
+
+    # ---- The audio plane (v1.4 plan A2) --------------------------------
+    #
+    # The audio plane's concrete 3A vocabulary has one owner:
+    # `audio_pipeline.cpp`.  The collaborator's *header* names none of
+    # it -- the fallback is type-erased behind a `shared_ptr<void>`.
+    check_concentration_case(
+        "the audio pipeline owns the concrete 3A types",
+        "audio_pipeline.cpp",
+        "audio3a::IAudio3A* a = nullptr;\n"
+        "audio3a::NullAudio3A fallback;\n"
+        "audio3a::Config cfg;\n"
+        "audio3a::Frame frame;\n",
+        False)
+
+    # Everywhere else, the concrete 3A vocabulary is a violation -- even
+    # though the `audio3a` module itself is exempt.
+    check_concentration_case(
+        "another engine file naming the concrete 3A interface",
+        "engine_media.cpp",
+        "audio3a::IAudio3A* a = nullptr;\n", True)
+    check_concentration_case(
+        "another engine file naming the 3A fallback",
+        "engine.cpp",
+        "audio3a::NullAudio3A fallback;\n", True)
+    check_concentration_case(
+        "an engine header naming the 3A configuration",
+        "engine_impl.hpp",
+        "    audio3a::Config cfg;\n", True)
+    check_concentration_case(
+        "another engine file naming the 3A frame",
+        "engine_audio_frames.cpp",
+        "audio3a::Frame frame;\n", True)
+
+    # A mention in a *comment* is not a use -- the same rule the RTP
+    # and video sides follow.
+    check_concentration_case(
+        "a comment naming the concrete 3A interface",
+        "engine_media.cpp",
+        "// the old code used audio3a::IAudio3A directly\n", False)
 
     # ---- The §4.3 state-header line budget -----------------------------
     def check_budget_case(name: str, body: str, expect_violation: bool,

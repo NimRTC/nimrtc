@@ -323,6 +323,69 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   See `specs/slices/v1-video-pipeline-collaborator.md`.
 
+- **The audio plane now has one named owner (v1.4 plan A2, ADR-025
+  Decision 4).**
+  The audio plane's *orchestration* was spread across **six** engine
+  member functions in `engine_media.cpp` — the subsystem creation
+  (`init_audio_modules()`, ~222 lines), the outbound chain
+  (`send_audio()`, ~357 lines), the receive-side hand-off
+  (`on_audio_frame_decoded()`), the bitrate-adaptation trio and the
+  per-stream statistics — with no single place where the plane's
+  behaviour could be read, and no way to test it without standing up a
+  whole `NimRTCEngine` (which needs ICE, DTLS and SRTP).
+
+  What landed:
+
+  - **`nimrtc::engine::detail::AudioPipeline`** — a private
+    collaborator that owns the audio plane's *behaviour*.  The old
+    bodies are now **three** subsystem methods
+    (`init_3a()` / `init_codec()` / `init_receiver()`), the outbound
+    chain (`outbound_gate_open()` / `process_capture()` /
+    `emit_frame()` / `protect_and_send()`), the receive hand-off
+    (`on_frame_decoded()`), the bitrate adaptation
+    (`resolve_bitrate_ceiling()` / `maybe_update_bitrate()` /
+    `apply_bitrate()`) and the statistics projection
+    (`append_stream_stats()`).
+
+  - **The collaborator's header names no concrete module type.**  The
+    concrete 3A fallback (`audio3a::NullAudio3A`) travels *type-erased*
+    behind a `std::shared_ptr<void>` with a custom deleter, so
+    `audio_pipeline.hpp` speaks only in the `plugins::I*` seams and in
+    the engine's own state types.  The concrete types are named in
+    `audio_pipeline.cpp` — and only there.
+
+  - **The state is borrowed, not copied.**  `detail::AudioState` keeps
+    owning the audio plane's state; the collaborator holds a pointer to
+    it.  The adaptive-bitrate state is borrowed the same way: the
+    three members live in the engine's own private header, so the
+    collaborator drives them *in place* rather than keeping a second
+    copy.  Two owners of one bitrate is exactly the class of bug the
+    borrowed-state discipline exists to prevent.
+
+  - **A new guard rule.**  `tools/check_engine_layering.py` gained an
+    *audio* symbol-concentration table
+    (`AUDIO_CONCENTRATED_SYMBOLS`): the concrete `audio3a::` vocabulary
+    may be named in `audio_pipeline.cpp` only.  The rule runs
+    **alongside** the video one added by A1 — neither replaces the
+    other — and the guard's self-test proves both can still go red.
+
+  - **A unit test for the plane.**  `tests/test_engine_audio_pipeline.cpp`
+    drives the collaborator directly, with fakes for the audio plugin
+    seams — no engine, no ICE, no DTLS, no crypto behind it.  Each
+    of the outbound chain's five load-bearing judgements (the DTLS gate
+    re-checked on the media path, the *negotiated* payload type, the
+    clock read *once* per packet, the reused scratch, both transport
+    paths) has a test of its own.
+
+  **This is a move, not a feature.**  The wire format, the codec
+  parameters, the DTX behaviour, the 3A chain, the bitrate-adaptation
+  strategy, the absolute-send-time semantics and every statistics
+  counter are **unchanged** — the full `ctest` suite is the
+  equivalence check.  **No public API changed**: the collaborator is
+  private, and every `NIMRTC_API_*` signature is exactly as it was.
+
+  See `specs/slices/v1-audio-pipeline-collaborator.md`.
+
 ### Fixed
 
 - **The engine's outbound RTCP could put the wrong bytes on the wire,

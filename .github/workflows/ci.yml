@@ -1055,6 +1055,17 @@ jobs:
       - name: Run the video-pipeline acceptance
         run: node --test tests/acceptance/v1-video-pipeline-collaborator/acceptance.test.cjs
 
+      # v1.4 plan A2: the `AudioPipeline` collaborator's acceptance file.
+      # The audio plane's orchestration moved out of six engine member
+      # functions into a named collaborator, and the acceptance file
+      # pins that the engine-side functions are forwarders, that the
+      # five load-bearing judgements of the outbound chain survived the
+      # move, that the public API did not move, and that the guard that
+      # keeps the audio vocabulary concentrated in one file can still
+      # go red.
+      - name: Run the audio-pipeline acceptance
+        run: node --test tests/acceptance/v1-audio-pipeline-collaborator/acceptance.test.cjs
+
       # v1.3 plan Q5: the impaired-soak recorder is the thing that
       # decides whether a 24 h run counts as evidence, so it has to be
       # able to fail.  The self-test pins the three verdicts (PASS /

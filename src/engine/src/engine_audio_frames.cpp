@@ -1,11 +1,16 @@
 /**
  * @file src/engine/src/engine_audio_frames.cpp
- * @brief The detailed audio-frame delivery path (v1.2.0, audio pipeline
+ * @brief The audio plane's **frame query face** (v1.2.0, audio pipeline
  *        WP-10, spec E-1 / E-2 / E-4).
  *
- * The *legacy* PCM tap and the 3A render stage live in
- * `engine_media.cpp` (`NimRTCEngine::on_audio_frame_decoded`); this file
- * carries the two things that came with the P1 public SDK:
+ * ## What this file is, and what it is not
+ *
+ * This file is *not* the audio plane's orchestration.  Since the v1.4
+ * plan's **A2** slice, the audio plane's *behaviour* — the 3A / codec /
+ * receive-pipeline creation, the outbound chain, the bitrate
+ * adaptation and the receive-side hand-off — lives in
+ * `detail::AudioPipeline` (`audio_pipeline.cpp`).  This file carries the
+ * two things that came with the P1 public SDK:
  *
  *   1. `deliver_audio_frame_info()` — builds the `AudioFrameInfo` the
  *      host receives through `set_on_audio_frame_info()` and fires it.
@@ -16,6 +21,19 @@
  *   2. `remote_audio_format()` — the negotiated format of the inbound
  *      audio stream, once the remote description has been processed
  *      (spec E-4).
+ *
+ * ## Why they stayed here (the slice's Option X)
+ *
+ * Both functions are **pure queries**: they read the state, fill a
+ * result and return.  They do not decide what to call or when — which
+ * is what "orchestration" means.  `deliver_audio_frame_info()` also
+ * touches `AudioFrameInfo`, a *public SDK type*, so moving its
+ * implementation would have required an extra audit of the public
+ * surface's behaviour for no gain.
+ *
+ * The line the A2 slice drew is therefore: **the behaviour belongs to
+ * `AudioPipeline`, the state belongs to `AudioState`** — and these two
+ * functions read the state, so they stay on the query side of the line.
  */
 #include "engine_impl.hpp"
 

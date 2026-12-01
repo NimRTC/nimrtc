@@ -118,6 +118,34 @@ NimRTCEngine::NimRTCEngine(EngineConfig config)
         vp.set_sink_backend(video_sink_backend_);
         vp.set_sink_backend_reason(video_sink_backend_reason_);
     }
+    // v1.4 plan A2: the same shape for the audio plane — the audio
+    // plane's collaborator (`detail::AudioPipeline`) borrows the engine's
+    // audio plugin slots and drives the engine's own adaptive-bitrate
+    // state in place.  The slots are bound **here**, in the constructor,
+    // for the same reason the video plane's are: the public header cannot
+    // change in this slice, and a slot bound only at open() time would
+    // be unbound on the paths that run before open().
+    //
+    // The engine-level *hooks* are bound separately, at open() time —
+    // see `init_audio_modules()` in `engine_media.cpp`.
+    {
+        auto& ap = impl_->audio_pipeline;
+
+        // ---- The borrowed state -----------------------------------------
+        ap.set_state(impl_->audio_state);
+        ap.set_scratch(impl_->scratch);
+        ap.set_config(config_);
+
+        // ---- The borrowed plugin slots -----------------------------------
+        ap.set_3a(audio3a_plugin_);
+        ap.set_codec(codec_plugin_);
+        ap.set_receiver(audio_receiver_);
+
+        // ---- The borrowed adaptive-bitrate state ------------------------
+        ap.set_bitrate_state(&audio_bitrate_current_bps_,
+                             &audio_bitrate_ceiling_bps_,
+                             &audio_bitrate_last_step_);
+    }
     // Phase 3: the ref-frame registry is a fixed-size open-addressed
     // table.  It is sized once (in the table's own constructor) so that
     // recording a frame never allocates (the old `std::map` +
@@ -536,7 +564,10 @@ void NimRTCEngine::close() noexcept {
         audio_receiver_.reset();
     }
     audio3a_plugin_.reset();
-    impl_->audio3a_concrete.reset();
+    // v1.4 plan A2: the concrete 3A fallback (the `audio3a::NullAudio3A`
+    // the collaborator created when no 3A plugin was registered) is the
+    // *collaborator's* own resource, so it is released here.
+    impl_->audio_pipeline.release_fallback();
     codec_plugin_.reset();
     impl_->srtp.reset();
     // ---- The data channels the host opened (plan Track S / S6) --------

@@ -63,6 +63,18 @@ set(NIMRTC_DTLS_CERT_STAGING_DIR
     "${CMAKE_SOURCE_DIR}/tests/wolfssl_dtls/certs"
     CACHE INTERNAL "The generated DTLS certificate directory")
 
+# The staging helper's own path.
+#
+# `CMAKE_CURRENT_LIST_DIR` is NOT usable inside a function body: it
+# evaluates to the *caller's* directory there, not to the directory of
+# the file that defines the function, and the build then looks for the
+# script under `examples/NimRTCStageCerts.cmake` and dies with "Not a
+# file".  It is captured here, at include time, when it still means
+# "the directory of THIS file", in the enclosing scope so the function
+# bodies below see it.
+set(_nimrtc_stage_certs_script
+    "${CMAKE_CURRENT_LIST_DIR}/NimRTCStageCerts.cmake")
+
 # -----------------------------------------------------------------------------
 # nimrtc_generate_dtls_certs()
 #
@@ -253,14 +265,10 @@ function(nimrtc_stage_dtls_certs target)
     endif()
 
     add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-            "$<TARGET_FILE_DIR:${target}>/certs"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${NIMRTC_DTLS_CERT_STAGING_DIR}/server-ecc.pem"
-            "$<TARGET_FILE_DIR:${target}>/certs/server-ecc.pem"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${NIMRTC_DTLS_CERT_STAGING_DIR}/ecc-key.pem"
-            "$<TARGET_FILE_DIR:${target}>/certs/ecc-key.pem"
+        COMMAND ${CMAKE_COMMAND}
+            "-DNIMRTC_CERT_SRC=${NIMRTC_DTLS_CERT_STAGING_DIR}"
+            "-DNIMRTC_CERT_DST=$<TARGET_FILE_DIR:${target}>/certs"
+            -P "${_nimrtc_stage_certs_script}"
         COMMENT "Staging the Chrome-friendly DTLS certificate for ${target}"
         VERBATIM)
 endfunction()

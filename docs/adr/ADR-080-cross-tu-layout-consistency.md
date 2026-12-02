@@ -196,6 +196,35 @@ void compute_video_stream_shares(
 6. `tools/check_engine_layering.py` 通过（收窄后 include 变少，不会更差）；
 7. 公共头 `src/engine/include/nimrtc/engine/engine.hpp` 的 diff **为空**。
 
+## 修订（A3 之后，2026-11-30）
+
+**本 ADR 的决策一、决策二、决策三、决策四全部仍然成立** —— 它们治的是
+「条件编译宏的布局传染」，那个病灶与 XR / TMMBR 状态归谁管无关。
+
+但**决策二里那段示例签名**已被 A3（`v1-rtcp-processor-collaborator`，
+PR #201，2026-11-30）取代，因为 `detail::XrState` **这个类型本身不存在了**：
+
+| 决策二原文 | A3 之后 |
+|---|---|
+| `detail::XrState& xr`（`update_pacing_rates`） | `std::uint32_t peer_tmmbr_limit_bps` |
+| `detail::XrState& xr`（`compute_video_stream_shares`） | `std::uint32_t peer_tmmbr_limit_bps` |
+
+**原因**：A3 把 XR / TMMBR 状态整体搬进了 RTCP 平面协作者 `RtcpProcessor`，
+并删除了 `src/engine/src/engine_xr_state.hpp`。实测节奏逻辑**只需要**
+`XrState` 里的**一个**字段（`peer_tmmbr_limit_bps`），所以这个接缝
+**收窄成了一个纯标量** —— 这与本 ADR 决策二的**方向一致**（契约面只收它
+真正需要的东西，不牵连跨 TU 的状态对象），只是比初稿更窄。
+
+**决策三也相应收窄**：`transport_manager.hpp` 不再需要 `engine_xr_state.hpp`，
+只需 `video_stream_set.hpp` / `engine_rate_window.hpp` 两个无条件编译的头。
+
+**为什么不把 `XrState` 恢复成一个独立 owner**：那会把同一个协议的 XR / TMMBR
+状态劈成两个 owner —— 正是 A3 要消除的缺陷；而 A3 的验收套件
+（`tests/acceptance/v1-rtcp-processor-collaborator`，**在 CI 里跑**）判据 6
+断言 `src/engine/src/engine_xr_state.hpp` **不存在**。
+
+详见 `specs/slices/v1-transport-manager-pacing.md` §实施发现。
+
 ## 遗留
 
 **A4b4 worktree 里留着调试代码**（`[dbg-tm]` / `[dbg]` 标记的 `fprintf`，

@@ -89,6 +89,20 @@ endif()
 set(_nimrtc_wolfssl_cert_dir
     "${CMAKE_SOURCE_DIR}/tests/wolfssl_dtls/certs")
 
+# The staging helper's own path.
+#
+# `CMAKE_CURRENT_LIST_DIR` is NOT usable here: inside a function body it
+# evaluates to the *caller's* directory (the one whose CMakeLists.txt
+# called the function), not to the directory of the file that defines
+# the function.  The build then looks for the script under
+# `tests/NimRTCStageCerts.cmake` and the build dies with "Not a file".
+#
+# `CMAKE_CURRENT_LIST_DIR` is captured here, at include time, when it
+# still means "the directory of THIS file".  The capture is done in the
+# enclosing scope so the function body sees it.
+set(_nimrtc_stage_certs_script
+    "${CMAKE_CURRENT_LIST_DIR}/NimRTCStageCerts.cmake")
+
 function(nimrtc_copy_wolfssl_certs target)
     # Guard against double-call (this file may be included multiple times across
     # different test subdirectory includes).
@@ -105,29 +119,38 @@ function(nimrtc_copy_wolfssl_certs target)
     if(TARGET nimrtc_dtls_certs)
         add_dependencies(${target} nimrtc_dtls_certs)
     endif()
-    # POST_BUILD copies the two wolfssl certs into <target-dir>/certs/ at build time.
+    # POST_BUILD stages the two wolfssl certs into <target-dir>/certs/.
+    #
+    # The staging goes through `cmake/NimRTCStageCerts.cmake` rather than
+    # a bare `cmake -E copy_if_different`, because **many** test targets
+    # stage the pair into the **same** destination directory: under
+    # `make -j`, two of those POST_BUILD rules overlap, and
+    # `copy_if_different` unlinks the destination before re-creating it --
+    # so one copy deletes the file the other one just wrote, and the
+    # other's confirming stat comes back ENOENT:
+    #
+    #   Error copying file (if different) from
+    #   ".../tests/wolfssl_dtls/certs/ecc-key.pem" to
+    #   ".../build/tests/certs/": No such file or directory
+    #
+    # The error names the source, so it reads as "the certificate is
+    # missing" when the source was present all along.  The helper copies
+    # to a unique scratch name and renames it into place, which is
+    # atomic and therefore race-free.
     add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-            "$<TARGET_FILE_DIR:${target}>/certs"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${_nimrtc_wolfssl_cert_dir}/server-ecc.pem"
-            "$<TARGET_FILE_DIR:${target}>/certs/"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${_nimrtc_wolfssl_cert_dir}/ecc-key.pem"
-            "$<TARGET_FILE_DIR:${target}>/certs/"
+        COMMAND ${CMAKE_COMMAND}
+            "-DNIMRTC_CERT_SRC=${_nimrtc_wolfssl_cert_dir}"
+            "-DNIMRTC_CERT_DST=$<TARGET_FILE_DIR:${target}>/certs"
+            -P "${_nimrtc_stage_certs_script}"
         # Also seed the CTest working directory (the test-file directory),
         # so `ctest` finds the certs via the relative "certs/server-ecc.pem"
         # lookup.  Only meaningful when the target lives under `<dir>/<cfg>/`
         # (multi-config generators); on a single-config generator the two
         # paths coincide and the second copy is a no-op.
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-            "${CMAKE_CURRENT_BINARY_DIR}/certs"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${_nimrtc_wolfssl_cert_dir}/server-ecc.pem"
-            "${CMAKE_CURRENT_BINARY_DIR}/certs/"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${_nimrtc_wolfssl_cert_dir}/ecc-key.pem"
-            "${CMAKE_CURRENT_BINARY_DIR}/certs/"
+        COMMAND ${CMAKE_COMMAND}
+            "-DNIMRTC_CERT_SRC=${_nimrtc_wolfssl_cert_dir}"
+            "-DNIMRTC_CERT_DST=${CMAKE_CURRENT_BINARY_DIR}/certs"
+            -P "${_nimrtc_stage_certs_script}"
         COMMENT "Copy wolfssl certs to test output directory"
         VERBATIM)
 endfunction()

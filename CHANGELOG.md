@@ -207,6 +207,52 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The DTLS certificate staging rule was a race, and the macOS leg went
+  red on it twice** (2026-11-29 and 2026-12-01 — both failures on the
+  same `ecc-key.pem` copy, on `main`, on a commit that had nothing to
+  do with the certificate).
+  The build stages the certificate pair into the test tree with
+  `cmake -E copy_if_different`, from the POST_BUILD of **every**
+  DTLS-dependent test target — and every one of those targets stages
+  into the **same** destination directory (`build/tests/certs/`, and
+  `build/tests/<config>/certs/`).  So under `make -j` two of those copy
+  rules really do overlap.
+  `copy_if_different` **unlinks the destination and re-creates it**,
+  then re-stats it to confirm the copy landed.  Two concurrent copies of
+  the same file into the same directory therefore interleave:
+  ```
+  copy A: openat(dest)          -> fd
+  copy B: unlink(dest)           <- A's file is gone
+  copy B: openat(dest)          -> fd
+  copy A: stat(dest) -> ENOENT  <- A concludes the copy failed
+  ```
+  and A reports:
+  ```
+  Error copying file (if different) from
+  ".../tests/wolfssl_dtls/certs/ecc-key.pem" to
+  ".../build/tests/certs/": No such file or directory
+  ```
+  The error names the **source**, so the failure reads as "a
+  certificate is missing" when the source was present the whole time
+  and the real cause was that the *other* copy deleted the
+  destination between this copy's write and its check.
+  Staging now goes through `cmake/NimRTCStageCerts.cmake`, which
+  copies to a scratch name nothing else uses and then **renames** it
+  into place: `rename()` replaces the destination atomically, so a
+  concurrent reader sees either the old file or the new one — never a
+  missing one, never a half-written one.
+  `scripts/test_stage_dtls_certs.py` pins the contract by staging the
+  pair **concurrently** and asserting the destination is never missing
+  or half-written — and it also runs the pre-fix strategy on purpose,
+  so "the new code passes" is not the only evidence: the old code has
+  to fail the same test.  It runs in the `windows`, `linux-gcc` and
+  `macos-clang` legs.
+  > The race is **not** macOS-only — the same probe on Windows shows the
+  > destination going missing (1491 observations in 3 s) and half-written
+  > (443 observations for a single 4 MiB copy).  Only the *symptom*
+  > differs: POSIX fails the copy loudly, Windows lets it succeed while
+  > the file is briefly absent.
+
 - **写集边界判据的「签收边界」阶梯认不出只把切片 id 放在 `Refs-Slice:`
   trailer 里的提交 —— A1 的验收因此在 CI 上报假越界**
   （v1-video-pipeline-collaborator，A1；ADR-076）。

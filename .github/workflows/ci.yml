@@ -390,6 +390,25 @@ jobs:
           python -m pip install --upgrade "cryptography<42"
           python scripts/build_dtls_cert.py
 
+      # The staging rule's own contract: staging the pair into a shared
+      # destination directory has to survive several build steps doing it
+      # at the same time.  `cmake -E copy_if_different` does NOT -- it
+      # unlinks the destination before re-creating it, so two concurrent
+      # copies delete each other's output, and the copy that loses its
+      # file fails with
+      # "Error copying file (if different) from .../ecc-key.pem":
+      # No such file or directory.
+      #
+      # The macOS leg hit that on 2026-11-29 and again on 2026-12-01,
+      # both times red on the same `ecc-key.pem` copy, on commits that
+      # had nothing to do with the certificate.  The self-test stages
+      # the pair concurrently and asserts the destination is never
+      # missing or half-written -- and it also runs the pre-fix strategy
+      # on purpose, to prove the race is still there to be caught.
+      - name: Self-test the DTLS certificate staging rule
+        shell: pwsh
+        run: python scripts/test_stage_dtls_certs.py
+
       - name: Configure
         run: cmake --preset debug.msvc -DNIMRTC_BUILD_EXAMPLES=ON -DNIMRTC_VENDORED_WEBRTC_APM=OFF -DNIMRTC_INSTALL=ON -DNIMRTC_PLUGINS_OPENH264=ON -DNIMRTC_PLUGINS_DAV1D=ON
 
@@ -1082,6 +1101,17 @@ jobs:
       - name: Run the video-pipeline acceptance
         run: node --test tests/acceptance/v1-video-pipeline-collaborator/acceptance.test.cjs
 
+      # v1.4 plan A2: the `AudioPipeline` collaborator's acceptance file.
+      # The audio plane's orchestration moved out of `engine_media.cpp`
+      # into a named collaborator, and the acceptance file is what pins
+      # that shape: the collaborator exists and borrows the audio state,
+      # the engine's audio functions are now forwarders, the concrete
+      # 3A vocabulary stays concentrated in one file, the public API did
+      # not move, and the guard that keeps the audio vocabulary
+      # concentrated can still go red.
+      - name: Run the audio-pipeline acceptance
+        run: node --test tests/acceptance/v1-audio-pipeline-collaborator/acceptance.test.cjs
+
       # v1.3 plan Q5: the impaired-soak recorder is the thing that
       # decides whether a 24 h run counts as evidence, so it has to be
       # able to fail.  The self-test pins the three verdicts (PASS /
@@ -1634,6 +1664,24 @@ jobs:
         run: |
           python3 -m pip install --upgrade "cryptography<42"
           python3 scripts/build_dtls_cert.py
+
+      # The staging rule's own contract: staging the pair into a shared
+      # destination directory has to survive several build steps doing it
+      # at the same time.  `cmake -E copy_if_different` does NOT -- it
+      # unlinks the destination before re-creating it, so two concurrent
+      # copies delete each other's output, and the copy that loses its
+      # file fails with
+      # "Error copying file (if different) from .../ecc-key.pem":
+      # No such file or directory.
+      #
+      # The macOS leg hit that on 2026-11-29 and again on 2026-12-01,
+      # both times red on the same `ecc-key.pem` copy, on commits that
+      # had nothing to do with the certificate.  The self-test stages
+      # the pair concurrently and asserts the destination is never
+      # missing or half-written -- and it also runs the pre-fix strategy
+      # on purpose, to prove the race is still there to be caught.
+      - name: Self-test the DTLS certificate staging rule
+        run: python3 scripts/test_stage_dtls_certs.py
 
       - name: Configure
         run: cmake --preset debug -DNIMRTC_BUILD_EXAMPLES=ON -DNIMRTC_VENDORED_WEBRTC_APM=OFF -DNIMRTC_INSTALL=ON -DNIMRTC_PLUGINS_OPENH264=ON -DNIMRTC_PLUGINS_DAV1D=ON
@@ -2454,6 +2502,25 @@ jobs:
         run: |
           python3 -m pip install --upgrade "cryptography<42"
           python3 scripts/build_dtls_cert.py
+
+      # The staging rule's own contract: staging the pair into a shared
+      # destination directory has to survive several build steps doing it
+      # at the same time.  `cmake -E copy_if_different` does NOT -- it
+      # unlinks the destination before re-creating it, so two concurrent
+      # copies delete each other's output, and the copy that loses its
+      # file fails with
+      # "Error copying file (if different) from .../ecc-key.pem":
+      # No such file or directory.
+      #
+      # This is the leg that hit exactly that: 2026-11-29 and again
+      # 2026-12-01, both times red on the same `ecc-key.pem` copy, on
+      # commits that had nothing to do with the certificate.  The
+      # self-test stages the pair concurrently and asserts the
+      # destination is never missing or half-written -- and it also runs
+      # the pre-fix strategy on purpose, to prove the race is still there
+      # to be caught.
+      - name: Self-test the DTLS certificate staging rule
+        run: python3 scripts/test_stage_dtls_certs.py
 
       - name: Configure
         # NIMRTC_INSTALL=ON: the "Install + downstream proof" step below

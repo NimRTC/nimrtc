@@ -233,6 +233,23 @@ void NimRTCEngine::append_transport_stats(TransportStats& out) const noexcept {
             // profile and a different failure mode than a direct one.
             out.relayed = (pair->local.type == "relay") ||
                           (pair->remote.type == "relay");
+
+            // ...but the pair's *labels* are not always the truth about
+            // the path.  When the peer sends its checks through its
+            // relay allocation, the checks arrive from the relay's
+            // transport address; an agent that has not yet learned the
+            // peer's candidate list records that address as a
+            // peer-reflexive candidate.  A peer-reflexive candidate
+            // outranks a relay candidate (RFC 8445 §5.1.2.1), so the
+            // agent can nominate a pair whose two ends both read
+            // "host" while the media still crosses the relay.
+            //
+            // The transport knows where the bytes actually go, so its
+            // answer wins: a path that crosses a relay IS relayed, no
+            // matter how the nominated pair is labelled.
+            if (ice_t_->selected_path_is_relayed()) {
+                out.relayed = true;
+            }
         }
 
         // ---- The gathering phase ------------------------------------------

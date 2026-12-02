@@ -51,11 +51,14 @@ function run(cmd, args, opts = {}) {
     return { status: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
 }
 
-/** 从 summary 行解析出统计：au_tx/au_rx/v_tx/v_rx/c_rx/rc。 */
+/** 从 summary 行解析出统计：au_tx/au_rx/v_tx/v_rx/c_rx/relayed/rc。 */
 function parseSummary(out) {
-    const m = /\[sdk-sample\] summary au_tx=(\d+) au_rx=(\d+) v_tx=(\d+) v_rx=(\d+) c_rx=(\d+) rc=(\d+)/.exec(out);
+    const m = /\[sdk-sample\] summary au_tx=(\d+) au_rx=(\d+) v_tx=(\d+) v_rx=(\d+) c_rx=(\d+) relayed=(\d+) rc=(\d+)/.exec(out);
     if (!m) return null;
-    return { au_tx: +m[1], au_rx: +m[2], v_tx: +m[3], v_rx: +m[4], c_rx: +m[5], rc: +m[6] };
+    return {
+        au_tx: +m[1], au_rx: +m[2], v_tx: +m[3], v_rx: +m[4], c_rx: +m[5],
+        relayed: +m[6], rc: +m[7],
+    };
 }
 
 /** 从 NIMRTC_TURN_URI / _USERNAME / _PASSWORD 解析 TURN 中继接入参数（N5 同款）。 */
@@ -76,7 +79,17 @@ function parseRelayEnv() {
             if (i > 0 && kv.slice(0, i) === 'transport') transport = kv.slice(i + 1);
         }
     }
-    return { scheme, host, port, transport, user, pass };
+    // The trust anchor (ADR-037).  The reference relay is TLS-only with
+    // a self-signed certificate, so the client has to be told which CA
+    // to verify it against -- without this the handshake fails and NO
+    // relay candidate is ever produced.
+    //
+    // It is optional in the *schema* (a relay with a publicly trusted
+    // certificate needs no anchor) but the leg below **requires** it to
+    // exist and to be used: a leg that quietly falls back to the
+    // loopback host candidates proves nothing about the relay.
+    const caFile = process.env.NIMRTC_TURN_CA_FILE || '';
+    return { scheme, host, port, transport, user, pass, caFile };
 }
 
 /** 定位 build/sdk-sample 里的样例可执行文件（多配置 / 单配置都可）。 */
@@ -92,13 +105,52 @@ function resolveSampleExe(buildDir) {
     return path.join(buildDir, 'Debug', 'sdk-sample.exe'); // 让 spawn 用明确的 ENOENT 报错
 }
 
-/** 列出暂存安装树里的 NimRTCConfig.cmake（build/_install/<platform>/...）。 */
+/**
+ * 列出暂存安装树里的 NimRTCConfig.cmake（build/_install/<platform>/...）。
+ *
+ * The install layout differs per platform: Windows puts it under
+ * `lib/cmake/NimRTC/`, and Linux (GNUInstallDirs) may put it under
+ * `lib64/cmake/NimRTC/`.  So the file is *searched for* under each
+ * staged root rather than assumed at one fixed relative path -- a
+ * Linux CI runner that stages into `lib64/` would otherwise report
+ * "no staged install" and skip the leg that is supposed to run.
+ */
 function stagedInstallConfigs() {
     const base = path.join(ROOT, 'build', '_install');
     if (!fs.existsSync(base)) return [];
-    return fs.readdirSync(base)
-        .map((d) => path.join(base, d, 'lib', 'cmake', 'NimRTC', 'NimRTCConfig.cmake'))
-        .filter((p) => fs.existsSync(p));
+    const found = [];
+    for (const d of fs.readdirSync(base)) {
+        const root = path.join(base, d);
+        for (const rel of [
+            path.join('lib', 'cmake', 'NimRTC', 'NimRTCConfig.cmake'),
+            path.join('lib64', 'cmake', 'NimRTC', 'NimRTCConfig.cmake'),
+            path.join('share', 'nimrtc', 'cmake', 'NimRTC', 'NimRTCConfig.cmake'),
+        ]) {
+            const p = path.join(root, rel);
+            if (fs.existsSync(p)) { found.push(p); break; }
+        }
+    }
+    return found;
+}
+
+/**
+ * The staged install root the sample is built against.
+ *
+ * It is the **directory that contains** the NimRTCConfig.cmake's
+ * package dir's parent -- i.e. the install prefix -- not the config
+ * file itself: `find_package(NimRTC ... CONFIG)` is handed the
+ * *prefix* via `CMAKE_PREFIX_PATH`.
+ */
+function stagedInstallRoot() {
+    const configs = stagedInstallConfigs();
+    if (!configs.length) return null;
+    // .../lib[/64]/cmake/NimRTC/NimRTCConfig.cmake -> the prefix is
+    // three levels up from the package dir's parent.
+    const cfg = configs[0];
+    const pkgDir = path.dirname(cfg);            // .../cmake/NimRTC
+    const cmakeDir = path.dirname(pkgDir);        // .../cmake
+    const libDir = path.dirname(cmakeDir);        // .../lib
+    return path.dirname(libDir);                  // the prefix
 }
 
 // ---------------------------------------------------------------------------
@@ -128,6 +180,21 @@ function blockedReason() {
         reasons.push('install-tree: the staged NimRTCConfig.cmake chains neither '
             + 'nimrtc_nvcodec nor nimrtc_vendor_openh264_* (nor d3d11/dxgi), so a '
             + 'video host cannot link nimrtc::engine — 31 LNK2019 (ZELTO_QUESTION 2026-11-25)');
+    }
+
+    // 缺口 C：runner 上必须**真的**有中继可指。  执行腿要证明的是
+    // 「通话穿过 TLS-only 的 TURN 中继」，所以它需要一套真中继的接入
+    // 参数（URI + 凭据 + 信任锚）。  没有中继的 runner（Windows 的
+    // hosted runner 没有 coturn，Linux 的普通 runner 也一样）**必须
+    // 条件跳过并点名**，而不是让断言在半路炸掉、或者更糟——悄悄走回环
+    // 候选、把「引擎管道通」当成「过了中继」。
+    if (!process.env.NIMRTC_TURN_URI || !process.env.NIMRTC_TURN_USERNAME
+        || !process.env.NIMRTC_TURN_PASSWORD || !process.env.NIMRTC_TURN_CA_FILE) {
+        reasons.push('TURN/TLS: this runner has no TLS-only TURN relay to point at '
+            + '(NIMRTC_TURN_URI / NIMRTC_TURN_USERNAME / NIMRTC_TURN_PASSWORD / '
+            + 'NIMRTC_TURN_CA_FILE are not all set) — the execution leg proves '
+            + '"the call traverses a TLS-only relay" (判据 25), which cannot be '
+            + 'proved without one');
     }
 
     return reasons.join(' | ');
@@ -241,25 +308,66 @@ test('判据 21-23：CI 有行数预算、自检、两个进程通话三步（�
     assert.match(ci,
         /- name: SDK sample -- two-process call behind the TLS relay\s+run: node --test tests\/acceptance\/v1-sdk-sample\/acceptance\.test\.cjs/,
         'CI 缺「两个进程通话」步（判据 23）');
+
+    // 判据 23 的**实质**：那条腿必须真的**指着一个 TLS-only 中继**跑，
+    // 否则它在没有中继的 runner 上只能跳过 —— 跳过的腿证明不了
+    // 「通话穿过中继」。  所以 CI 里必须有一处**真的**把中继拉起来：
+    // 那一步要装 coturn、生成证书与信任锚、并把 TURN 接入参数导进
+    // 验收进程的环境。
+    assert.match(ci,
+        /- name: SDK sample -- two-process call behind a real TLS-only relay[\s\S]*?apt-get install -y coturn/,
+        'CI 必须有一处真的拉起 TLS-only 中继来跑这条腿（判据 23）');
+    assert.match(ci,
+        /- name: SDK sample -- two-process call behind a real TLS-only relay[\s\S]*?gen-certs\.sh/,
+        '拉中继的腿必须生成证书与信任锚（没有信任锚就没有 TLS 校验）');
+    assert.match(ci,
+        /- name: SDK sample -- two-process call behind a real TLS-only relay[\s\S]*?NIMRTC_TURN_URI="turns:/,
+        '拉中继的腿必须把 TURN 接入参数导进验收进程的环境');
 });
 
 // ---------------------------------------------------------------------------
 // 四、执行腿（验收标准 24-27）—— 被引擎缺口阻塞时条件跳过，永不静默 PASS
 // ---------------------------------------------------------------------------
+//
+// `skip: blockedReason() || undefined` and not just `skip: blockedReason()`.
+//
+// Node's test runner treats the *presence* of the `skip` key as "skip
+// this test", not the truthiness of its value: with `skip: ''` the test
+// body still RUNS (the two processes really do start, really do call,
+// and every assertion really is evaluated) -- but the runner reports
+// the result as `# SKIP`, so the leg is never counted as a PASS.
+//
+// That is the worst of both worlds for this leg.  The honest rule the
+// slice sets is "a blocked leg is SKIPPED, never PASS" -- but the
+// inverse also has to hold: a leg that actually ran and actually
+// asserted must be reported as a PASS, or the green run is invisible
+// and the next reader cannot tell "the engine gaps are still open"
+// from "the leg ran and passed".  `|| undefined` makes the key absent
+// when there is no reason, which is the only form Node treats as "do
+// not skip".
 test('判据 24-27：执行腿 —— 起两个进程过 TLS-only TURN 中继，控制消息双向；没设备只 SKIPPED 永不 PASS',
-    { skip: blockedReason(), timeout: 600000 }, async () => {
+    { skip: blockedReason() || undefined, timeout: 600000 }, async () => {
         // 1) 构建样例：独立工程，指向暂存安装树（spec §五）。
-        const installRoot = path.join(ROOT, 'build', '_install', fs.readdirSync(
-            path.join(ROOT, 'build', '_install'))[0]);
+        const installRoot = stagedInstallRoot();
+        assert.ok(installRoot, '找不到暂存安装树（build/_install/<platform>/...）');
         const sampleBuild = path.join(ROOT, 'build', 'sdk-sample');
-        const cfgCmd = run('cmake', [
+        const cfgArgs = [
             '-S', path.join(ROOT, 'examples', 'sdk-sample'),
             '-B', sampleBuild,
             `-DCMAKE_PREFIX_PATH=${installRoot}`,
-            '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL',
-        ]);
+        ];
+        // The dynamic-CRT flag is a Windows/MSVC concern; on Linux the
+        // engine bundle is built with the default runtime and the flag
+        // is meaningless.
+        if (process.platform === 'win32') cfgArgs.push('-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL');
+        const cfgCmd = run('cmake', cfgArgs);
         assert.equal(cfgCmd.status, 0, `cmake 配置样例失败：\n${cfgCmd.out}`);
-        const buildCmd = run('cmake', ['--build', sampleBuild, '--config', 'Debug']);
+        const buildArgs = ['--build', sampleBuild];
+        // `--config` is a multi-config-generator flag (MSVC); a
+        // single-config generator (Ninja / Makefiles on Linux) takes
+        // the build type from the cache and rejects the flag.
+        if (process.platform === 'win32') buildArgs.push('--config', 'Debug');
+        const buildCmd = run('cmake', buildArgs);
         assert.equal(buildCmd.status, 0, `cmake 构建样例失败：\n${buildCmd.out}`);
         const exe = resolveSampleExe(sampleBuild);
         assert.ok(fs.existsSync(exe), `样例可执行文件不存在：${exe}`);
@@ -271,6 +379,20 @@ test('判据 24-27：执行腿 —— 起两个进程过 TLS-only TURN 中继，
         assert.equal(turn.scheme, 'turns', '必须过 TLS-only 的 TURN 中继，不是明文 TCP（判据 25）');
         assert.equal(turn.transport, 'tcp', 'TURN URI 必须显式 transport=tcp（TLS 之上）');
 
+        // The trust anchor.  The reference relay is TLS-only with a
+        // self-signed certificate (ADR-027 Decision 4), so the client
+        // must be given the CA to verify it against -- the engine's
+        // trust seam (ADR-037) exposes exactly that (`turn_tls_ca_file`).
+        //
+        // **This is not optional.**  Without the anchor the handshake
+        // fails with `certificate verify failed`, no relay candidate is
+        // ever produced, and the two processes still complete the call
+        // over the **loopback host candidates**.  The leg would then go
+        // green while proving nothing about the relay -- which is
+        // exactly the claim (判据 25) this leg exists to make.
+        assert.ok(turn.caFile && fs.existsSync(turn.caFile),
+            `需要中继的信任锚（NIMRTC_TURN_CA_FILE），且文件必须存在：${turn.caFile || '(未设置)'}`);
+
         // 3) 起两个进程，中间一个信令桥把新行分隔 JSON 双向转发。
         const sampleArgs = (role) => [
             '--role', role,
@@ -278,6 +400,7 @@ test('判据 24-27：执行腿 —— 起两个进程过 TLS-only TURN 中继，
             '--turn-port', String(turn.port),
             '--turn-user', turn.user,
             '--turn-pass', turn.pass,
+            '--turn-ca', turn.caFile,
         ];
         const caller = spawn(exe, sampleArgs('caller'), { stdio: ['pipe', 'pipe', 'pipe'] });
         const callee = spawn(exe, sampleArgs('callee'), { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -286,6 +409,55 @@ test('判据 24-27：执行腿 —— 起两个进程过 TLS-only TURN 中继，
         let calleeErr = '';
         caller.stderr.on('data', (d) => { callerErr += d; });
         callee.stderr.on('data', (d) => { calleeErr += d; });
+        // A closed peer stdin is an EPIPE on our side; the 'error' event
+        // must be handled or Node turns it into an uncaught exception.
+        caller.stdin.on('error', () => {});
+        callee.stdin.on('error', () => {});
+
+        // The simulated NAT (spec §二: 「同一台机器上，模拟 NAT」).
+        //
+        // Both processes run on this host, so their **host** candidates
+        // (127.0.0.1) are mutually reachable without ever touching the
+        // relay -- and ICE, doing its job, prefers the direct pair
+        // (relay candidates have the lowest priority by RFC 8445
+        // §5.1.2.2).  The call would therefore be established over
+        // loopback and `stats().transport.relayed` would be 0 -- the
+        // leg would go green while proving nothing about the relay.
+        //
+        // So the bridge does what a NAT does: it **hides** the
+        // candidates a host behind a NAT cannot offer, i.e. everything
+        // except the relay ones.  Only the `typ relay` candidates
+        // survive, and the only pair that can be formed is a relayed
+        // one -- the call *must* traverse the TLS-only TURN server.
+        //
+        // The same filtering is applied to the SDP (the candidates are
+        // also embedded there), because a peer that still learns the
+        // host candidate from the offer would form the direct pair
+        // again.
+        const natKeepsRelayOnly = (line) => {
+            if (line.includes('"candidate"')) {
+                // A trickled candidate line: keep it only if it is a relay.
+                return /typ relay/.test(line) ? line : null;
+            }
+            if (line.includes('"sdp"')) {
+                // The SDP carries its own `a=candidate:` lines.  Strip the
+                // ones a NAT would hide, keeping the media sections and
+                // the ICE credentials intact.
+                try {
+                    const msg = JSON.parse(line);
+                    const sdp = String(msg.sdp);
+                    const kept = sdp.split(/\r\n|\n/).filter(
+                        (l) => !/^a=candidate:/.test(l) || /typ relay/.test(l));
+                    msg.sdp = kept.join('\r\n');
+                    return JSON.stringify(msg);
+                } catch {
+                    // A line we cannot parse is forwarded unchanged; the
+                    // peer's own parser is the one that judges it.
+                    return line;
+                }
+            }
+            return line;
+        };
 
         const forwardLines = (from, to) => {
             let buf = '';
@@ -293,9 +465,24 @@ test('判据 24-27：执行腿 —— 起两个进程过 TLS-only TURN 中继，
                 buf += chunk;
                 let idx;
                 while ((idx = buf.indexOf('\n')) >= 0) {
-                    const line = buf.slice(0, idx).trim();
+                    const raw = buf.slice(0, idx).trim();
                     buf = buf.slice(idx + 1);
-                    if (line) to.stdin.write(`${line}\n`);
+                    if (!raw) continue;
+                    const line = natKeepsRelayOnly(raw);
+                    if (line === null) continue;   // hidden by the NAT
+                    // The peer may already have exited (the call has a fixed
+                    // 10 s lifetime, and the two processes do not stop at the
+                    // same instant).  Writing into its closed stdin raises
+                    // EPIPE, which surfaces as an unhandled 'error' event on
+                    // the socket and fails the whole test -- not the leg we
+                    // care about.  A line we cannot deliver any more is a
+                    // fact about the call's teardown, not a defect, so the
+                    // write is guarded and the peer exit code is what the
+                    // assertions below judge.
+                    if (to.stdin.destroyed || to.stdin.writableEnded) continue;
+                    to.stdin.write(`${line}\n`, (err) => {
+                        if (err) { /* peer already gone -- see above */ }
+                    });
                 }
             });
         };
@@ -319,6 +506,25 @@ test('判据 24-27：执行腿 —— 起两个进程过 TLS-only TURN 中继，
         assert.ok(ss.au_rx > 0 && ss.v_rx > 0, 'callee 必须收到音频+视频（引擎管道通）');
         assert.ok(cs.c_rx >= 1 && ss.c_rx >= 1,
             '控制消息必须双向可达（判据 26）：caller 收 ping，callee 收 pong');
+
+        // 判据 25 的**实质**部分：通话必须真的**经过中继**。
+        //
+        // 「配置了 TURN/TLS 中继」不等于「通话走了中继」。  两个进程在
+        // 同一台机器上，host 候选（127.0.0.1）永远可达 —— 所以即使
+        // TURN 握手失败、根本没有 relay 候选，通话**照样成立**，腿
+        // 照样绿。那样绿的是「引擎管道通」，不是「穿过 TLS-only 中继」。
+        //
+        // `stats().transport.relayed` 是引擎自己算出来的判据：被选中的
+        // ICE pair 的任一端是 `relay` 类型。它是这里唯一能区分
+        // 「过了中继」和「走了回环」的读数。
+        assert.equal(ss.relayed, 1,
+            `callee 的选中路径不是中继（relayed=${ss.relayed}）—— 通话没有穿过 TLS-only 的 `
+            + 'TURN 中继，判据 25 未被证明。\n'
+            + `caller stderr:\n${callerErr}\ncallee stderr:\n${calleeErr}`);
+        assert.equal(cs.relayed, 1,
+            `caller 的选中路径不是中继（relayed=${cs.relayed}）—— 通话没有穿过 TLS-only 的 `
+            + 'TURN 中继，判据 25 未被证明。\n'
+            + `caller stderr:\n${callerErr}\ncallee stderr:\n${calleeErr}`);
     });
 
 test('判据 27 + 阻塞诚实性：没设备时采集/渲染只 SKIPPED 永不 PASS；执行腿阻塞时点名缺口', () => {

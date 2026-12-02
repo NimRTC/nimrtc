@@ -149,6 +149,29 @@ struct SessionState {
     TurnCredentialsState turn_credentials;
     bool has_static_turn_server = false;
 
+    // ---- The peer's ICE description, applied before the agent gathers ----
+    //
+    // RFC 8445 §6.1.2: the OFFERER is controlling, the ANSWERER is
+    // controlled.  libjuice decides the role from what it knows when
+    // `juice_gather_candidates()` runs: an agent that has no remote
+    // description yet assumes CONTROLLING (agent.c
+    // `agent_gather_candidates`), and only a remote description that is
+    // installed *before* gathering puts it in CONTROLLED.
+    //
+    // So the answerer has to hand the offerer's credentials over BEFORE
+    // its ICE agent starts gathering.  `set_remote_ice()` may be called
+    // before `pre_open()` -- at that point the ICE transport does not
+    // exist yet -- so the block is parked here and applied by
+    // `init_transport_session()` the moment the transport becomes
+    // reachable, still before `open()` triggers gathering.
+    //
+    // Without this, both sides gather as CONTROLLING, libjuice logs
+    // "ICE role conflict (both controlling)", and each side nominates its
+    // own winner.  That is not cosmetic: the two agents then disagree
+    // about which path is live, and the *sending* side may report a
+    // host<->host pair while the media actually crosses the relay.
+    std::string pending_remote_ice;
+
     // ---- Path change -> report (v1.4 N8, additive) -----------------------
     // The ledger and the flat `Stats` projection for "the last time the
     // path changed".  `path_change` holds the pair the engine was on

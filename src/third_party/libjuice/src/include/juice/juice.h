@@ -246,6 +246,27 @@ JUICE_EXPORT int juice_get_selected_candidates(juice_agent_t *agent, char *local
                                                char *remote, size_t remote_size);
 JUICE_EXPORT int juice_get_selected_addresses(juice_agent_t *agent, char *local, size_t local_size,
                                               char *remote, size_t remote_size);
+
+/** Does the live send path cross a TURN relay?
+ *
+ *  This is NOT the same question as "does the selected pair name a relay
+ *  candidate at either end".  The pair is what the agent nominated; the
+ *  path is where the bytes actually go.
+ *
+ *  They diverge when the peer sends its connectivity checks through its
+ *  relay allocation: the checks arrive from the relay's transport
+ *  address, and an agent that has not yet learned the peer's candidate
+ *  list records that address as a peer-reflexive candidate.  A
+ *  peer-reflexive candidate outranks a relay candidate (RFC 8445
+ *  §5.1.2.1), so the agent may nominate a pair whose two ends are both
+ *  typed "host" while the media still crosses the relay.
+ *
+ *  This function answers about the path: it reports whether the entry
+ *  that carries the traffic goes out through a relay allocation.
+ *
+ *  @return 1 if the live path is relayed, 0 if it is direct, and a
+ *          negative value on error. */
+JUICE_EXPORT int juice_is_selected_path_relayed(juice_agent_t *agent);
 JUICE_EXPORT int juice_set_local_ice_attributes(juice_agent_t *agent, const char *ufrag, const char *pwd);
 JUICE_EXPORT const char *juice_state_to_string(juice_state_t state);
 JUICE_EXPORT juice_turn_failure_t juice_get_turn_failure(juice_agent_t *agent);

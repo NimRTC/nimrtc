@@ -64,6 +64,7 @@ Write an ADR when a decision:
 | [ADR-081](ADR-081-sm4-gcm-srtp-profile.md) | SM4-GCM SRTP 保护 profile（PRF / tag 长度 / seam id / 线格式 id） | v1.4 (A6/A7/A8) |
 | [ADR-082](ADR-082-dtls-use-srtp-negotiation-and-gmssl-patch-carrier.md) | DTLS-SRTP profile 协商走自研 `use_srtp` 扩展，GmSSL 改动以版本化补丁承载，A8 拆成 A8a / A8b | v1.4 (A8a/A8b) |
 | [ADR-083](ADR-083-video-bitrate-config.md) | 编码器码率可配置（`EngineConfig::video_bitrate_bps`）—— 消除 B1 能力检查里硬编码的 1 Mbps 探针 | v1.4 (A1 审计修复) |
+| [ADR-084](ADR-084-install-tree-link-order.md) | 安装树的链接顺序：平铺静态链按模块依赖图的拓扑序排列（提供者在消费者之后），并显式分开 Apple / Unix 的系统库分支 | v1.4 (打包层) |
 
 ### Reserved numbers
 

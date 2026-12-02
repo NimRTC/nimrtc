@@ -1,0 +1,31 @@
+{
+  "record": "nimrtc-device-call-evidence/1",
+  "role": "caller",
+  "peer": "127.0.0.1:9000",
+  "turn_host": "turn.nimrtc.local",
+  "turn_port": 5349,
+  "turn_transport": "tls",
+  "turn_tls_server_name": "turn.nimrtc.local",
+  "turn_tls_verify_peer": true,
+  "ice_state": "completed",
+  "connected": true,
+  "relayed": true,
+  "rtt_ms": 0,
+  "ice_relay_candidates": 1,
+  "ice_host_candidates": 1,
+  "control_rx": 0,
+  "selected_pair": {"local": "host:172.25.80.1:56897", "remote": "host:10.90.0.2:58834"},
+  "audio_frames_sent": 735,
+  "audio_frames_received": 0,
+  "video_frames_sent": 2,
+  "video_frames_received": 0,
+  "devices": {
+    "screen_capture": {"verdict": "PASS", "backend": "auto", "frames_captured": 2, "bytes_copied": 16588800},
+    "microphone": {"verdict": "PASS", "backend": "auto", "device_id": "portaudio:27", "frames_pumped": 1127, "pump_errors": 747},
+    "camera": {"verdict": "SKIPPED", "reason": "no camera hardware on this host; the D3 default device policy selected the screen-capture backend for the kText content hint"}
+  },
+  "call_states": [
+    {"t_ms": 523, "state": "connecting", "failure": "none", "failure_reason": "", "restart_count": 0, "path_change_reason": ""},
+    {"t_ms": 2170, "state": "connected", "failure": "none", "failure_reason": "", "restart_count": 0, "path_change_reason": ""}
+  ]
+}

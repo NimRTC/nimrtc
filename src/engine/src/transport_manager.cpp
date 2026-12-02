@@ -829,6 +829,34 @@ std::uint32_t TransportManager::init_transport_session(
         ice               = &transport_session().media_stack->ice();
         dtls_session()    = transport_session().media_stack->dtls_weak();
 
+        // ---- The peer's ICE description, applied before gathering -------
+        //
+        // The answerer learns the offerer's ICE credentials before it
+        // opens, and `set_remote_ice()` may have been called before the
+        // transport existed -- in which case the block was parked in the
+        // session state.  Apply it NOW: the ICE transport has been
+        // created but `open()` (which starts candidate gathering) has not
+        // run yet, so libjuice still gets to choose the CONTROLLED role
+        // (RFC 8445 §6.1.2).
+        //
+        // Applying it any later would be too late: libjuice fixes the
+        // role when gathering starts, and two agents that both gather as
+        // CONTROLLING end up nominating different winners -- which is
+        // what made the relayed verdict non-deterministic.
+        if (!state.pending_remote_ice.empty()) {
+            const std::string block = std::move(state.pending_remote_ice);
+            state.pending_remote_ice.clear();
+            if (ice->set_remote_description(block) != plugins::kOk) {
+                core::log::Logger::instance().error(
+                    "engine: the peer's ICE description was rejected by the "
+                    "ICE transport");
+            } else {
+                core::log::Logger::instance().info(
+                    "engine: the peer's ICE description was applied before "
+                    "gathering (the answerer takes the CONTROLLED role)");
+            }
+        }
+
         // ---- Forward the peer's ICE restart to the host ------------------
         //
         // The transport detects a peer-initiated restart (new ICE

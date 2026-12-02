@@ -94,6 +94,8 @@ public:
     plugins::IVideoSource::Stats stats() const noexcept override;
 
 private:
+    void register_translator() noexcept;
+
     std::unique_ptr<video_source::IVideoSource>   concrete_;
     plugins::VideoSourceFrameCallback             user_cb_;
     bool                                          registered_with_concrete_ = false;

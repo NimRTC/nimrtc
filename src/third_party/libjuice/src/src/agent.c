@@ -1016,6 +1016,38 @@ int agent_get_selected_candidate_pair(juice_agent_t *agent, ice_candidate_t *loc
 	return 0;
 }
 
+int agent_is_selected_path_relayed(juice_agent_t *agent) {
+	// The *path* is not the pair: it is the entry that carries the
+	// traffic.  A pair can name two "host" ends while the bytes still
+	// cross a relay allocation -- that happens when the peer's checks
+	// arrive from the relay's transport address and the agent has not
+	// yet learned the peer's candidate list.
+	//
+	// `selected_entry` is the authority here: `agent_send()` reads it to
+	// decide between the relay and the direct path, so it answers
+	// exactly the question "where do the bytes go?".
+	agent_stun_entry_t *entry = atomic_load(&agent->selected_entry);
+	if (!entry) return -1;
+
+	int via_own_relay = entry->relay_entry != NULL;
+
+	// The other way a path can be relayed: we send straight to the
+	// peer's relay allocation (the peer advertised it as a relay
+	// candidate), so our own relay is not involved but the bytes still
+	// cross a TURN server.
+	int to_peer_relay = 0;
+	for (int i = 0; i < agent->remote.candidates_count; ++i) {
+		ice_candidate_t *remote = agent->remote.candidates + i;
+		if (remote->type != ICE_CANDIDATE_TYPE_RELAYED) continue;
+		if (addr_record_is_equal(&remote->resolved.addr, &entry->record.addr, true)) {
+			to_peer_relay = 1;
+			break;
+		}
+	}
+
+	return (via_own_relay || to_peer_relay) ? 1 : 0;
+}
+
 int agent_conn_update(juice_agent_t *agent, timestamp_t *next_timestamp) {
 	return agent_bookkeeping(agent, next_timestamp);
 }
@@ -1549,6 +1581,18 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 			JLOG_WARN("STUN message verification failed");
 			return -1;
 		}
+		// A peer-reflexive candidate is recorded for the address the
+		// check appeared to come from (RFC 8445 §5.1.1.1).
+		//
+		// NOTE: when the peer sends its checks through its *own* relay
+		// allocation, that address is the peer's relay address, and the
+		// prflx it produces outranks the relay candidate (RFC 8445
+		// §5.1.2.1: 110 vs 0).  The agent then nominates a pair whose
+		// two ends both read "host" while the media crosses the relay.
+		// That is a reporting problem, not a routing one: the traffic
+		// still goes where the relay takes it.  It is handled where the
+		// truth lives -- see `agent_is_selected_path_relayed()`, which
+		// asks the entry that carries the traffic.
 		if (agent_add_remote_reflexive_candidate(agent, ICE_CANDIDATE_TYPE_PEER_REFLEXIVE,
 		                                         msg->priority, src)) {
 			JLOG_WARN("Failed to add remote peer reflexive candidate from STUN message");

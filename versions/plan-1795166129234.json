@@ -577,12 +577,13 @@
             "tools/check_engine_layering.py",
             "tests/test_engine_video_pipeline.cpp",
             "tests/CMakeLists.txt",
-            "tests/acceptance/v1-video-pipeline-collaborator/**",
+            "tests/acceptance/v1-video-pipeline-collaborator/acceptance.test.cjs",
             "CHANGELOG.md",
             "specs/slices/v1-video-pipeline-collaborator.md"
           ],
           "specPath": "specs/slices/v1-video-pipeline-collaborator.md",
-          "state": "draft"
+          "state": "completed",
+          "note": "A1：产物已在 main（PR #207 合入 version/v6）；治理轨迹见 .zelto/version-worktrees/v6/.zelto/events/v1-video-pipeline-collaborator/（spec.frozen → gate.result → sign.approved → merge.completed）"
         },
         {
           "id": "v1-audio-pipeline-collaborator",
@@ -598,19 +599,21 @@
             "tools/check_engine_layering.py",
             "tests/test_engine_audio_pipeline.cpp",
             "tests/CMakeLists.txt",
-            "tests/acceptance/v1-audio-pipeline-collaborator/**",
+            "tests/acceptance/v1-audio-pipeline-collaborator/acceptance.test.cjs",
             "CHANGELOG.md",
             "specs/slices/v1-audio-pipeline-collaborator.md"
           ],
           "specPath": "specs/slices/v1-audio-pipeline-collaborator.md",
-          "state": "draft"
+          "state": "completed",
+          "note": "A2：产物已在 main（PR #207 合入 version/v6）；治理轨迹见 .zelto/version-worktrees/v6/.zelto/events/v1-audio-pipeline-collaborator/（spec.frozenHash 4edc6310 → gate.result → sign.approved → merge.completed）"
         }
       ],
       "integrationTestDir": "tests/acceptance/v6/",
-      "status": "in_progress",
+      "status": "delivered",
       "baseCommit": "8da3f739fe2fab473f58f2b078d43d2eb41c5b07",
       "adopted": true,
-      "adoptedAt": "2026-11-30T04:43:59.949Z"
+      "adoptedAt": "2026-11-30T04:43:59.949Z",
+      "tag": "plan-1795166129234/v6"
     }
   ],
   "status": "confirmed",

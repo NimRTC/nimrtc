@@ -845,8 +845,14 @@ std::uint32_t AudioPipeline::send_audio(const float* pcm_samples,
     std::size_t emitted_frames = 0;
     std::size_t available = state_.audio_accum.size() / channels;
     while (available >= frame_samples) {
+        // `emitted_frames` counts *samples per channel*, and the
+        // accumulator holds `channels` floats per frame -- so the
+        // offset is `emitted_frames * channels` floats.  Multiplying by
+        // `frame_samples` as well would step past the end of the buffer
+        // on the second frame of a burst (which is every burst that
+        // carries more than one frame, i.e. every real capture pump).
         const float* frame_pcm = state_.audio_accum.data() +
-                                 emitted_frames * frame_samples * channels;
+                                 emitted_frames * channels;
         const std::uint32_t frame_rc = emit_frame(frame_pcm);
         emitted_frames += frame_samples;
         available -= frame_samples;

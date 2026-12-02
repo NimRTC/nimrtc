@@ -147,6 +147,17 @@ JUICE_EXPORT int juice_get_selected_addresses(juice_agent_t *agent, char *local,
 	return JUICE_ERR_SUCCESS;
 }
 
+JUICE_EXPORT int juice_is_selected_path_relayed(juice_agent_t *agent) {
+	if (!agent)
+		return JUICE_ERR_INVALID;
+
+	int relayed = agent_is_selected_path_relayed(agent);
+	if (relayed < 0)
+		return JUICE_ERR_NOT_AVAIL;
+
+	return relayed;
+}
+
 int juice_set_local_ice_attributes(juice_agent_t *agent, const char *ufrag, const char *pwd)
 {
 	if (!ufrag || !pwd)

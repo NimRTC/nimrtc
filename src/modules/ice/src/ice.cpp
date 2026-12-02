@@ -1791,6 +1791,25 @@ IceTransport::selected_pair() const noexcept {
     return pair;
 }
 
+bool IceTransport::selected_path_is_relayed() const noexcept {
+    // The TCP driver (RFC 6544) has no TURN allocation, so its path is
+    // never relayed.  Report it first so the answer never flaps between
+    // "udp" and "tcp" as the two sources settle (ADR-028 Decision 6).
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        if (impl_->tcp_driver_) {
+            if (impl_->tcp_driver_->nominated()) return false;
+        }
+    }
+    if (!impl_->agent) return false;
+
+    // libjuice answers from the entry that carries the traffic, which is
+    // the authority on where the bytes go -- unlike the pair's candidate
+    // types, which can read "host" on both ends while the media still
+    // crosses a relay allocation.
+    return juice_is_selected_path_relayed(impl_->agent) == 1;
+}
+
 plugins::Status IceTransport::gather_candidates() noexcept {
     if (!impl_->agent) return plugins::kErrNotReady;
     return juice_gather_candidates(impl_->agent) == JUICE_ERR_SUCCESS

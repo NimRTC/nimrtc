@@ -731,7 +731,17 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //   - VideoStreamStats: active_rid / active_encoding_id
     // The SDP module's a=rid / a=simulcast model lives on the already-listed
     // sdp/session_description.hpp.
-    constexpr std::size_t kBaselineHeaderCount = 203;
+    //
+    // v1.4 R2 FEC slice (specs/slices/r2-fec-ulpfec-flexfec.md) bump:
+    // +1 public header (203 -> 204) for the RFC 5109 / RFC 8627 FEC payload
+    // formats:
+    //   - modules/fec/fec.hpp (build_ulpfec_repair / recover_ulpfec /
+    //     build_flexfec_repair / recover_flexfec + the wire-format
+    //     constants + register_default_plugins(); the seam itself --
+    //     plugins/redundancy_codec.hpp -- was already listed by R1, and the
+    //     engine's FEC surface is additive fields / accessors on the
+    //     already-listed engine/engine.hpp)
+    constexpr std::size_t kBaselineHeaderCount = 204;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

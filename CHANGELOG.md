@@ -207,6 +207,40 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **安装树的链接顺序没人管，下游宿主链不上 `plugins` 提供的符号**（2026-12-02；
+  ADR-083）。`cmake/NimRTCConfig.cmake.in` 的 `_nimrtc_module_shorts` 把
+  `plugins` 排在**最前**，而几乎每个模块都引用它提供的注册表符号
+  （`HwCompositeCodec` / `HwVideoBackendRegistry`）。
+  一条 GNU `ld` 静态 archive 链接行**从左往右**扫、**只扫一遍**：扫 archive X
+  时只把「此刻仍未定义」的符号所对应的 member 拉进来。所以对每条边
+  「模块 A 链 nimrtc::X」，X 必须排在 A **之后** —— 否则 `ld` 在 A 的引用出现
+  之前就已经走过 X，引用永远悬空，下游宿主 `undefined reference`。
+  **修法**：顺序改为模块依赖图的**拓扑序**（提供者在消费者之后），`plugins`
+  因此落到链尾附近，但不在最后 —— 它自己 PUBLIC 链 `nimrtc::video_frame`，
+  所以 `video_frame` 排在它之后。`engine` 不在列表里（config 自己把它 prepend
+  到最前）。
+  **新工具** `tools/check_install_tree_link_order.py`：扫**整个 `src/` 树**
+  （不止 `src/modules/` —— `plugins` / `log` / `registry` 三个 archive 在
+  `src/plugins/`、`src/log/`、`src/core/` 里，也有顺序边）重新推导依赖图，
+  判定 `_nimrtc_module_shorts` 的顺序是否可解析；带 `--self-test`（合成树负样本
+  断言报红），CI 里先自测再报告。对修复前的 config 报 **63 处**违规。
+
+- **macOS 走进了 Unix 的系统库分支，链接器找不到 `gio-2.0`**（2026-12-02；
+  ADR-083 §2.3）。CMake 里 `APPLE` **蕴含** `UNIX`，而接回系统库的那段写的是
+  `elseif(UNIX)` —— macOS 因此走了 Linux 那条路，`pkg_check_modules(gio-2.0)`
+  找到 Homebrew 的 glib，把裸名 `gio-2.0` 塞进链接行；Homebrew 的库目录不在
+  搜索路径里，macOS 又用 `.dylib`，于是 `ld: library 'gio-2.0' not found`。
+  **修法**：新增显式的 `elseif(APPLE)` 分支（列出 Metal / QuartzCore /
+  AVFoundation / CoreMedia / CoreVideo / CoreGraphics / CoreFoundation /
+  Foundation / AppKit / ApplicationServices / ScreenCaptureKit / VideoToolbox，
+  写成单串 `"-framework Metal"` —— 两段写法会被 CMake 按 token 去重，留下裸库名
+  去找 `libMetal.dylib`），并把 `elseif(UNIX)` 排在它**之后**。
+  Unix 分支同时补上 `video_sink` PRIVATE 链的系统库：`egl` / `glesv2` /
+  `wayland-client` / `wayland-egl` / `xcb-shm`，以及 `rd_input_inject` 的 `xtst`
+  —— 安装后的静态 config 必须把闭包模块自己 PRIVATE 的系统库也接回链接行，
+  否则「装出来的 bundle 一定链得上」这句承诺是假的（同 ADR-041 §2.5）。
+  Windows 分支、vendor / openh264 / APM 顺序清单**一个不动**。
+
 - **The DTLS certificate staging rule was a race, and the macOS leg went
   red on it twice** (2026-11-29 and 2026-12-01 — both failures on the
   same `ecc-key.pem` copy, on `main`, on a commit that had nothing to

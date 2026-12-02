@@ -247,6 +247,35 @@ jobs:
         shell: pwsh
         run: python tools/check_install_tree_vendor_closure.py
 
+      # The install tree's *link ORDER* — the third half of the
+      # install-tree story (the module closure covers WHICH archives are
+      # on the line, the vendor closure covers the vendored ones; the
+      # ORDER covers whether the line is resolvable at all).
+      #
+      # `ld` scans a flat static-archive link line LEFT TO RIGHT in ONE
+      # pass: while scanning archive X it extracts only the members that
+      # resolve symbols undefined *at that moment*.  So for every "module
+      # A links nimrtc::X" edge, X must appear AFTER A — otherwise ld has
+      # already walked past X by the time A's reference becomes known and
+      # the reference stays undefined.
+      #
+      # That is exactly what the CI link leg hit on 2026-12-02: `plugins`
+      # (which provides the codec/backend registry symbols) sat at the
+      # FRONT of the chain while the codec modules that reference it sat
+      # behind it, so `HwCompositeCodec` / `HwVideoBackendRegistry` were
+      # never pulled in and the downstream host failed to link.
+      #
+      # Same pair of steps as the closure checkers above: the self-test
+      # first (so the checker cannot silently pass everything), then the
+      # report.
+      - name: Check the install tree's link order
+        shell: pwsh
+        run: python tools/check_install_tree_link_order.py --self-test
+
+      - name: Report the install tree's link order
+        shell: pwsh
+        run: python tools/check_install_tree_link_order.py
+
       - name: API freeze — per-symbol classification
         # Every namespace-scope symbol in a public header must carry a
         # NIMRTC_API_STABLE / NIMRTC_API_UNSTABLE marker (ADR-015

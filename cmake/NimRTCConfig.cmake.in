@@ -54,45 +54,43 @@ set_target_properties(nimrtc::core PROPERTIES
 # Per-module archives (without the `nimrtc_` prefix). `engine` is handled
 # separately below because it fans in every other archive.
 set(_nimrtc_module_shorts
+  # v1-install-tree-link-order (ADR-041): the flat chain is resolved by a
+  # GNU static linker that scans the command line LEFT TO RIGHT, in ONE
+  # pass.  While scanning archive X it extracts only the members that
+  # resolve symbols that are undefined *at that moment*.  So for every
+  # "module A links nimrtc::X" edge, the archive X must appear AFTER A:
+  # if X comes first, ld has already walked past X by the time A's
+  # reference to X is known, and the reference stays undefined.
+  #
+  # The order below is therefore a topological order of the module
+  # dependency graph, with the provider of an edge placed later than its
+  # consumers.  `tools/check_install_tree_link_order.py` re-derives the
+  # graph from `src/modules/*/CMakeLists.txt` and fails if this list ever
+  # drifts back out of order, so the invariant cannot rot silently.
+  #
+  # `engine` is NOT in this list: it fans in every module and is
+  # prepended to the link line separately (below), so it always comes
+  # first and every module it links PRIVATE follows it.
   log
   registry
-  plugins
-  rtp
-  sdp
   net_feedback
   jb
   bwe
   sched
-  # v1-install-tree-module-closure (ADR-041): `nimrtc_sched` links
-  # `nimrtc::pacing` PRIVATE, so the flat chain must carry pacing after
-  # sched — a GNU static linker resolves symbols left-to-right.
   pacing
-  jb_strategy
   audio3a
   audio_rx
   ice
   srtp
-  dtls
   opus
   session
+  sdp
   assembly
   datachannel
-  # v1-install-tree-module-closure (ADR-041): dtmf and the video
-  # bitrate-control / capture modules (engine PRIVATE).  video_capture
-  # links nimrtc::video_frame, so it must precede video_frame on the flat
-  # chain.
   dtmf
   video_bitrate_control
   video_capture
-  video_frame
-  video_payload
-  video_jb
   h264
-  # v1-install-tree-video-deps (ADR-038): `nimrtc_h264` links
-  # `nimrtc::nvcodec` PUBLIC, so the flat chain must carry the nvcodec
-  # archive after h264 — a GNU static linker resolves symbols left-to-right.
-  # v1-install-tree-module-closure (ADR-041): the H.265 / AV1 / VP9 codec
-  # modules link nvcodec the same way, so they precede it too.
   av1
   h265
   vp9
@@ -100,21 +98,32 @@ set(_nimrtc_module_shorts
   video_sdp_attributes
   video_source
   video_stats
-  video_rtcp_feedback
-  rtx
   video_pipeline
+  video_jb
+  jb_strategy
+  video_payload
+  video_rtcp_feedback
+  rtp
+  rtx
   video_sink
-  # v1-install-tree-module-closure (ADR-041): the render-clock module and
-  # the remote-desktop audio-device / input / QoE modules (engine PRIVATE).
   video_sync
   audio_device
   rd_input
   rd_qoe
+  transport
   sctp
   dtls_seam
+  dtls
   raw_udp
-  transport
   web_transport
+  # `plugins` provides the codec/backend registry symbols
+  # (HwCompositeCodec, HwVideoBackendRegistry) that nearly every module
+  # references, so it comes near the end of the chain -- but NOT last:
+  # `plugins` itself links `nimrtc::video_frame` (it re-exports the
+  # VideoFrame / EncodedVideoFrame types), so `video_frame` has to come
+  # after it.
+  plugins
+  video_frame
 )
 
 set(_nimrtc_found_libs "")
@@ -336,7 +345,53 @@ if(WIN32)
   list(APPEND _nimrtc_found_libs ws2_32 bcrypt iphlpapi winmm crypt32 d3d11 dxgi)
   list(APPEND _nimrtc_found_libs windowsapp mf mfplat mfreadwrite mfuuid ole32)
   list(APPEND _nimrtc_found_libs dsound uuid)
+elseif(APPLE)
+  # ---- The Apple frameworks ----------------------------------------------
+  #
+  # The Apple counterpart of the Windows branch's system-library
+  # re-attachment, and it is needed for exactly the same reason: the
+  # closure modules link their platform frameworks PRIVATE, and a
+  # static archive keeps the object code but not the link properties.
+  #
+  # Which frameworks a closure module needs (src/modules/**/CMakeLists.txt):
+  #
+  #   video_sink      -> Metal, QuartzCore, AVFoundation, CoreMedia,
+  #                      CoreVideo, Foundation, AppKit
+  #   video_capture   -> ScreenCaptureKit, AVFoundation, CoreMedia,
+  #                      CoreVideo, CoreGraphics, Foundation
+  #   nvcodec         -> VideoToolbox, CoreMedia, CoreVideo,
+  #                      CoreFoundation, Foundation
+  #   rd_input_inject -> ApplicationServices, CoreGraphics, Foundation
+  #
+  # The union is what a downstream host needs, because the closure
+  # chains all of them.
+  #
+  # The **single-string** spelling ("-framework Metal"), not the
+  # two-item list form ("-framework" "Metal"): CMake de-duplicates
+  # link items by name, so the repeated bare `-framework` entry
+  # survives only once and every framework after it loses its prefix
+  # -- the linker then looks for a *library* called "Metal"
+  # ("ld: library 'Metal' not found") instead of the framework.  The
+  # modules' own CMakeLists use the same spelling for the same reason.
+  list(APPEND _nimrtc_found_libs "-framework Metal")
+  list(APPEND _nimrtc_found_libs "-framework QuartzCore")
+  list(APPEND _nimrtc_found_libs "-framework AVFoundation")
+  list(APPEND _nimrtc_found_libs "-framework CoreMedia")
+  list(APPEND _nimrtc_found_libs "-framework CoreVideo")
+  list(APPEND _nimrtc_found_libs "-framework CoreGraphics")
+  list(APPEND _nimrtc_found_libs "-framework CoreFoundation")
+  list(APPEND _nimrtc_found_libs "-framework Foundation")
+  list(APPEND _nimrtc_found_libs "-framework AppKit")
+  list(APPEND _nimrtc_found_libs "-framework ApplicationServices")
+  list(APPEND _nimrtc_found_libs "-framework ScreenCaptureKit")
+  list(APPEND _nimrtc_found_libs "-framework VideoToolbox")
 elseif(UNIX)
+  # NOTE: `UNIX` is true on Apple too, so this branch must come AFTER
+  # the `APPLE` branch above -- otherwise the macOS leg would take the
+  # Linux path, `pkg-config` would find the Homebrew `gio-2.0` on a
+  # developer Mac, and the link would fail with
+  # "ld: library 'gio-2.0' not found" (observed on the macos-clang leg
+  # of PR #211).
   list(APPEND _nimrtc_found_libs pthread dl m)
 
   # ---- The Unix capture backends' libraries ------------------------------
@@ -384,9 +439,47 @@ elseif(UNIX)
     # ---- PipeWire + SPA (the Wayland capture path) ------------------------
     # `pw_init` / `pw_stream_new` / `pw_stream_connect` and the SPA
     # buffer types the PipeWire adapter exchanges frames through.
+    # (`libspa-0.2` declares no libraries of its own -- it is a
+    # header-only package -- so it contributes nothing here; it is
+    # listed only to mirror the module's own lookup.)
     pkg_check_modules(NIMRTC_PIPEWIRE QUIET libpipewire-0.3 libspa-0.2)
     if(NIMRTC_PIPEWIRE_FOUND)
       list(APPEND _nimrtc_found_libs ${NIMRTC_PIPEWIRE_LIBRARIES})
+    endif()
+
+    # ---- EGL + GLESv2 (the EGL renderer) ---------------------------------
+    # `eglMakeCurrent` / `eglSwapBuffers` / `eglInitialize` and the
+    # `gl*` entry points the renderer calls through EGL.
+    pkg_check_modules(NIMRTC_EGL QUIET egl glesv2)
+    if(NIMRTC_EGL_FOUND)
+      list(APPEND _nimrtc_found_libs ${NIMRTC_EGL_LIBRARIES})
+    endif()
+
+    # ---- Wayland (the compositor surface) ---------------------------------
+    # `wl_display_connect` / `wl_proxy_marshal_flags` and the
+    # `wl_surface_interface` / `wl_shm_interface` symbols the generated
+    # xdg-shell / linux-dmabuf protocol objects reference.
+    pkg_check_modules(NIMRTC_WAYLAND QUIET wayland-client wayland-egl)
+    if(NIMRTC_WAYLAND_FOUND)
+      list(APPEND _nimrtc_found_libs ${NIMRTC_WAYLAND_LIBRARIES})
+    endif()
+
+    # ---- XCB shared memory -----------------------------------------------
+    # The XCB shm path (`xcb_shm_*`) of the X11 renderer.
+    pkg_check_modules(NIMRTC_XCB_SHM QUIET xcb-shm)
+    if(NIMRTC_XCB_SHM_FOUND)
+      list(APPEND _nimrtc_found_libs ${NIMRTC_XCB_SHM_LIBRARIES})
+    endif()
+
+    # ---- XTest (the input-injection backend) ------------------------------
+    # The XTest *extension* lives in `libXtst`, but the calls it is
+    # made through (`XOpenDisplay`, `XFlush`, `XCloseDisplay`) live in
+    # `libX11` itself -- and `libXtst` records a dependency on
+    # `libX11` without carrying it into the link line.  Both are
+    # therefore named.
+    pkg_check_modules(NIMRTC_XTST QUIET xtst)
+    if(NIMRTC_XTST_FOUND)
+      list(APPEND _nimrtc_found_libs ${NIMRTC_XTST_LIBRARIES})
     endif()
   endif()
 
@@ -396,7 +489,9 @@ elseif(UNIX)
   # consumer's scope -- or its cache -- as if they were part of the
   # package's own interface.  (A second `find_package(NimRTC)` in the
   # same project would otherwise reuse the cached answer.)
-  foreach(_nimrtc_pkg_prefix NIMRTC_X11 NIMRTC_GIO NIMRTC_PIPEWIRE)
+  foreach(_nimrtc_pkg_prefix NIMRTC_X11 NIMRTC_GIO NIMRTC_PIPEWIRE
+                            NIMRTC_EGL NIMRTC_WAYLAND NIMRTC_XCB_SHM
+                            NIMRTC_XTST)
     unset(${_nimrtc_pkg_prefix})
     unset(${_nimrtc_pkg_prefix}_FOUND)
     unset(${_nimrtc_pkg_prefix}_LIBRARIES)

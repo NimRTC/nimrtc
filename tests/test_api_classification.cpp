@@ -741,6 +741,17 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //     plugins/redundancy_codec.hpp -- was already listed by R1, and the
     //     engine's FEC surface is additive fields / accessors on the
     //     already-listed engine/engine.hpp)
+    //
+    // v1.4 R5 ladder-split slice (specs/slices/r5-ladder-split.md):
+    // NO bump (204 stays 204) -- the R5 public surface is additive *fields*
+    // on the already-listed engine/engine.hpp, no new header files:
+    //   - EngineConfig: encoding_split_enabled (default false)
+    //   - VideoEncodingConfig: encoding_resolution_floor (default 0)
+    //   - VideoEncodingStats: allocated_bps / ladder_level
+    // The second-level split itself (allocate_encoding_shares, the
+    // per-encoding ladder levels and the resolution-floor rule) lives in
+    // the engine-private video_stream_set.hpp / engine_video_state.hpp,
+    // which are not public headers.
     constexpr std::size_t kBaselineHeaderCount = 204;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)

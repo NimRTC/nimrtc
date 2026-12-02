@@ -1377,7 +1377,10 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  simulcast or restricted-id attributes (that is R4); `width` /
      *  `height` are the encoding's resolution; `target_share` is the
      *  encoding's relative share of the stream's bandwidth allocation
-     *  (0 = does not participate; R5 applies it). */
+     *  (0 = does not participate; R5 applies it); `encoding_resolution_floor`
+     *  is the lowest picture height the encoding's share keeps it above
+     *  (0 = no floor; R5's collapse rule guarantees at least one
+     *  encoding of a stream stays above its floor). */
     struct NIMRTC_API_STABLE VideoEncodingConfig {
         std::string stream_id;
         std::string encoding_id;
@@ -1385,6 +1388,7 @@ struct NIMRTC_API_STABLE EngineConfig {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::uint32_t target_share = 0;
+        std::uint32_t encoding_resolution_floor = 0;
     };
 
     /** The extra encodings of the session's streams (default: none).
@@ -1392,6 +1396,19 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  Empty = today's behaviour: every stream is a single-encoding
      *  stream, and `VideoStreamStats::encodings` stays empty. */
     std::vector<VideoEncodingConfig> video_encodings;
+
+    /** Whether a multi-encoding stream's share is split among its
+     *  encodings by the second-level rule (R5 — the ladder split).
+     *
+     *  Default `false` = today's behaviour: each encoding keeps the
+     *  parameters the rate controller's level dictates, and the
+     *  per-encoding `allocated_bps` / `ladder_level` statistics stay at
+     *  their defaults.  When `true`, a stream's share is divided among
+     *  its encodings by the very same rule the session split uses
+     *  (`allocate_bandwidth`, one level down), the encoding's own share
+     *  caps its encoder's bitrate, and the statistics report what each
+     *  encoding was allocated and which rung that affords. */
+    bool encoding_split_enabled = false;
 
     // ---- Video colour description (remote-desktop plan C5) ---------------
     //
@@ -2207,6 +2224,19 @@ struct NIMRTC_API_STABLE VideoEncodingStats {
      *  a lower value for a layer the peer did not request (the reduced
      *  send rate of the spec's §发送端). */
     std::uint32_t send_rate_percent = 100;
+
+    /** The share of the stream's bandwidth allocation this encoding was
+     *  given by the second-level split (R5), in bits per second.
+     *
+     *  0 when the split is off (`encoding_split_enabled == false` —
+     *  today's behaviour), or when this encoding does not participate (a
+     *  zero `target_share` takes nothing). */
+    std::uint32_t allocated_bps = 0;
+
+    /** The rung of the ladder this encoding's share affords (R5):
+     *  0 = the top rung, larger = further down.  Filled by the same
+     *  split that fills `allocated_bps`. */
+    std::uint32_t ladder_level = 0;
 };
 
 /**

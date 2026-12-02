@@ -43,6 +43,7 @@
 #include <nimrtc/plugins/video_pipeline.hpp>
 
 #include "audio_routing.hpp"
+#include "bandwidth_allocation.hpp"
 #include "engine_capture_cadence.hpp"
 #include "engine_capture_reconnect.hpp"
 #include "engine_feedback_guard.hpp"
@@ -713,5 +714,175 @@ struct VideoState {
     // list rather than a catch-all.
     RenderState render;
 };
+
+// ---------------------------------------------------------------------------
+// R5 — the second-level split (specs/slices/r5-ladder-split.md §设计)
+// ---------------------------------------------------------------------------
+//
+// A stream's share of the session budget is divided among its encodings by
+// the *very same* rule the session split uses — `allocate_bandwidth`, one
+// level down: the encoding list is a set of elastic demands whose weight is
+// `target_share`, and the rule's largest-remainder (Hamilton) arithmetic is
+// reused as-is.  "One rule, not two": this header only adds the second
+// *call* and the two derived decisions the spec pins on top of it.
+//
+//   - the **ladder level** of each encoding — the rung its share affords.
+//     As the share tightens, the highest-resolution encoding drops first
+//     (its rungs cost the most), then the next, and the lowest holds out
+//     (spec §阶梯按序移动, 高 → 低);
+//   - the **resolution floor** — when the weight split would starve the
+//     lowest-resolution encoding that is still above its configured floor
+//     (the survivor a collapsing ladder keeps), the rule tops it up to the
+//     bitrate its floor resolution costs, funded deterministically from the
+//     largest allocations, so a stream never becomes unwatchable while
+//     still holding bandwidth (spec §分辨率下限).
+
+/** The share one encoding was allocated by the second-level split. */
+struct EncodingShareResult {
+    /** The encoding's share of the stream's share, in bits per second. */
+    std::uint32_t allocated_bps = 0;
+
+    /** The rung of the ladder this share affords (0 = the top rung;
+     *  larger = further down; `kMaxEncodingLadderLevel` = starved). */
+    std::uint32_t ladder_level = 0;
+};
+
+/** The worst rung the ladder-level derivation reports (the "starved"
+ *  rung, below nominal / 2^3 — matching the 5-rung default ladder of
+ *  `video_bitrate_control`, rungs 0..4). */
+inline constexpr std::uint32_t kMaxEncodingLadderLevel = 4;
+
+/** The rung an allocation affords, measured against the encoding's
+ *  nominal bitrate (`simulcast_nominal_bps`): rung 0 needs the full
+ *  nominal and each further rung halves the requirement.  A share below
+ *  nominal / 2^3 is the starved rung `kMaxEncodingLadderLevel`. */
+inline std::uint32_t encoding_ladder_level_of(std::uint32_t allocated_bps,
+                                              std::uint32_t nominal_bps) noexcept {
+    if (nominal_bps == 0) return 0;  // no geometry, no ladder
+    if (allocated_bps >= nominal_bps) return 0;
+    std::uint32_t level = 1;
+    std::uint32_t threshold = nominal_bps / 2u;
+    while (level < kMaxEncodingLadderLevel && allocated_bps < threshold) {
+        ++level;
+        threshold /= 2u;
+    }
+    return level;
+}
+
+/** The area of an encoding, in pixels (used to pick the *lowest-
+ *  resolution* survivor and the largest donor deterministically). */
+inline std::uint64_t encoding_area(const VideoEncoding& e) noexcept {
+    return static_cast<std::uint64_t>(e.width) * e.height;
+}
+
+/** The second-level split: a stream's share → its encodings' shares.
+ *
+ *  @param stream_share_bps  The stream's share of the session budget,
+ *                           as the first-level split left it.
+ *  @param encodings         The stream's encoding list (R3).  The weight
+ *                           of each elastic demand is the encoding's
+ *                           `target_share`; a zero weight takes nothing
+ *                           and dilutes nothing (the shared rule's own
+ *                           zero-weight semantics).
+ *  @param fps               The frame rate the nominal-bitrate model
+ *                           assumes.
+ *
+ *  @return One `EncodingShareResult` per encoding, in the same order.
+ *          The `allocated_bps` fields sum to `stream_share_bps` whenever
+ *          the share is non-zero and at least one encoding has a non-zero
+ *          weight — the shared rule hands the pool out completely, so no
+ *          bit is lost to integer division and none is invented.
+ */
+inline std::vector<EncodingShareResult> allocate_encoding_shares(
+    std::uint32_t stream_share_bps,
+    const std::vector<VideoEncoding>& encodings,
+    std::uint32_t fps) noexcept {
+    std::vector<EncodingShareResult> out(encodings.size());
+
+    // ---- Pass 1 — the base split: the same rule, one level down -------
+    // The encoding list is fed to the *same* function the first-level
+    // split uses, as a set of elastic demands (weight = target_share).
+    // A zero-weight encoding gets nothing and dilutes nobody.
+    std::vector<BandwidthDemand> demands;
+    demands.reserve(encodings.size());
+    for (const auto& enc : encodings) {
+        BandwidthDemand d;
+        d.reserved = false;
+        d.weight = enc.target_share;
+        demands.push_back(d);
+    }
+    const BandwidthAllocation alloc =
+        allocate_bandwidth(stream_share_bps, demands);
+    for (std::size_t i = 0; i < encodings.size(); ++i) {
+        out[i].allocated_bps =
+            (i < alloc.targets.size()) ? alloc.targets[i] : 0u;
+    }
+
+    // ---- Pass 2 — the resolution floor (spec §分辨率下限) --------------
+    // The survivor: the *lowest-resolution* encoding that is still above
+    // its configured floor — the rung a collapsing ladder keeps.  When the
+    // weight split would leave it below the bitrate its floor resolution
+    // costs, top it up (or to the whole share, if even that does not fit),
+    // funded deterministically from the largest allocations.
+    std::size_t survivor = encodings.size();
+    for (std::size_t i = 0; i < encodings.size(); ++i) {
+        const auto& enc = encodings[i];
+        if (enc.resolution_floor == 0) continue;
+        if (enc.height < enc.resolution_floor) continue;
+        if (survivor == encodings.size() ||
+            encoding_area(enc) < encoding_area(encodings[survivor])) {
+            survivor = i;
+        }
+    }
+
+    if (survivor != encodings.size() && stream_share_bps > 0) {
+        const auto& sv = encodings[survivor];
+        // The floor resolution's nominal: the aspect-ratio-scaled width at
+        // the floor height, priced with the same 0.1 bpp model the layer
+        // bands use (video_simulcast_negotiation.hpp).
+        std::uint32_t floor_width = sv.width;
+        if (sv.height != 0 && sv.resolution_floor != 0) {
+            floor_width = sv.width * sv.resolution_floor / sv.height;
+        }
+        const std::uint32_t floor_nominal =
+            simulcast_nominal_bps(floor_width, sv.resolution_floor, fps);
+        const std::uint32_t want =
+            std::min(stream_share_bps, std::max(1u, floor_nominal));
+
+        std::uint32_t missing =
+            (want > out[survivor].allocated_bps)
+                ? (want - out[survivor].allocated_bps)
+                : 0u;
+        while (missing > 0) {
+            std::size_t donor = encodings.size();
+            std::uint32_t donor_bps = 0;
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                if (i == survivor) continue;
+                if (out[i].allocated_bps > donor_bps) {
+                    donor = i;
+                    donor_bps = out[i].allocated_bps;
+                }
+            }
+            if (donor == encodings.size() || donor_bps == 0) break;
+            const std::uint32_t take = std::min(missing, donor_bps);
+            out[donor].allocated_bps -= take;
+            out[survivor].allocated_bps += take;
+            missing -= take;
+        }
+    }
+
+    // ---- Pass 3 — the ladder level each *final* share affords ----------
+    // Computed after the floor top-up, so the reported rung matches the
+    // allocation the encoding was actually left with.
+    for (std::size_t i = 0; i < encodings.size(); ++i) {
+        const auto& enc = encodings[i];
+        const std::uint32_t nominal =
+            simulcast_nominal_bps(enc.width, enc.height, fps);
+        out[i].ladder_level =
+            encoding_ladder_level_of(out[i].allocated_bps, nominal);
+    }
+
+    return out;
+}
 
 }  // namespace nimrtc::engine::detail

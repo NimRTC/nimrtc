@@ -624,6 +624,7 @@ bool NimRTCEngine::add_video_stream(std::string_view stream_id,
             enc.width        = entry.width;
             enc.height       = entry.height;
             enc.target_share = entry.target_share;
+            enc.resolution_floor = entry.encoding_resolution_floor;
 
             // The extra encoding's identity is derived from the stream id
             // and the encoding id (the same stable FNV-1a rule the stream
@@ -1314,6 +1315,26 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
         }
     }
 
+    // ---- R5: the second-level split (r5-ladder-split §设计) -------------
+    //
+    // The stream's share, divided among its encodings by the *very same*
+    // rule the session split uses — `allocate_bandwidth`, one level down
+    // ("one rule, not two").  The results are persisted on the encodings
+    // (the per-encoding share fields) and the encoding's own share caps
+    // its encoder's bitrate below: as the share tightens, the encoding
+    // whose rung can no longer be afforded drops first (high → low).
+    // A single-encoding stream has no split to run, and the split is
+    // opt-in — `encoding_split_enabled` defaults to today's behaviour.
+    if (config_.encoding_split_enabled && s->encodings.size() > 1) {
+        const auto shares = detail::allocate_encoding_shares(
+            s->share_bps, s->encodings, config_.video_fps);
+        for (std::size_t i = 0; i < shares.size() && i < s->encodings.size();
+             ++i) {
+            s->encodings[i].allocated_bps = shares[i].allocated_bps;
+            s->encodings[i].ladder_level  = shares[i].ladder_level;
+        }
+    }
+
     // ---- The parameter set (plan B12 / B13) -----------------------------
     //
     // The same rule the default stream follows: the parameters are
@@ -1353,6 +1374,16 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
                 s->controller->current_level();
             if (level.bitrate_bps > 0) in.bitrate_bps = level.bitrate_bps;
             if (level.fps > 0) in.fps = level.fps;
+        }
+
+        // R5: the encoding's own share caps the encoder's target — this is
+        // where "who drops first" reaches the wire: an encoding whose
+        // share cannot afford its rung is driven down before the lower
+        // ones.  A share of 0 (no estimate yet, or a zero-weight encoding)
+        // leaves the controller's level in force.
+        if (config_.encoding_split_enabled && enc->allocated_bps > 0 &&
+            enc->allocated_bps < in.bitrate_bps) {
+            in.bitrate_bps = enc->allocated_bps;
         }
 
         const plugins::VideoEncoderParams wanted =
@@ -1539,8 +1570,18 @@ void NimRTCEngine::append_video_stream_stats(
         // every encoding — the primary (`encodings[0]`) included — so a
         // host can attribute the stream's aggregate to the encodings.
         if (stream->encodings.size() > 1) {
+            // R5: the second-level split, computed fresh so the stats
+            // reflect the stream's *current* share even before any frame
+            // was sent.  Same rule as the stream split — one level down.
+            std::vector<detail::EncodingShareResult> shares;
+            if (config_.encoding_split_enabled) {
+                shares = detail::allocate_encoding_shares(
+                    stream->share_bps, stream->encodings,
+                    config_.video_fps);
+            }
             s.encodings.reserve(stream->encodings.size());
-            for (const auto& enc : stream->encodings) {
+            for (std::size_t ei = 0; ei < stream->encodings.size(); ++ei) {
+                const auto& enc = stream->encodings[ei];
                 VideoEncodingStats e;
                 e.encoding_id = enc.id;
                 e.rid         = enc.rid;
@@ -1564,6 +1605,14 @@ void NimRTCEngine::append_video_stream_stats(
                     ? detail::send_rate_percent_of(
                           impl_->video_state.simulcast, enc.rid)
                     : 100;
+                // R5: the share this encoding was allocated by the
+                // second-level split, and the rung that share affords.
+                // Both stay at their defaults when the split is off
+                // (today's behaviour).
+                if (config_.encoding_split_enabled && ei < shares.size()) {
+                    e.allocated_bps = shares[ei].allocated_bps;
+                    e.ladder_level  = shares[ei].ladder_level;
+                }
                 s.encodings.push_back(std::move(e));
             }
         }

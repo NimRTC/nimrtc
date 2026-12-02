@@ -289,6 +289,24 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   引擎自身的 offer/answer 路径本片不动（signalling 平面不在写集），
   `a=rid` / `a=simulcast` 的写读由 SDP 模块承担。
 
+- **多编码阶梯拆分（r5-ladder-split，R5）。** 在 R3 的 encoding 列表之上，
+  把流的带宽份额（`bandwidth_share_bps`）按权重用**最大余数法**拆给每个
+  encoding —— 复用既有 `allocate_bandwidth()` 这条规则（「一条规则不是
+  两条」），各档份额之和**恒等于**流的份额，不丢比特。弹性需求的
+  `weight = target_share`（0 = 不参与，不稀释别人）。阶梯档位
+  `ladder_level` 由「份额 ÷ 档位名义码率」推导（名义码率用 R4 的
+  `simulcast_nominal_bps` = 0.1 bpp 模型，每降一档要求折半，最高 4 档），
+  带宽变紧时**最高档先降，依次向下**；**分辨率下限规则**保证至少一个
+  encoding 守在其 `resolution_floor` 之上（塌陷时给存活档补足份额，资金
+  从最大分配者处回收，确定有序）。拆分默认**关闭**（`encoding_split_enabled
+  = false`，今天的行为不变），开启时第二层调用发生在发送路径与统计路径
+  （`engine_video_streams.cpp`）。公共表面全部 additive（ADR-015）：
+  `EngineConfig::encoding_split_enabled`（默认关）、
+  `VideoEncodingConfig::encoding_resolution_floor`（默认 0 = 不设下限）、
+  `VideoEncodingStats::allocated_bps` / `ladder_level`。**不新增公共头**
+  （新符号落在 `engine.hpp`，私有状态落在 `video_stream_set.hpp` /
+  `engine_video_state.hpp`，manifest 与分类基线计数 204 不变）。
+
 ### Fixed
 
 - **The DTLS certificate staging rule was a race, and the macOS leg went

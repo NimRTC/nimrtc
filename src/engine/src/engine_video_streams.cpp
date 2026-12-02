@@ -58,6 +58,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -1234,6 +1235,69 @@ plugins::Status NimRTCEngine::set_video_sink(std::string_view stream_id,
 }
 
 // ---------------------------------------------------------------------------
+// R6 — the SVC receive gate (r6-svc-receive-vp9)
+// ---------------------------------------------------------------------------
+
+plugins::Status NimRTCEngine::set_video_receive_max_layer(
+        std::string_view stream_id, std::uint32_t max_layer) noexcept {
+    if (impl_ == nullptr) return plugins::kErrNotReady;
+    if (!is_open()) return plugins::kErrNotReady;
+
+    StreamView view;
+    if (!stream_view(stream_id, view)) return plugins::kErrInvalidParam;
+    if (view.receiver == nullptr) return plugins::kErrInvalidParam;
+
+    auto& svc = impl_->video_state.svc_receive;
+    svc.max_layer = max_layer;
+
+    // Arm the gate once (idempotent): replace the receiver's frame
+    // callback with the gating wrapper.  The pre-arm wiring
+    // (`VideoPipeline::wire_callbacks`, `video_pipeline.cpp`) forwards
+    // every assembled frame to `on_assembled_frame`; the wrapper makes
+    // the same call — the decode + render + NAL path is untouched — but
+    // only after the spatial-layer gate, and it accounts for the
+    // accepted / rejected frames in `SvcReceiveState`.  With
+    // `svc_receive_enabled` off the wrapper forwards verbatim, so today's
+    // behaviour is preserved bit-for-bit.
+    if (!svc.armed) {
+        svc.armed = true;
+        view.receiver->set_frame_callback(
+            [this](const plugins::EncodedVideoFrame& enc,
+                   plugins::TimestampUs /*now_us*/) {
+                auto& s = impl_->video_state.svc_receive;
+                if (!config_.svc_receive_enabled) {
+                    impl_->video_pipeline.on_assembled_frame(enc);
+                    return;
+                }
+                const std::optional<std::uint8_t> sid =
+                    detail::svc_spatial_layer_of(enc.payload);
+                const std::uint8_t layer = sid.value_or(0);
+                if (sid.has_value()) {
+                    // `highest_sid_seen` starts at the 0xFF sentinel, so
+                    // the first layer-info octet (even for layer 0) must
+                    // write the value unconditionally — a bare `layer >
+                    // highest` comparison would leave the sentinel in
+                    // place and the per-layer stats array at size 0.
+                    if (!s.saw_layer_info || layer > s.highest_sid_seen) {
+                        s.highest_sid_seen = layer;
+                    }
+                    s.saw_layer_info = true;
+                }
+                // The dependency closure of the request: a frame at or
+                // below the requested layer decodes, a higher one is
+                // pure waste and is dropped before the decode.
+                if (!detail::svc_decode_allows(s.max_layer, layer)) {
+                    ++s.frames_rejected;
+                    return;
+                }
+                ++s.decoded_per_layer[layer];
+                impl_->video_pipeline.on_assembled_frame(enc);
+            });
+    }
+    return plugins::kOk;
+}
+
+// ---------------------------------------------------------------------------
 // The outbound path (H1 — `send_video(stream_id, frame)`)
 // ---------------------------------------------------------------------------
 
@@ -1522,6 +1586,32 @@ void NimRTCEngine::append_video_stream_stats(
         s.bytes_sent    = impl_->video_state.video_bytes_sent;
         s.keyframes_sent = video_encoder_ ? video_encoder_->stats().keyframes_encoded
                                          : 0ull;
+
+        // R6: the SVC receive fields.  The receive path feeds the default
+        // stream's receiver, so only this entry reports them.  Empty when
+        // SVC receive is off or no layer-info octet was seen (a
+        // single-layer stream stays on today's shape).
+        const auto& svc = impl_->video_state.svc_receive;
+        if (config_.svc_receive_enabled && svc.saw_layer_info) {
+            if (svc.decoded_total() > 0) {
+                // The actual decoded layer: the request, capped by the
+                // highest spatial layer the stream actually carries
+                // (what a request beyond the stream's top would claim
+                // is never decoded).
+                const std::uint8_t actual = (svc.max_layer <= svc.highest_sid_seen)
+                    ? static_cast<std::uint8_t>(svc.max_layer)
+                    : svc.highest_sid_seen;
+                s.decoded_layer = detail::svc_spatial_layer_name(actual);
+            }
+            const std::size_t layers = (svc.highest_sid_seen == 0xFF)
+                ? 0u
+                : static_cast<std::size_t>(svc.highest_sid_seen) + 1u;
+            s.decoded_frames_per_spatial_layer.resize(layers);
+            for (std::size_t i = 0; i < layers; ++i) {
+                s.decoded_frames_per_spatial_layer[i] =
+                    svc.decoded_per_layer[i];
+            }
+        }
         out.push_back(std::move(s));
     }
 

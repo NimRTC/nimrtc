@@ -2055,6 +2055,26 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  only a crossing by more than this band moves the selection.  The
      *  default 0 keeps the crossing rule as the spec states it. */
     std::uint32_t simulcast_hysteresis_bps = 0;
+
+    // ---- SVC receive (v1.4 R6 — VP9 SVC receive slice) ------------------
+    //
+    // The receive-side counterpart of the R4 selection: when a VP9
+    // spatial-layer stream (SS structure, RFC 9628 dependency
+    // descriptor) is received, decode only up to the requested layer —
+    // ancestors must decode (data dependency), higher layers must not
+    // (pure waste) — switch up/down without a reset, and report the
+    // actual decoded layer in the stats.
+    //
+    // Both off by default, so a host that never touches them sees exactly
+    // the today's behaviour: every spatial layer is decoded.
+    /** Whether the receive side decodes a VP9 SVC stream only up to the
+     *  requested spatial layer.  Off by default. */
+    bool svc_receive_enabled = false;
+
+    /** The highest spatial layer the receive side decodes (0 = base
+     *  only).  The per-stream runtime override
+     *  `set_video_receive_max_layer` supersedes this value. */
+    std::uint32_t svc_max_layer = 0;
 };
 // ---------------------------------------------------------------------------
 // Public callbacks
@@ -2328,6 +2348,21 @@ struct NIMRTC_API_STABLE VideoStreamStats {
     /** The encoding id of the layer this stream is receiving, matching
      *  `active_rid`.  Empty when `active_rid` is. */
     std::string active_encoding_id;
+
+    /** The spatial layer this stream actually decodes (R6 — SVC
+     *  receive), named like `active_rid`: "sp0", "sp1", ...
+     *
+     *  Empty ("" = no SVC receive) for every stream that does not run
+     *  the VP9 SVC receive path, and when `svc_receive_enabled` is off. */
+    std::string decoded_layer;
+
+    /** The decoded frames per spatial layer (R6 — SVC receive).
+     *
+     *  Index i counts the frames decoded at spatial layer i, so the
+     *  vector has one entry per spatial layer observed on the wire once
+     *  a frame with a layer-info octet was seen (0 .. highest SID).
+     *  Empty when SVC receive is off. */
+    std::vector<std::uint64_t> decoded_frames_per_spatial_layer;
 
     /** The per-encoding statistics of this stream (R3 — the layering
      *  model).
@@ -4089,6 +4124,31 @@ public:
     NIMRTC_API_STABLE
     plugins::Status set_video_sink(std::string_view stream_id,
                                    std::string_view sink_name) noexcept;
+
+    /**
+     * @brief Set the highest VP9 spatial layer the receive side decodes
+     *        for a stream (R6 — SVC receive).
+     *
+     *  When SVC receive is enabled, the receiver decodes only the frames
+     *  whose spatial layer is at or below this number — plus the lower
+     *  layers they depend on (the dependency closure).  Raising or
+     *  lowering the request takes effect on the next inbound frame and
+     *  never resets the decoder (no keyframe request).  The actual layer
+     *  is reported in `VideoStreamStats::decoded_layer`.
+     *
+     *  Calling this also arms the receive gate when `svc_receive_enabled`
+     *  is on; it is the runtime knob the switch tests drive.
+     *
+     *  @param stream_id  The stream's stable id ("default" for the
+     *                    default stream).
+     *  @param max_layer  The highest spatial layer to decode; 0 = base
+     *                    only.
+     *  @return `kOk` on success; `kErrInvalidParam` when the stream is
+     *          unknown; `kErrNotReady` when the engine is closed.
+     */
+    NIMRTC_API_STABLE
+    plugins::Status set_video_receive_max_layer(std::string_view stream_id,
+                                                std::uint32_t max_layer) noexcept;
 
     // ---- Ref-frame timeline map (v1.1 T1/T2, UNSTABLE) -------------------
     //

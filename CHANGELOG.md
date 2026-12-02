@@ -307,6 +307,22 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   （新符号落在 `engine.hpp`，私有状态落在 `video_stream_set.hpp` /
   `engine_video_state.hpp`，manifest 与分类基线计数 204 不变）。
 
+- **VP9 SVC 接收（r6-svc-receive-vp9，R6）。** 接收端能按请求层解码 VP9
+  空间层流（RFC 9559 payload descriptor + SS 结构）：`set_video_receive_max_layer`
+  在下一帧生效，**只解到请求层** —— 依赖闭包（VP9 SS 是链：层 i 依赖 i-1）
+  保证祖先层必解、更高层在解码前被丢弃，切换上下**不冻结**（不解码器重置、
+  不请求关键帧，PLI / FIR 保持零）。VP9 空间层的权威 wire 解析落在模块公共头
+  `vp9/svc.hpp`（`parse_payload_descriptor` / `parse_scalability_structure` /
+  `select_spatial_layer_mask`），引擎接收闸用引擎私有头的内联 SID 解析
+  （ADR-025：引擎不 include vp9 模块头）。公共表面全部 additive
+  （ADR-015）：`EngineConfig::svc_receive_enabled`（默认关 = 今天的行为）/
+  `svc_max_layer`（默认 0 = 只解 base），`VideoStreamStats::decoded_layer`
+  （`"sp<n>"`，与 R4 的 `active_rid` 同一形状；空 = 无 SVC 接收）/
+  `decoded_frames_per_spatial_layer`，运行时旋钮
+  `set_video_receive_max_layer(stream_id, max_layer)`。**新增一个公共头**
+  （ADR-015 增量，204 → 205）：`modules/vp9/include/nimrtc/vp9/svc.hpp`。
+  无 layer-info 的单层流按 base 处理（今天的行为，SVC 统计保持空）。
+
 ### Fixed
 
 - **The DTLS certificate staging rule was a race, and the macOS leg went

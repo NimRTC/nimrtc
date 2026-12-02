@@ -3244,6 +3244,19 @@ target_include_directories(test_r5_ladder_split PRIVATE
     "${CMAKE_SOURCE_DIR}/src/modules/video_sdp_attributes/include"
     "${CMAKE_SOURCE_DIR}/src/modules/video_stats/include")
 
+# R6 (the SVC receive): a VP9 SS stream is decoded only up to the
+# requested spatial layer — ancestors must decode, higher layers are
+# pure waste — and up/down switching does not freeze
+# (specs/slices/r6-svc-receive-vp9.md).  `test_r6_svc_receive` pins the
+# per-layer decode accounting and the dependency closure (验收标准 1–2);
+# `test_r6_layer_switch` drives the runtime request knob up and down and
+# asserts the decode never resets, no keyframe request fires, and
+# `decoded_layer` follows the request (验收标准 3–4).  Both push VP9 RTP
+# into the engine's own receiver and read the engine's stats back — the
+# gating wrapper the engine installs is the one under test.
+nimrtc_add_engine_test(test_r6_svc_receive test_r6_svc_receive.cpp)
+nimrtc_add_engine_test(test_r6_layer_switch test_r6_layer_switch.cpp)
+
 # ---------------------------------------------------------------------------
 # Fuzz targets + corpus replay driver (P2 hardening, 2026-11-09).
 #

@@ -752,7 +752,23 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     // per-encoding ladder levels and the resolution-floor rule) lives in
     // the engine-private video_stream_set.hpp / engine_video_state.hpp,
     // which are not public headers.
-    constexpr std::size_t kBaselineHeaderCount = 204;
+    //
+    // v1.4 R6 SVC-receive slice (specs/slices/r6-svc-receive-vp9.md):
+    // +1 public header (204 -> 205) -- the VP9 SVC receive-side landing
+    // adds the authoritative wire parser to the already-listed vp9
+    // module (the engine's receive gate uses an engine-private inline
+    // SID parse instead, per ADR-025 -- the engine never includes the
+    // vp9 module):
+    //   - vp9/svc.hpp (the RFC 9559 payload descriptor + Scalability
+    //     Structure parser and the spatial-layer dependency closure)
+    // The rest of the R6 surface is additive *fields* / one runtime
+    // accessor on the already-listed engine/engine.hpp:
+    //   - EngineConfig: svc_receive_enabled (default false) /
+    //     svc_max_layer (default 0)
+    //   - VideoStreamStats: decoded_layer / decoded_frames_per_spatial_layer
+    //   - NimRTCEngine::set_video_receive_max_layer (std::string_view
+    //     stream_id, std::uint32_t max_layer)
+    constexpr std::size_t kBaselineHeaderCount = 205;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

@@ -33,10 +33,12 @@
  */
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -60,6 +62,99 @@
 #include "video_stream_set.hpp"
 
 namespace nimrtc::engine::detail {
+
+// ---------------------------------------------------------------------------
+// The SVC receive gate (r6-svc-receive-vp9) — the inline half
+// ---------------------------------------------------------------------------
+//
+// The engine must not depend on the vp9 module (ADR-025: the vp9 module
+// is not on the L4 exception list), so the receive gate parses just the
+// spatial layer id inline — the ~10 lines of wire layout the gate needs
+// — while the vp9 module owns the authoritative full parse of the
+// payload descriptor and the SS structure (`nimrtc/vp9/svc.hpp`).  The
+// two agree on the layer-info octet: |TID(7-5)|U(4)|SID(3-1)|D(0)|,
+// right after the optional picture-id octets (draft-ietf-payload-vp9
+// §4.2).
+
+/** The VP9 payload-descriptor first-octet bits the gate needs. */
+inline constexpr std::uint8_t kSvcPictureIdPresent    = 0x80;  // I
+inline constexpr std::uint8_t kSvcLayerIndicesPresent = 0x20;  // L
+
+/** The spatial layer id of a VP9 payload, parsed inline.
+ *
+ *  Returns nullopt when the payload carries no layer-info octet (a
+ *  single-layer frame — the gate treats it as the base layer) and on
+ *  truncation.  The SID is bits 3-1 of the layer-info octet. */
+inline std::optional<std::uint8_t> svc_spatial_layer_of(
+    core::ByteSpan payload) noexcept {
+    if (payload.empty()) return std::nullopt;
+    const std::uint8_t first = payload[0];
+    if ((first & kSvcLayerIndicesPresent) == 0) return std::nullopt;
+    std::size_t off = 1;
+    if ((first & kSvcPictureIdPresent) != 0) {
+        if (off >= payload.size()) return std::nullopt;
+        const std::uint8_t pid = payload[off++];
+        if ((pid & 0x80) != 0) {          // M — a second picture-id octet
+            if (off >= payload.size()) return std::nullopt;
+            ++off;
+        }
+    }
+    if (off >= payload.size()) return std::nullopt;
+    return static_cast<std::uint8_t>((payload[off] >> 1) & 0x07);
+}
+
+/** Whether a frame of spatial layer `sid` is decoded when the requested
+ *  maximum layer is `max_layer`.
+ *
+ *  VP9 SS inter-layer dependency is a chain (layer i depends on i-1), so
+ *  the dependency closure of the request is {0..max_layer}: ancestors
+ *  must decode, higher layers must not (pure waste). */
+inline bool svc_decode_allows(std::uint32_t max_layer,
+                              std::uint8_t sid) noexcept {
+    return static_cast<std::uint32_t>(sid) <= max_layer;
+}
+
+/** The stats name of a spatial layer, matching the R4 `active_rid`
+ *  shape: "sp0", "sp1", ... */
+inline std::string svc_spatial_layer_name(std::uint8_t sid) noexcept {
+    return "sp" + std::to_string(sid);
+}
+
+/** The receive-side VP9 SVC state (r6-svc-receive-vp9).
+ *
+ *  The requested maximum spatial layer and the per-layer decode
+ *  accounting.  The gate itself is the receiver frame callback the
+ *  engine re-wires when it is armed (`engine_video_streams.cpp`); this
+ *  struct is the state the wrapper reads and writes. */
+struct SvcReceiveState {
+    /** The highest spatial layer currently requested (0 = base only). */
+    std::uint32_t max_layer = 0;
+
+    /** True once the receive gate is armed (the gating wrapper is
+     *  installed on the receiver).  Arming again is idempotent. */
+    bool armed = false;
+
+    /** True once a frame carrying a layer-info octet was seen.  Gates
+     *  the stats naming: no layer info, no SVC reporting. */
+    bool saw_layer_info = false;
+
+    /** Decoded frames per spatial layer (index = SID, 3 bits → 0..7). */
+    std::array<std::uint64_t, 8> decoded_per_layer{};
+
+    /** The highest spatial layer seen on the wire (0xFF = none yet).
+     *  Sizes the per-layer stats vector to the stream's layer range. */
+    std::uint8_t highest_sid_seen = 0xFF;
+
+    /** Frames rejected because their spatial layer exceeded the request. */
+    std::uint64_t frames_rejected = 0;
+
+    /** The total decoded frames (the sum of `decoded_per_layer`). */
+    std::uint64_t decoded_total() const noexcept {
+        std::uint64_t n = 0;
+        for (const std::uint64_t v : decoded_per_layer) n += v;
+        return n;
+    }
+};
 
 /** The video plane's per-engine state. */
 struct VideoState {
@@ -704,6 +799,16 @@ struct VideoState {
      *  `ensure_simulcast_negotiation()` runs (lazily, on the first
      *  send / tick that needs it). */
     detail::VideoSimulcastNegotiation simulcast;
+
+    // ---- The SVC receive gate (r6-svc-receive-vp9) ----------------------
+    //
+    // The receive-side VP9 SVC layer selection: the requested maximum
+    // spatial layer, the per-layer decode accounting and whether the
+    // gating wrapper is installed on the receiver.  Lives here (not on
+    // `VideoStream`) because the receive path feeds the default stream's
+    // receiver (`engine_timeline.cpp`) and because it is per-engine state
+    // like `simulcast` above.
+    SvcReceiveState svc_receive;
 
     // ---- The receive / presentation plane (remote-desktop plan E5-E9) ---
     //

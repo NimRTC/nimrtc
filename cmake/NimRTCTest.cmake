@@ -86,29 +86,23 @@ endif()
 # functions inherit the caller's variable scope), so it resolves to the
 # binary dir of whichever test directory invoked this helper.
 # -----------------------------------------------------------------------------
+# All paths are resolved with `CMAKE_CURRENT_FUNCTION_LIST_DIR`, which
+# CMake sets to the directory of the file that defines the function.
+# Unlike `CMAKE_CURRENT_LIST_DIR`, it keeps the right value inside a
+# function body without a capture-at-include-time workaround.
 set(_nimrtc_wolfssl_cert_dir
     "${CMAKE_SOURCE_DIR}/tests/wolfssl_dtls/certs")
 
-# The staging helper's own path.
-#
-# `CMAKE_CURRENT_LIST_DIR` is NOT usable here: inside a function body it
-# evaluates to the *caller's* directory (the one whose CMakeLists.txt
-# called the function), not to the directory of the file that defines
-# the function.  The build then looks for the script under
-# `tests/NimRTCStageCerts.cmake` and the build dies with "Not a file".
-#
-# `CMAKE_CURRENT_LIST_DIR` is captured here, at include time, when it
-# still means "the directory of THIS file".  The capture is done in the
-# enclosing scope so the function body sees it.
-set(_nimrtc_stage_certs_script
-    "${CMAKE_CURRENT_LIST_DIR}/NimRTCStageCerts.cmake")
-
 function(nimrtc_copy_wolfssl_certs target)
-    # Guard against double-call (this file may be included multiple times across
-    # different test subdirectory includes).
-    if(TARGET _nimrtc_cert_copier_${target})
+    # Guard against double-call (the same target may be staged from two
+    # places in tests/CMakeLists.txt).  Use a global property, not a
+    # dummy target: adding a target here would change the build graph
+    # and could collide with a real target name.
+    get_property(_already GLOBAL PROPERTY NIMRTC_CERTS_COPIED_${target})
+    if(_already)
         return()
     endif()
+    set_property(GLOBAL PROPERTY NIMRTC_CERTS_COPIED_${target} TRUE)
     # The pair is produced by the build, not by the caller: every CI job
     # used to run `scripts/generate_dtls_certs_ci.py` by hand before
     # configuring (fifteen copies of the step).  Now the build owns it
@@ -141,7 +135,7 @@ function(nimrtc_copy_wolfssl_certs target)
         COMMAND ${CMAKE_COMMAND}
             "-DNIMRTC_CERT_SRC=${_nimrtc_wolfssl_cert_dir}"
             "-DNIMRTC_CERT_DST=$<TARGET_FILE_DIR:${target}>/certs"
-            -P "${_nimrtc_stage_certs_script}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/NimRTCStageCerts.cmake"
         # Also seed the CTest working directory (the test-file directory),
         # so `ctest` finds the certs via the relative "certs/server-ecc.pem"
         # lookup.  Only meaningful when the target lives under `<dir>/<cfg>/`
@@ -150,7 +144,7 @@ function(nimrtc_copy_wolfssl_certs target)
         COMMAND ${CMAKE_COMMAND}
             "-DNIMRTC_CERT_SRC=${_nimrtc_wolfssl_cert_dir}"
             "-DNIMRTC_CERT_DST=${CMAKE_CURRENT_BINARY_DIR}/certs"
-            -P "${_nimrtc_stage_certs_script}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/NimRTCStageCerts.cmake"
         COMMENT "Copy wolfssl certs to test output directory"
         VERBATIM)
 endfunction()

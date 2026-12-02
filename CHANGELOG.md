@@ -206,6 +206,7 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   公共头 `engine.hpp` 零改动。
 
 ### Fixed
+
 - **Five dormant acceptance suites reported failures that were never
   defects of the code they guarded.**  Three of them were *test-side*
   bugs, two were a spec that a later slice had legitimately superseded:
@@ -319,7 +320,9 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   > destination going missing (1491 observations in 3 s) and half-written
   > (443 observations for a single 4 MiB copy).  Only the *symptom*
   > differs: POSIX fails the copy loudly, Windows lets it succeed while
-  > the file is briefly absent.
+  > the file is briefly absent.  The counts above are one run's sample;
+  > rerun the probe with `python scripts/test_stage_dtls_certs.py` to
+  > reproduce them on the machine you care about.
 
 - **Encoder bitrate is now configurable; the B1 capability check no
   longer downgrades a high-bitrate request to a hardcoded 1 Mbps**
@@ -356,6 +359,31 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   three-source change set (working tree + slice commits + untracked
   files) via `writeset-boundary.cjs`, with a self-test that proves an
   out-of-bounds path turns them red.
+- **The remaining write-set gates got the same treatment.**  The six
+  zero-change criteria in `v1-audio-pipeline-collaborator` and the srtp
+  criterion in `v1-gm-srtp-suite` also used `git diff HEAD` and were
+  vacuously green on a clean checkout.  They now read the same
+  three-source change set and each has a self-test proving an
+  out-of-bounds path turns it red.
+- **DTLS certificate pair publication is atomic for readers.**  The
+  staging helper used to rename the two files of the pair separately,
+  so a reader could observe a new certificate with the old key.  It
+  now stages both files into a fresh generation directory and replaces
+  a single relative symlink in one atomic rename, under a pair lock;
+  the test tree and examples resolved the helper path via a
+  capture-at-include-time variable, which is now
+  `CMAKE_CURRENT_FUNCTION_LIST_DIR`.  The `nimrtc_copy_wolfssl_certs`
+  double-call guard was checking a target that never existed and has
+  been replaced with a global property, and the duplicate call for
+  `test_dtls_replay_chrome_hello` was removed.  The staging self-test
+  gained a pair-atomicity case and no longer treats the timing-dependent
+  legacy-race reproduction as a mandatory pass condition.  `msquic.dll`
+  now uses the same atomic publication path (a new
+  `NimRTCStageFile.cmake`) instead of a naked `copy_if_different`, and a
+  self-test covers the single-file case.  On Windows, where renaming one
+  directory symlink over another can fail with access denied, both
+  stagers now remove the old link and retry with a warning instead of
+  breaking the build.
 - **写集边界判据的「签收边界」阶梯认不出只把切片 id 放在 `Refs-Slice:`
   trailer 里的提交 —— A1 的验收因此在 CI 上报假越界**
   （v1-video-pipeline-collaborator，A1；ADR-076）。

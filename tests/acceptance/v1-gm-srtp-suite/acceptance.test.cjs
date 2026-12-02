@@ -18,9 +18,11 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const ws = require('../v5-writeset-acceptance/writeset-boundary.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const SRTP_H = 'src/modules/srtp/include/nimrtc/srtp/srtp.hpp';
+const SLICE_ID = 'v1-gm-srtp-suite';
 
 // ---------------------------------------------------------------------------
 // 帮助函数
@@ -264,24 +266,31 @@ test('判据 6：check_api_manifest.py 通过', () => {
 // ---------------------------------------------------------------------------
 
 test('判据 7：srtp 模块的实现文件只改了允许的最小 case', () => {
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--', 'src/modules/srtp/'], {
-        cwd: ROOT,
-        encoding: 'utf8',
-        timeout: 60000,
-    });
-    if (r.error) return; // 非 git 仓 → 跳过
-    // 允许改的：公共头 srtp.hpp，以及实现文件 srtp.cpp（规格 §范围 允许的
-    // 「最小 case」—— 仅为让 switch 在 -Wswitch 下穷尽，不实现 SM4 行为）。
+    // 看本片真实的改动清单（三源并集），不是 `git diff HEAD`——后者
+    // 在干净 CI 树上恒为空，判据永远绿。
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
     const allowed = new Set([
         SRTP_H.replace(/\\/g, '/'),
         'src/modules/srtp/src/srtp.cpp',
     ]);
-    const changed = (r.stdout || '')
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .filter((p) => !allowed.has(p));
-    assert.deepEqual(changed, [], `srtp 模块出现了未授权的改动：${changed.join(', ')}`);
+    const touched = changed.filter((p) =>
+        (p === 'src/modules/srtp' || p.startsWith('src/modules/srtp/')) &&
+        !allowed.has(p));
+    assert.deepEqual(touched, [], `srtp 模块出现了未授权的改动：${touched.join(', ')}`);
+});
+
+test('判据 7（自测）：写集判据真的能红', () => {
+    const touchedBy = (paths) => paths.filter((p) =>
+        (p === 'src/modules/srtp' || p.startsWith('src/modules/srtp/')) &&
+        !['src/modules/srtp/include/nimrtc/srtp/srtp.hpp',
+          'src/modules/srtp/src/srtp.cpp'].includes(p));
+    assert.deepEqual(touchedBy(['src/modules/srtp/src/srtp.cpp']), [],
+        '自测：允许的改动必须判为无越界');
+    assert.ok(touchedBy(['src/modules/srtp/src/sm4gcm_backend.cpp']).length > 0,
+        '自测：越界的 srtp 改动必须被抓到');
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    assert.ok(changed.length > 0,
+        '自测：本片的改动清单不得为空（空清单 = 判据空转）');
 });
 
 test('判据 8：srtp 相关的源文件仍然可编译（头文件自洽）', () => {

@@ -63,17 +63,8 @@ set(NIMRTC_DTLS_CERT_STAGING_DIR
     "${CMAKE_SOURCE_DIR}/tests/wolfssl_dtls/certs"
     CACHE INTERNAL "The generated DTLS certificate directory")
 
-# The staging helper's own path.
-#
-# `CMAKE_CURRENT_LIST_DIR` is NOT usable inside a function body: it
-# evaluates to the *caller's* directory there, not to the directory of
-# the file that defines the function, and the build then looks for the
-# script under `examples/NimRTCStageCerts.cmake` and dies with "Not a
-# file".  It is captured here, at include time, when it still means
-# "the directory of THIS file", in the enclosing scope so the function
-# bodies below see it.
-set(_nimrtc_stage_certs_script
-    "${CMAKE_CURRENT_LIST_DIR}/NimRTCStageCerts.cmake")
+# (No include-time capture is needed for the staging script path: the
+# two functions below resolve it with `CMAKE_CURRENT_FUNCTION_LIST_DIR`.)
 
 # -----------------------------------------------------------------------------
 # nimrtc_generate_dtls_certs()
@@ -231,9 +222,10 @@ function(nimrtc_stage_msquic_dll target)
         "${CMAKE_BINARY_DIR}/src/third_party/msquic/bin/$<CONFIG>/msquic.dll")
 
     add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<IF:$<BOOL:$<CONFIG>>,${_msquic_dll_src},${_msquic_dll_src}>"
-            "$<TARGET_FILE_DIR:${target}>/"
+        COMMAND ${CMAKE_COMMAND}
+            "-DNIMRTC_STAGE_SRC=${_msquic_dll_src}"
+            "-DNIMRTC_STAGE_DST=$<TARGET_FILE_DIR:${target}>/msquic.dll"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/NimRTCStageFile.cmake"
         COMMENT "Staging msquic.dll next to ${target}"
         VERBATIM)
 endfunction()
@@ -268,7 +260,7 @@ function(nimrtc_stage_dtls_certs target)
         COMMAND ${CMAKE_COMMAND}
             "-DNIMRTC_CERT_SRC=${NIMRTC_DTLS_CERT_STAGING_DIR}"
             "-DNIMRTC_CERT_DST=$<TARGET_FILE_DIR:${target}>/certs"
-            -P "${_nimrtc_stage_certs_script}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/NimRTCStageCerts.cmake"
         COMMENT "Staging the Chrome-friendly DTLS certificate for ${target}"
         VERBATIM)
 endfunction()

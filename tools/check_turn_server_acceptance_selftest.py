@@ -80,6 +80,66 @@ def mutate_text(path, old, new):
     _write(path, text.replace(old, new, 1))
 
 
+def mutate_ci_job(tmp, job, old, new):
+    """Mutate `old` -> `new` inside ONE job block of the scratch `ci.yml`.
+
+    Why this exists
+    ---------------
+    The acceptance file guards the **reference TURN server's** CI leg --
+    the `linux-turn:` job -- and it finds that leg by looking for a
+    distinctive anchor (an `apt-get install ... coturn`, a
+    `ci-acceptance.sh` invocation).  A plain whole-file replace cannot
+    express "the one *inside that job*": `str.replace(old, new, 1)`
+    always hits the FIRST occurrence in the file.
+
+    That was harmless while the anchor appeared exactly once.  It is not
+    harmless any more: v1.4's N6 leg (the SDK sample's two-process call
+    behind a real TLS-only relay) lives in the `linux-gcc:` job and
+    installs coturn too, so `ci.yml` now carries **two** coturn
+    installs.  A whole-file replace mutated the N6 one, left the
+    guarded `linux-turn:` one intact, and the acceptance file -- which
+    only checks the `linux-turn:` job -- stayed green.  The mutation
+    went uncaught, and the self-test correctly reported that its guard
+    had a hole in it.
+
+    So the mutation has to be scoped to the JOB BLOCK the guard reads.
+    The block is the text from the job's own header (`\n  <job>:\n`)
+    up to the next job's header, so a mutation cannot leak into a
+    sibling job -- which is the whole point, because the sibling job
+    here contains a copy of the very anchor being mutated.
+
+    The file written is the SCRATCH tree's (`tmp`), never the real
+    `ci.yml`: a self-test that mutates the repository it runs in would
+    be a self-test that damages what it is testing.
+    """
+    path = os.path.join(tmp, CI_REL)
+    text = _read(path)
+
+    # The job's own header, at the indentation a CI job carries
+    # (two spaces).  A bare `job:` would also match the *name* of the
+    # job (`name: linux-turn / reference TURN server`) and any mention
+    # of it in a comment.
+    header = '\n  %s:\n' % job
+    start = text.find(header)
+    if start < 0:
+        raise AssertionError('the guarded job %r is not in %s' % (job, path))
+
+    # The block ends where the next job's header begins: two spaces of
+    # indent and a NON-space third character -- otherwise the search
+    # matches the first two spaces of a four-space indent (a `name:` or
+    # `steps:` key) and cuts the block short.
+    rest = text[start + len(header):]
+    nxt = re.search(r'\n  \S', rest)
+    end = (start + len(header) + nxt.start()) if nxt else len(text)
+    block = text[start:end]
+
+    if old not in block:
+        raise AssertionError('mutation anchor not found in the %r job: %r'
+                             % (job, old[:70]))
+    block = block.replace(old, new, 1)
+    _write(path, text[:start] + block + text[end:])
+
+
 CASES = []
 
 
@@ -96,9 +156,11 @@ def case(name):
 
 @case('the CI leg stops installing coturn natively')
 def _c1(tmp):
-    mutate_text(os.path.join(tmp, CI_REL),
-                'sudo apt-get install -y coturn openssl',
-                'sudo apt-get install -y openssl')
+    # The mutation is scoped to the `linux-turn:` job -- the job the
+    # acceptance file actually guards.  See `mutate_ci_job`.
+    mutate_ci_job(tmp, 'linux-turn',
+                   'sudo apt-get install -y coturn openssl',
+                   'sudo apt-get install -y openssl')
 
 
 @case('the certificate generation step disappears')
@@ -121,9 +183,9 @@ def _c3(tmp):
 
 @case('the CI leg starts using the compose file')
 def _c4(tmp):
-    mutate_text(os.path.join(tmp, CI_REL),
-                'run: bash ./examples/turn-server/ci-acceptance.sh',
-                'run: docker compose -f examples/turn-server/docker-compose.yml up -d')
+    mutate_ci_job(tmp, 'linux-turn',
+                  'run: bash ./examples/turn-server/ci-acceptance.sh',
+                  'run: docker compose -f examples/turn-server/docker-compose.yml up -d')
 
 
 @case('the acceptance file itself executes a lifecycle command')

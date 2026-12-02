@@ -391,6 +391,32 @@ function readText(p) { return fs.readFileSync(p, 'utf8'); }
 function exists(p) { return fs.existsSync(p); }
 
 /**
+ * 取 ci.yml 里**某一个 job 的 block**。
+ *
+ * block 的边界是：job 自己的 header（两空格缩进的 `<job>:`）到下一个
+ * job 的 header 为止。
+ *
+ * 为什么需要它：CI 里装 coturn 的地方**不止一处** —— v1.4 的 N6 leg
+ * （SDK sample 的真双进程中继通话）在 `linux-gcc` job 里也装 coturn。
+ * 于是「ci.yml 里有 `apt-get install coturn`」这种整文件判断，在这种重复
+ * 存在之后就**不再证明任何事**：只要任何一处还在，判据就绿，把真正要守护的
+ * 那一处删掉也照样绿。
+ *
+ * 断言一个 job 的内容，就必须断言**那个 job 的 block**，而不是整个文件。
+ */
+function ciJobBlock(ciText, job) {
+    const header = `\n  ${job}:\n`;
+    const start = ciText.indexOf(header);
+    assert.notStrictEqual(start, -1, `ci.yml 里没有 ${job} 这个 job`);
+    const rest = ciText.slice(start + header.length);
+    // 下一个 job 的 header：两空格缩进、且**第三格不是空格**（否则会撞上
+    // 四空格缩进的 `name:` / `steps:` 之类的子键）。
+    const next = rest.search(/\n  \S/);
+    const end = next >= 0 ? start + header.length + next : ciText.length;
+    return ciText.slice(start, end);
+}
+
+/**
  * 剥掉注释与字符串字面量，只留**可执行代码**。
  *
  * 验收标准 4 / 5 检查的是「验收测试文件不包含这些服务器生命周期命令」——
@@ -521,9 +547,22 @@ test('部署给出 Linux 原生安装 coturn 的参考步骤；验证方式：�
 
     // 「参考步骤」不是「文档说说」：CI 的 Linux leg 真的照这条装。
     // 这条命令在 CI 里，不在部署目录里 —— 部署目录是给开发者看的。
+    //
+    // 判据必须落在 **linux-turn 这个 leg 里面**，不能落在整个 ci.yml 上。
+    //
+    // 原因：v1.4 的 N6（SDK sample 的真双进程中继通话）也在 linux-gcc job
+    // 里装 coturn，所以 ci.yml 现在有**两处** `apt-get install ... coturn`。
+    // 全文件匹配的话，只要**任何一处**还在，判据就绿 —— 于是把
+    // linux-turn leg 的那处删掉（正是本切片要守护的那处），判据仍然是绿的，
+    // 守卫等于没有。整文件匹配在这种重复存在之后就不再证明任何事。
+    //
+    // 所以这里取 linux-turn 的 **job block**：从 `\n  linux-turn:\n` 到下一个
+    // job 的 header 为止。只有这一段里还有 `apt-get install ... coturn`，
+    // 「参考步骤被兑现」才成立。
     const ci = readText(path.join(ROOT, '.github', 'workflows', 'ci.yml'));
-    assert.match(ci, /apt-get\s+install[^\n]*coturn/,
-        'CI 的 Linux leg 没有 `apt-get install coturn`，部署的参考步骤没有被兑现');
+    const turnJob = ciJobBlock(ci, 'linux-turn');
+    assert.match(turnJob, /apt-get\s+install[^\n]*coturn/,
+        'CI 的 linux-turn leg 没有 `apt-get install coturn`，部署的参考步骤没有被兑现');
 });
 
 test('参考部署包含生成自签名证书的步骤且启动配置引用该证书；验证方式：存在 `openssl req` 或等效自签证书生成命令，且启动配置引用该证书路径', () => {
@@ -626,8 +665,13 @@ test('compose 文件存在且仅作为开发者路径或归档证据；验证方
 
     // (c) compose 只作为归档证据：CI 的 linux-turn leg 用的是原生 coturn，
     //     不是 compose。腿里没有容器调用。
+    //
+    // 判据落在 linux-turn 的 **job block** 上，而不是从 `linux-turn:` 到文件
+    // 末尾的整段尾巴：从那之后还排着 linux-gcc 等别的 job，而 v1.4 的 N6
+    // leg（linux-gcc job）恰恰**要**用容器以外的方式装 coturn —— 但它不
+    // 使用 compose。把整段尾巴算进来，别的 job 的选择会污染这条判据。
     const ci = readText(path.join(ROOT, '.github', 'workflows', 'ci.yml'));
-    const turnLeg = ci.slice(ci.indexOf('linux-turn:'));
+    const turnLeg = ciJobBlock(ci, 'linux-turn');
     assert.ok(!/docker\s+(compose|run|build)/.test(turnLeg),
         'CI 的 linux-turn leg 不应使用 docker —— compose 只是开发者/归档路径');
 });
@@ -781,9 +825,12 @@ test('部署的验收脚本真的做了 TURN 分配并断言了中继地址；�
         'ci-acceptance.sh 的负控没有判定 TLS 客户端拿不到分配 —— 降级会被放过');
 
     // (g) 这个脚本由 CI 的 linux-turn leg 执行。
+    //     同样落在 job block 上：别的 job（linux-gcc 的 N6 leg）也提到
+    //     turn-server 目录里的脚本，但那不是「本脚本由 linux-turn 执行」。
     const ci = readText(path.join(ROOT, '.github', 'workflows', 'ci.yml'));
-    assert.match(ci, /examples\/turn-server\/ci-acceptance\.sh/,
-        'CI 没有执行 examples/turn-server/ci-acceptance.sh —— 行为验证没有发生');
+    const turnLeg = ciJobBlock(ci, 'linux-turn');
+    assert.match(turnLeg, /examples\/turn-server\/ci-acceptance\.sh/,
+        'CI 的 linux-turn leg 没有执行 examples/turn-server/ci-acceptance.sh —— 行为验证没有发生');
 });
 
 test('REQUESTED-TRANSPORT 的协议号在 byte 0（RFC 5766 §14.3）；验证方式：Allocate 请求里带的属性值的第 1 个字节 === 17', async () => {

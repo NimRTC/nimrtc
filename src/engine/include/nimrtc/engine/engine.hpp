@@ -1076,6 +1076,17 @@ struct NIMRTC_API_STABLE EngineConfig {
     /** Capture / encode frame rate in frames per second. Default = 30. */
     std::uint32_t video_fps    = 30;
 
+    /** Encoder target bitrate in bits per second.
+     *
+     *  This is the bitrate the host asks the encoder to start from.  It
+     *  is used twice: as the B1 capability check at `open()` (so a codec
+     *  that cannot meet the requested rate is rejected up front) and as
+     *  the initial `plugins::VideoCodecConfig::bitrate_bps`.
+     *
+     *  Default = 0, which keeps the legacy 1 Mbps probe and is fully
+     *  backward-compatible.  See ADR-083. */
+    std::uint32_t video_bitrate_bps = 0;
+
     /** Enable the GPU zero-copy video send path (Phase 3 / C3).
      *
      *  Default = **off**, which preserves the existing behaviour exactly:

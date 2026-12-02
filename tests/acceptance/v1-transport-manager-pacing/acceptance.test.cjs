@@ -182,13 +182,22 @@ const ENGINE_STUBS = [
     ['compute_video_stream_shares', /void NimRTCEngine::compute_video_stream_shares\(\s*std::uint32_t estimate\) noexcept \{/],
 ];
 
-// 收窄后的签名必须收 VideoStreamSet/RateWindow/XrState，而不是整个 VideoState。
+// 收窄后的签名必须收 VideoStreamSet/RateWindow/peer_tmmbr_limit_bps，而不是整个 VideoState。
+//
+// 关于 `peer_tmmbr_limit_bps`：本片的初稿写的是 `detail::XrState& xr`，但那已被
+// A3（`v1-rtcp-processor-collaborator`，PR #201，2026-11-30）取代 —— XR / TMMBR
+// 状态整体搬进了 RTCP 平面协作者 `RtcpProcessor`，`engine_xr_state.hpp` 被删除。
+// 本片的节奏逻辑只需要 `XrState` 里的**一个**字段（`peer_tmmbr_limit_bps`），
+// 所以 A3 之后这个接缝收窄成了一个纯标量。断言跟着实现走。
+//
+// 详见 `specs/slices/v1-transport-manager-pacing.md` §实施发现 与
+// `docs/adr/ADR-080-cross-tu-layout-consistency.md` 的「修订」一节。
 const NARROWED_PARAMS = [
     ['feed_video_measured_bitrate',
      /detail::VideoStreamSet& video_streams,/, /std::uint64_t& video_bytes_sent,/,
      /detail::RateWindow& video_rate_window/],
     ['compute_video_stream_shares',
-     /detail::XrState& xr,/, /detail::VideoStreamSet& video_streams/],
+     /std::uint32_t peer_tmmbr_limit_bps,/, /detail::VideoStreamSet& video_streams/],
 ];
 
 const FORBIDDEN_BACKEND_TYPES = [

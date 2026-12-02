@@ -120,6 +120,19 @@ struct DecoderRecord {
     np::Status answer = np::kOk;
 };
 
+/** What the codec fake observed. */
+struct CodecRecord {
+    int opens = 0;
+    int closes = 0;
+    /** The codec's largest width — the test shrinks it to make the
+     *  engine's capability check (plan B1) refuse the request. */
+    std::uint32_t max_width = 1920;
+    /** The codec's largest height. */
+    std::uint32_t max_height = 1080;
+    /** The codec's largest bitrate (ADR-083).  0 means unlimited. */
+    std::uint32_t max_bitrate_bps = 0;
+};
+
 /** What the sender fake observed. */
 struct SenderRecord {
     int pushes = 0;
@@ -365,6 +378,121 @@ public:
 private:
     // (the level is public: the test sets it)
 };
+
+/**
+ * A codec whose capability set the test controls.
+ *
+ * The capability set is what makes the engine's B1 check fatal: a
+ * geometry the codec cannot deliver is refused at `open()` with
+ * `kVideoCodecUnsupported`, and that is a `fail()` path — the one that
+ * used to leave the error latch set for the next attempt.
+ *
+ * The deprecation warning is suppressed locally on purpose: the test
+ * *wants* to use the deprecated combined interface (that is the seam
+ * the engine resolves by default), and the warning is not an error.
+ */
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
+class FlakyCodec final : public np::IVideoCodec {
+public:
+    explicit FlakyCodec(CodecRecord& rec) noexcept : rec_(&rec) {}
+
+    np::VideoCodecKind kind() const noexcept override {
+        return np::VideoCodecKind::kH264;
+    }
+    std::string_view codec_name() const noexcept override { return "h264"; }
+
+    np::Status encode(const np::VideoFrame&, std::uint8_t*, std::size_t,
+                       np::EncodedVideoFrame&) noexcept override {
+        return np::kOk;
+    }
+    np::Status force_keyframe() noexcept override { return np::kOk; }
+    np::VideoCodecStats stats() const noexcept override { return {}; }
+    np::VideoCodecConfig config() const noexcept override {
+        np::VideoCodecConfig cfg;
+        cfg.width = 640;
+        cfg.height = 480;
+        cfg.fps = 30;
+        cfg.bitrate_bps = 500000;
+        cfg.pixel_format = np::VideoPixelFormat::kI420;
+        return cfg;
+    }
+    np::Status update_config(np::VideoCodecConfig) noexcept override {
+        return np::kOk;
+    }
+    np::Status set_params(const np::VideoEncoderParams&) noexcept override {
+        return np::kOk;
+    }
+    np::VideoEncoderParams params() const noexcept override { return {}; }
+    np::Status decode(const np::EncodedVideoFrame&, np::VideoFrame&,
+                       std::uint8_t* const*) noexcept override {
+        return np::kOk;
+    }
+    np::Status decode_zero_copy(const np::EncodedVideoFrame&,
+                                 np::GpuBuffer&) noexcept override {
+        return np::kOk;
+    }
+    std::uint8_t payload_type() const noexcept override { return 102; }
+
+    // ---- IVideoCodec's direction flags -----------------------------------
+
+    bool can_encode() const noexcept override { return true; }
+    bool can_decode() const noexcept override { return true; }
+
+    // ---- The capability set (plan B1) -------------------------------------
+
+    np::VideoCodecCapabilities capabilities() const noexcept override {
+        np::VideoCodecCapabilities caps{};
+        caps.max_width  = rec_->max_width;
+        caps.max_height = rec_->max_height;
+        caps.max_fps    = 60;
+        caps.pixel_formats = {np::VideoPixelFormat::kI420};
+        caps.max_bitrate_bps = rec_->max_bitrate_bps;
+        return caps;
+    }
+
+    // ---- IPlugin ---------------------------------------------------------
+
+    const char* name() const noexcept override { return "flaky-codec"; }
+    np::Status open() noexcept override {
+        ++rec_->opens;
+        return np::kOk;
+    }
+    void close() noexcept override { ++rec_->closes; }
+
+private:
+    CodecRecord* rec_;
+};
+
+/** A factory for the flaky codec. */
+class FlakyCodecFactory final : public np::IVideoCodecFactory {
+public:
+    explicit FlakyCodecFactory(CodecRecord& rec) noexcept : rec_(&rec) {}
+
+    std::string_view id() const noexcept override { return "test-flaky-codec"; }
+    std::string_view display_name() const noexcept override {
+        return "Flaky codec (the test's own)";
+    }
+
+    np::IVideoCodec* create(np::VideoCodecConfig) const override {
+        return new FlakyCodec(*rec_);
+    }
+
+private:
+    CodecRecord* rec_;
+};
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 // ---------------------------------------------------------------------------
 // The harness
@@ -821,6 +949,101 @@ TEST(VideoPipeline, ADegradedSinkRecordsWhyItDegraded) {
     EXPECT_EQ(h.sink_backend, "test-fake-sink");
     EXPECT_NE(h.sink, nullptr);
     EXPECT_EQ(rec.opens, 1);
+}
+
+// ---------------------------------------------------------------------------
+// 13. The re-open after a failed init (the sticky-latch fix)
+// ---------------------------------------------------------------------------
+
+TEST(VideoPipeline, AFailedInitDoesNotPoisonTheNextOne) {
+    // The engine's `open()` may be retried after a failed attempt: a
+    // failed `open()` leaves the engine in `kConstructed`, so the retry
+    // is allowed.  The video plane's own error latch must therefore be
+    // cleared at the *entry* of `init()` and not only by `shutdown()` —
+    // otherwise the second attempt reads the first attempt's error code
+    // as its own verdict and returns it, without ever trying.
+    //
+    // The symptom was a permanently unopenable instance: the retry
+    // rebuilt the capture device (the failing path's `shutdown()` had
+    // reset the slot) and then returned the stale code, leaking the
+    // device it had just opened.
+    Harness h;
+    CodecRecord rec;
+    auto factory = std::make_shared<FlakyCodecFactory>(rec);
+
+    nc::PluginRegistry::instance().register_video_codec("test-flaky-codec",
+                                                        factory.get());
+    h.config.video_codec_name = "test-flaky-codec";
+
+    // The host asks for a geometry the codec cannot deliver: the
+    // capability check (plan B1) refuses it, and that refusal is a
+    // `fail()` path — the one that used to leave the latch set.
+    h.config.video_width  = 3840;
+    h.config.video_height = 2160;
+
+    // The first attempt: the codec tops out at 1920x1080.
+    rec.max_width  = 1920;
+    rec.max_height = 1080;
+    const std::uint32_t first_rc = h.pipeline.init();
+    EXPECT_NE(first_rc, np::kOk) << "the first attempt must fail";
+    EXPECT_EQ(first_rc, nc::kVideoCodecUnsupported);
+
+    // The second attempt: the codec can do the geometry now.  The stale
+    // error code must not be read as this attempt's verdict.
+    rec.max_width  = 4096;
+    rec.max_height = 2160;
+    const std::uint32_t second_rc = h.pipeline.init();
+    EXPECT_EQ(second_rc, np::kOk)
+        << "the second init() must not inherit the first one's error code";
+
+    nc::PluginRegistry::instance().unregister_video_codec("test-flaky-codec");
+}
+
+// ---------------------------------------------------------------------------
+// 14. The configurable bitrate probe (ADR-083)
+// ---------------------------------------------------------------------------
+
+TEST(VideoPipeline, RequestedBitrateIsCheckedAgainstCodecCapabilities) {
+    // The 1 Mbps hardcode used to be both the B1 probe and the encoder's
+    // initial bitrate.  A host that asked for 20 Mbps therefore passed
+    // B1 against a codec capped at 2 Mbps, and `open()` succeeded —
+    // the requirement was silently downgraded to 1 Mbps.
+    Harness h;
+    CodecRecord rec;
+    rec.max_bitrate_bps = 2'000'000;
+    auto factory = std::make_shared<FlakyCodecFactory>(rec);
+
+    nc::PluginRegistry::instance().register_video_codec("test-flaky-codec",
+                                                        factory.get());
+    h.config.video_codec_name = "test-flaky-codec";
+    h.config.video_bitrate_bps = 20'000'000;
+
+    const std::uint32_t rc = h.pipeline.init();
+    EXPECT_EQ(rc, nc::kVideoCodecUnsupported)
+        << "a codec that cannot meet the requested bitrate must be refused at init()";
+
+    nc::PluginRegistry::instance().unregister_video_codec("test-flaky-codec");
+}
+
+TEST(VideoPipeline, ZeroBitrateKeepsTheLegacyProbe) {
+    // Backward compatibility: hosts that never set `video_bitrate_bps`
+    // must keep the old 1 Mbps probe and still open successfully against
+    // a codec whose cap is exactly 1 Mbps.
+    Harness h;
+    CodecRecord rec;
+    rec.max_bitrate_bps = 1'000'000;
+    auto factory = std::make_shared<FlakyCodecFactory>(rec);
+
+    nc::PluginRegistry::instance().register_video_codec("test-legacy-codec",
+                                                        factory.get());
+    h.config.video_codec_name = "test-legacy-codec";
+    EXPECT_EQ(h.config.video_bitrate_bps, 0u);
+
+    const std::uint32_t rc = h.pipeline.init();
+    EXPECT_EQ(rc, np::kOk)
+        << "the default 1 Mbps probe must keep working";
+
+    nc::PluginRegistry::instance().unregister_video_codec("test-legacy-codec");
 }
 
 }  // namespace

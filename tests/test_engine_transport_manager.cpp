@@ -133,7 +133,7 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
     EngineErrorCallback on_error;
     plugins::IICETransport* ice = nullptr;
     std::string dc_factory_id;
-    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    std::shared_ptr<plugins::IVideoEncoder> video_codec;
     const bool is_open_state = false;
     plugins::BufferView dummy;
 
@@ -162,10 +162,10 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
         [](const plugins::BufferView&) {});
 
     transport.drain_dtls(
-        state, ice, video_encoder, is_open_state,
+        state, ice, video_codec, is_open_state,
         [](NimRTCEngine::CallFailure, std::string_view) {},
         [](std::span<const std::uint8_t>) {});
-    transport.maybe_install_srtp_keys(state, video_encoder, is_open_state);
+    transport.maybe_install_srtp_keys(state, video_codec, is_open_state);
 
     transport.update_ice_send_gate(state, ice);
     transport.poll_ice_recovery(
@@ -178,7 +178,7 @@ TEST(TransportManagerFacade, ConstructsAndEveryPublicMethodIsCallable) {
 
     transport.on_transport_recv(
         state, ice, dummy, [] { return false; }, [] { return false; },
-        video_encoder, is_open_state, [](plugins::BufferView) {},
+        video_codec, is_open_state, [](plugins::BufferView) {},
         [](const rtp::PacketView&) {},
         [](NimRTCEngine::CallFailure, std::string_view) {},
         [](std::span<const std::uint8_t>) {});
@@ -2810,23 +2810,23 @@ TEST(TransportManagerDtlsSrtp, DrainDtlsReportsFailureWhenDtlsFails) {
 TEST(TransportManagerDtlsSrtp, MaybeInstallSrtpKeysSkipsWithoutSessionOrKeys) {
     IceHarness h;
     SessionState state;
-    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    std::shared_ptr<plugins::IVideoEncoder> video_codec;
 
     // No DTLS session at all.
     h.dtls_w.reset();
-    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
     EXPECT_FALSE(h.security.srtp_installed);
 
     // DTLS present but not Connected.
     h.dtls_w = h.dtls;
     h.dtls->state_val = nimrtc::dtls::DtlsState::HelloSent;
-    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
     EXPECT_FALSE(h.security.srtp_installed);
 
     // Connected but no SRTP context injected.
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
     h.dtls->keying_material = make_keying_material();
-    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
     EXPECT_FALSE(h.security.srtp_installed);
 }
 
@@ -2834,13 +2834,13 @@ TEST(TransportManagerDtlsSrtp, MaybeInstallSrtpKeysInstallsKeysWhenConnected) {
     nimrtc::srtp::register_default_plugins();
     IceHarness h;
     SessionState state;
-    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    std::shared_ptr<plugins::IVideoEncoder> video_codec;
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
     h.dtls->keying_material = make_keying_material();
     state.dtls_is_client = true;
 
-    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
 
     EXPECT_TRUE(h.security.srtp_installed);
     // The RFC 5764 halves: the peer's keys make the inbound session, our own
@@ -2911,7 +2911,7 @@ TEST(TransportManagerSrtpProfile,
     nimrtc::srtp::register_default_plugins();
     IceHarness h;
     SessionState state;
-    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    std::shared_ptr<plugins::IVideoEncoder> video_codec;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
@@ -2924,7 +2924,7 @@ TEST(TransportManagerSrtpProfile,
     km.profile = nimrtc::dtls::SrtpProfile::Aes128Gcm;
     h.dtls->keying_material = km;
 
-    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
 
     EXPECT_FALSE(h.security.srtp_installed)
         << "the keys must NOT be installed when the negotiated profile "
@@ -2941,7 +2941,7 @@ TEST(TransportManagerSrtpProfile,
     nimrtc::srtp::register_default_plugins();
     IceHarness h;
     SessionState state;
-    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    std::shared_ptr<plugins::IVideoEncoder> video_codec;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
@@ -2954,7 +2954,7 @@ TEST(TransportManagerSrtpProfile,
     km.profile = nimrtc::dtls::SrtpProfile::Aes128CmSha1_80;
     h.dtls->keying_material = km;
 
-    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
 
     EXPECT_TRUE(h.security.srtp_installed);
     EXPECT_NE(h.srtp->get_session(0, /*outgoing=*/false), nullptr);
@@ -2977,7 +2977,7 @@ TEST(TransportManagerSrtpProfile, TheAeadSaltIsCutToTwelveBytes) {
 
     IceHarness h;
     SessionState state;
-    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    std::shared_ptr<plugins::IVideoEncoder> video_codec;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>(
         "recording-srtp");
@@ -2999,7 +2999,7 @@ TEST(TransportManagerSrtpProfile, TheAeadSaltIsCutToTwelveBytes) {
     h.dtls->keying_material = km;
 
     reset_recording_srtp_backend();
-    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
 
     EXPECT_TRUE(h.security.srtp_installed);
 
@@ -3028,7 +3028,7 @@ TEST(TransportManagerSrtpProfile, TheAesCmSaltKeepsItsFourteenBytes) {
 
     IceHarness h;
     SessionState state;
-    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    std::shared_ptr<plugins::IVideoEncoder> video_codec;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>(
         "recording-srtp");
@@ -3044,7 +3044,7 @@ TEST(TransportManagerSrtpProfile, TheAesCmSaltKeepsItsFourteenBytes) {
     h.dtls->keying_material = km;
 
     reset_recording_srtp_backend();
-    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
 
     EXPECT_TRUE(h.security.srtp_installed);
     ASSERT_NE(h.srtp->get_session(0, /*outgoing=*/true), nullptr);
@@ -3059,7 +3059,7 @@ TEST(TransportManagerSrtpProfile, AZeroLengthSaltRefusesToInstallTheKeys) {
     nimrtc::srtp::register_default_plugins();
     IceHarness h;
     SessionState state;
-    std::shared_ptr<plugins::IVideoEncoder> video_encoder;
+    std::shared_ptr<plugins::IVideoEncoder> video_codec;
 
     h.srtp = std::make_unique<nimrtc::srtp::SrtpContext>();
     h.dtls->state_val = nimrtc::dtls::DtlsState::Connected;
@@ -3069,7 +3069,7 @@ TEST(TransportManagerSrtpProfile, AZeroLengthSaltRefusesToInstallTheKeys) {
     km.master_salt_len = 0;
     h.dtls->keying_material = km;
 
-    h.transport.maybe_install_srtp_keys(state, video_encoder, true);
+    h.transport.maybe_install_srtp_keys(state, video_codec, true);
 
     EXPECT_FALSE(h.security.srtp_installed);
 }

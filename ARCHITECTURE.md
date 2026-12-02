@@ -274,11 +274,15 @@ it only hands the transport over and receives callbacks.
    plan §4.3 / D1): a member that only one feature reads or writes belongs
    to that feature's collaborator, not to `Impl`.  The collaborators
    (`detail::AudioState`, `detail::VideoState`, `detail::SessionState`,
-   `detail::ScratchBuffers`, `detail::TimelineState`, `detail::XrState`,
+   `detail::ScratchBuffers`, `detail::TimelineState`,
    `detail::FeedbackState`, `detail::SecurityState`, `detail::RenderState`,
    `detail::ControlChannelInbox`, `detail::ControlChannelSeam`,
    `detail::QoeSeam`, `detail::RefFrameTable`) live in private headers under
-   `src/engine/src/` and are not installed.  `engine_impl.hpp` itself keeps
+   `src/engine/src/` and are not installed.  The RTCP plane's XR / TMMBR
+   state is owned by the `detail::RtcpProcessor` collaborator
+   (`src/engine/src/rtcp_processor.hpp`) — it used to be a separate
+   `detail::XrState`, but that split two owners of one protocol and was
+   folded into the RTCP plane.  `engine_impl.hpp` itself keeps
    the engine's *composition* — the SDP parser and munger, the DTLS handle,
    the SRTP context, the transport session — and nothing else.
 

@@ -179,6 +179,10 @@ void NimRTCEngine::init_audio_modules() noexcept {
     // The engine's close() resets the concrete 3A fallback through
     // `impl_->audio3a_concrete`; the collaborator owns the object, so the
     // handle is copied back after creation (engine.cpp stays untouched).
+    //
+    // The copy is a **second reference** to the same object, not a second
+    // owner: `AudioPipeline::shutdown()` releases the collaborator's
+    // reference on close(), so both handles die together.
     impl_->audio_pipeline.init_audio_modules();
     impl_->audio3a_concrete = impl_->audio_pipeline.concrete_3a_handle();
 }

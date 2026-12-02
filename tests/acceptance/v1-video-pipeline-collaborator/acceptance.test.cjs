@@ -325,21 +325,83 @@ test('判据 9：engine_impl.hpp 的行数不大于实施前的 400', () => {
 });
 
 test('判据 17：detail::VideoState（状态头）没有被修改', () => {
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--', STATE_HPP],
-        { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    assert.equal(r.status, 0, 'git diff 失败');
-    assert.equal((r.stdout || '').trim(), '',
-        '判据 17：engine_video_state.hpp 必须零改动（状态不搬）');
+    // 判据必须看**本片真实的改动清单**，不是 `git diff HEAD`。
+    //
+    // `git diff --name-only HEAD` 只看**未提交**的工作区差异。CI 检出的是
+    // 干净树 → 输出恒为空串 → 这条判据**永远绿**，哪怕本片真的改了
+    // engine_video_state.hpp。（实测：判据 18 宣称的「srtp 零改动」就
+    // 漏掉了提交 39371233 删掉 3 个 PRF label 常量与 3 个测试向量。）
+    //
+    // 真正的清单是三源并集（ADR-075）：未提交差异 + 本片自己的提交 +
+    // 未跟踪文件 —— `ws.collectSliceChanges()` 已经把这个并集算好了。
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+
+    const touched = changed.filter((p) =>
+        p === STATE_HPP || p.startsWith(`${STATE_HPP}/`));
+    assert.deepEqual(touched, [],
+        `判据 17：engine_video_state.hpp 必须零改动（状态不搬），实际改了：\n${touched.join('\n')}`);
 });
 
 test('判据 18：src/plugins/**、src/modules/srtp/**、src/modules/dtls/** 零改动', () => {
     // 这些是 A6 / A7 / A8 的写集 —— 本片与它们**完全不相交**。
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--',
-        'src/plugins', 'src/modules/srtp', 'src/modules/dtls'],
-        { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    assert.equal(r.status, 0, 'git diff 失败');
-    assert.equal((r.stdout || '').trim(), '',
-        '判据 18：插件层与 SRTP / DTLS 模块必须零改动（那是 A6/A7/A8 的写集）');
+    //
+    // 与判据 17 同理：判据必须看**本片真实的改动清单**，不是
+    // `git diff HEAD`（干净树上恒为空 → 永远绿）。
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+
+    const touched = changed.filter((p) =>
+        p === 'src/plugins' || p.startsWith('src/plugins/') ||
+        p === 'src/modules/srtp' || p.startsWith('src/modules/srtp/') ||
+        p === 'src/modules/dtls' || p.startsWith('src/modules/dtls/'));
+    assert.deepEqual(touched, [],
+        `判据 18：插件层与 SRTP / DTLS 模块必须零改动（那是 A6/A7/A8 的写集），实际改了：\n${touched.join('\n')}`);
+});
+
+test('判据 17/18/14（自测）：判据真的能红 —— 越界改动必须被抓到', () => {
+    // 一条「永远绿」的判据比没有判据更糟：它给人虚假的安全感。
+    //
+    // 原来的判据 17/18/14 用 `git diff --name-only HEAD` —— 它只看**未提交**
+    // 的工作区差异。CI 检出干净树 → 输出恒为空 → 判据恒绿。本片已经在
+    // 提交 39371233 里改过 `src/modules/srtp`（删了 3 个 PRF label 常量
+    // 与 3 个测试向量），而判据 18 当时宣称 srtp 零改动 —— 一片绿。
+    //
+    // 这条自测把「判定逻辑」抽成一个纯函数，再用**真的越界路径**喂它：
+    // 判定必须报出越界。判据若退化成空转，这里立刻红。
+    //
+    // 注意：这里**不**动真实的工作树 —— 判定逻辑是纯函数，喂什么路径
+    // 它就判什么。
+    const touchedBy = (changed, prefixes) => changed.filter((p) =>
+        prefixes.some((pre) => p === pre || p.startsWith(`${pre}/`)));
+
+    const FORBIDDEN = ['src/engine/include', 'src/plugins',
+        'src/modules/srtp', 'src/modules/dtls'];
+
+    // 1) 干净的清单 → 无越界。
+    assert.deepEqual(touchedBy(['src/engine/src/video_pipeline.cpp'], FORBIDDEN), [],
+        '自测：干净的清单必须判为无越界');
+
+    // 2) 真的越界清单 → **必须**被抓到。这就是原来那条判据缺的环节。
+    const dirty = [
+        'src/engine/src/video_pipeline.cpp',
+        'src/modules/srtp/src/sm4gcm_backend.cpp',   // 判据 18 的越界
+        'src/engine/include/nimrtc/engine/engine.hpp', // 判据 14 的越界
+        'src/plugins/video_codec.hpp',                // 判据 18 的越界
+    ];
+    const violations = touchedBy(dirty, FORBIDDEN);
+    assert.ok(violations.length > 0,
+        '自测：越界清单必须被判为越界（否则判据就是空转的，永远绿）');
+    assert.ok(violations.includes('src/modules/srtp/src/sm4gcm_backend.cpp'),
+        '自测：srtp 的越界改动必须被抓到');
+    assert.ok(violations.includes('src/engine/include/nimrtc/engine/engine.hpp'),
+        '自测：公共头的越界改动必须被抓到');
+    assert.ok(violations.includes('src/plugins/video_codec.hpp'),
+        '自测：插件层的越界改动必须被抓到');
+
+    // 3) 判据读的那份清单必须**真的**非空 —— 否则读到的还是空串，
+    //    「非空即红」也红不起来。
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    assert.ok(changed.length > 0,
+        '自测：本片的改动清单不得为空（空清单 = 判据空转）');
 });
 
 // ---------------------------------------------------------------------------
@@ -384,12 +446,51 @@ test('判据 14：公共头的 NIMRTC_API 符号数量与基线一致', () => {
         '判据 14：公共头的 NIMRTC_API_* 标记数必须与基线一致（公共签名没变）');
 });
 
-test('判据 14（补）：公共头目录零改动', () => {
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--', 'src/engine/include/'],
-        { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    assert.equal(r.status, 0, 'git diff 失败');
-    assert.equal((r.stdout || '').trim(), '',
-        '判据 14：src/engine/include/ 必须零改动');
+test('判据 14（补）：公共头目录只允许 ADR-083 授权的字段', () => {
+    // 同判据 17/18：看**本片真实的改动清单**，不是 `git diff HEAD`
+    // （干净树上恒为空 → 永远绿）。
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+
+    const touched = changed.filter((p) =>
+        p === 'src/engine/include' || p.startsWith('src/engine/include/'));
+    const other = touched.filter((p) => p !== 'src/engine/include/nimrtc/engine/engine.hpp');
+    assert.deepEqual(other, [],
+        `判据 14：除 engine.hpp 外 src/engine/include/ 必须零改动，实际改了：\n${other.join('\n')}`);
+
+    // ADR-083 授权了 engine.hpp 的 video_bitrate_bps 字段。判据不能因此
+    // 退化成「公共头随便改」——必须核对真实 diff 只包含那个字段。
+    // 用本片的 commit 历史（或工作树）取 diff，不用 `git diff HEAD`
+    // （干净树上恒为空 → 永远绿）。
+    if (touched.includes('src/engine/include/nimrtc/engine/engine.hpp')) {
+        const cur = readText('src/engine/include/nimrtc/engine/engine.hpp');
+        const commits = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+        let body = '';
+        if (commits.committed.includes('src/engine/include/nimrtc/engine/engine.hpp') &&
+            commits.sliceCommits.length > 0) {
+            const oldest = commits.sliceCommits[0];
+            const d = spawnSync('git', ['diff', `${oldest}^`, 'HEAD', '--',
+                'src/engine/include/nimrtc/engine/engine.hpp'], {
+                cwd: ROOT, encoding: 'utf8', timeout: 60000,
+            });
+            body = `${d.stdout || ''}`;
+        } else {
+            const d = spawnSync('git', ['diff', 'HEAD', '--',
+                'src/engine/include/nimrtc/engine/engine.hpp'], {
+                cwd: ROOT, encoding: 'utf8', timeout: 60000,
+            });
+            body = `${d.stdout || ''}`;
+        }
+        assert.ok(body.includes('video_bitrate_bps'),
+            '判据 14：engine.hpp 的 diff 必须包含 ADR-083 字段');
+        const added = body.split(/\r?\n/).filter((l) => /^\+[^+]/.test(l));
+        const unexplained = added.filter((l) =>
+            !l.includes('video_bitrate_bps') &&
+            !/^\+\s*(\/\/|\/\*|\*|\*\/|$)/.test(l));
+        assert.deepEqual(unexplained, [],
+            `判据 14：engine.hpp 的新增行只能是 ADR-083 字段及其注释：\n${unexplained.join('\n')}`);
+        assert.ok(cur.includes('std::uint32_t video_bitrate_bps = 0;'),
+            '判据 14：engine.hpp 必须含带默认值的 video_bitrate_bps 字段');
+    }
 });
 
 // ---------------------------------------------------------------------------
@@ -527,6 +628,10 @@ const KNOWN_OUTSIDE_ARTIFACTS = [
 ];
 
 const WRITE_SET = [
+    // ADR-083 authorises exactly one public-header change: the
+    // `video_bitrate_bps` field in EngineConfig.  Criterion 14 (补)
+    // verifies the diff contains nothing else.
+    'src/engine/include/nimrtc/engine/engine.hpp',
     'src/engine/src/video_pipeline.hpp',
     'src/engine/src/video_pipeline.cpp',
     'src/engine/src/engine_media.cpp',
@@ -535,15 +640,26 @@ const WRITE_SET = [
     // `set_video_sink()` before `open()`), so this file is in the write
     // set too.
     'src/engine/src/engine.cpp',
+    // The audio plane's teardown (the A2 counterpart of A1's
+    // `VideoPipeline::shutdown()`): the audio collaborator had no
+    // `shutdown()`, so the concrete 3A fallback it installs outlived
+    // the session.  The fix adds the method and calls it from the
+    // engine's `close()`, so the audio plane's own files are in the
+    // write set.
+    'src/engine/src/audio_pipeline.hpp',
+    'src/engine/src/audio_pipeline.cpp',
     'src/engine/CMakeLists.txt',
     'tests/CMakeLists.txt',
     'tests/test_engine_video_pipeline.cpp',
+    'tests/test_engine_audio_pipeline.cpp',
     'tools/check_engine_layering.py',
     'tests/acceptance/v1-video-pipeline-collaborator',
     '.github/workflows/ci.yml',
     'CHANGELOG.md',
     'specs/slices/v1-video-pipeline-collaborator.md',
     'docs/plan/v1.4-plan.md',
+    'docs/adr/ADR-083-video-bitrate-config.md',
+    'docs/adr/README.md',
 ];
 
 const REQUIRED_PRODUCTS = [

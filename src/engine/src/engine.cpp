@@ -531,10 +531,26 @@ void NimRTCEngine::close() noexcept {
     // plugin; it is closed and released here.  The engine's own jitter
     // buffer and the concrete opus encoder/decoder are gone — the
     // pipeline and the codec seam own those roles now.
-    if (audio_receiver_) {
-        audio_receiver_->close();
-        audio_receiver_.reset();
-    }
+    //
+    // The audio plane's teardown belongs to the **collaborator** that
+    // owns it (A2), not to this function: `AudioPipeline::shutdown()`
+    // closes every audio plugin the plane opened *and* releases the
+    // concrete 3A fallback the plane installed.  The engine used to do
+    // this piecemeal from its own members, which left the fallback
+    // alive inside the collaborator — a live piece of session state
+    // after the session was over.
+    //
+    // It runs **after** `ice_t_` is cleared, because the ICE transport
+    // is closed by `impl_->session.close()` above — reaching into it now
+    // would touch a closed transport.  The BWE / scheduler detachment
+    // that the transport needs is done by `shutdown_bwe_scheduler()`
+    // earlier in this function, while the transport was still alive.
+    //
+    // The engine's own handles are reset afterwards so the two halves
+    // agree on the final state (the collaborator's slots are borrowed
+    // pointers to these very members, so the close/reset already
+    // happened by the time this returns).
+    impl_->audio_pipeline.shutdown();
     audio3a_plugin_.reset();
     impl_->audio3a_concrete.reset();
     codec_plugin_.reset();

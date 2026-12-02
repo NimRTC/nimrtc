@@ -206,6 +206,40 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   公共头 `engine.hpp` 零改动。
 
 ### Fixed
+- **Five dormant acceptance suites reported failures that were never
+  defects of the code they guarded.**  Three of them were *test-side*
+  bugs, two were a spec that a later slice had legitimately superseded:
+  - `v4-n2-ice-tcp` / `v4-d4-camera-hotplug` wrote their write-set
+    regexes as **strings** with a double-escaped dot (`"\\\\.cpp$"`),
+    which the JS string parser turns into the regex `\\.` — a literal
+    *backslash* followed by any character.  Each slice's **own**
+    `parser.cpp` / `munger.cpp` / `engine_media.cpp` was therefore
+    reported as out-of-write-set, permanently red.  They now write
+    `"\\.cpp$"`, the regex `\.`.
+  - `v1-transport-manager-scaffold` matched the concrete backend names
+    as **substrings**, so the mandatory forward declaration
+    `class IDtlsSession;` tripped the ban on `DtlsSession` (and the
+    A4b5-mandated `class SrtpContext;` tripped its own ban).  The
+    check now matches **whole identifier tokens**, and the forbidden
+    list names only the concrete backends (`DtlsSessionWolfSSL`,
+    `libsrtp`, `ice::IceTransport`).  Its construction assertion also
+    accepts brace initialisation.
+  - `v1-transport-manager-pacing` still pinned `detail::XrState& xr`
+    on `compute_video_stream_shares`.  A3 (`v1-rtcp-processor-collaborator`,
+    PR #201) moved the XR / TMMBR state into the `RtcpProcessor`
+    collaborator and **deleted** `engine_xr_state.hpp` — and A3's own
+    suite (which runs in CI) asserts that file must *not* exist.  The
+    pacing logic only ever read the single field
+    `XrState::peer_tmmbr_limit_bps`, so the seam is now the plain
+    scalar `std::uint32_t peer_tmmbr_limit_bps`.  The assertion, the
+    slice spec and ADR-080 were updated together.
+  - `v1-transport-manager-ice` pinned the parameter name `video_codec`
+    on `maybe_install_srtp_keys`; the implementation used
+    `video_encoder`.  The parameter is renamed to `video_codec` (its
+    type stays `std::shared_ptr<plugins::IVideoEncoder>&`, which the
+    split codec seam requires).  Its spec's `## 实施发现` — blanked by
+    PR #204's spec re-freeze — is filled in.
+  No behaviour changed.  Full `ctest` stays green (2782/2782).
 
 - **安装树的链接顺序没人管，下游宿主链不上 `plugins` 提供的符号**（2026-12-02；
   ADR-083）。`cmake/NimRTCConfig.cmake.in` 的 `_nimrtc_module_shorts` 把
@@ -287,6 +321,41 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   > differs: POSIX fails the copy loudly, Windows lets it succeed while
   > the file is briefly absent.
 
+- **Encoder bitrate is now configurable; the B1 capability check no
+  longer downgrades a high-bitrate request to a hardcoded 1 Mbps**
+  (`EngineConfig::video_bitrate_bps`, ADR-083).  `VideoPipeline::init_codec()`
+  used `1'000'000` both as the capability probe and as the value handed
+  to the encoder plugin, so a host asking for e.g. 20 Mbps was accepted
+  by a codec capped at 2 Mbps and silently encoded at 1 Mbps.  A
+  non-zero `video_bitrate_bps` is now used for both roles, so `open()`
+  refuses a codec that cannot meet the request.  Default `0` keeps the
+  legacy probe and is fully backward-compatible.  Two regression tests
+  cover the refusal and the default path.
+- **A failed `VideoPipeline::init()` no longer poisons the next attempt.**
+  `fail()` only wrote the error latch, never cleared it.  A second
+  `open()` rebuilt the capture device and then returned the previous
+  attempt's error code, leaking the new device — an instance could not
+  be reopened after one codec failure.  The latch is now cleared at the
+  entry of `init()`, making each attempt independent; a regression test
+  verifies a failed init followed by a successful one.
+- **Zero-copy GPU encode time is measured, not recorded as 0.**  The
+  `encode_zero_copy()` call is bracketed with a steady clock and the
+  elapsed time is recorded as `Stage::kEncode`, so hardware encoding no
+  longer looks artificially free in QoE telemetry.
+- **The audio plane now has a teardown counterpart and releases its
+  concrete 3A fallback.**  `AudioPipeline::shutdown()` closes all audio
+  plugins and clears the type-erased `NullAudio3A` fallback that the
+  engine's own `close()` could not reach; it is called from
+  `NimRTCEngine::close()` after the media/transport stacks are closed.
+  Four regression tests cover plugin closure, fallback release,
+  idempotence and re-initialisation.
+- **Three write-set acceptance criteria were vacuously green on clean
+  CI checkouts.**  Criteria 17/18/14 (supplement) used
+  `git diff --name-only HEAD`, which is always empty on a clean tree, so
+  they could never catch an out-of-scope change.  They now read the real
+  three-source change set (working tree + slice commits + untracked
+  files) via `writeset-boundary.cjs`, with a self-test that proves an
+  out-of-bounds path turns them red.
 - **写集边界判据的「签收边界」阶梯认不出只把切片 id 放在 `Refs-Slice:`
   trailer 里的提交 —— A1 的验收因此在 CI 上报假越界**
   （v1-video-pipeline-collaborator，A1；ADR-076）。

@@ -1986,6 +1986,33 @@ struct NIMRTC_API_STABLE EngineConfig {
     // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 R1.
     std::string redundancy_codec_name;  // empty = redundancy off
     std::uint8_t redundancy_payload_type = 0;  // 0 = redundancy off
+
+    // ---- Simulcast negotiation (v1.4 R4 — simulcast slice) ---------------
+    //
+    // The three knobs that switch the RFC 8853 simulcast machinery on.
+    // All off by default, so a host that never touches them sees exactly
+    // the single-encoding behaviour it saw before.
+    //
+    // When `simulcast_enabled` is on, the configured extra encodings
+    // with a non-empty `rid` form the simulcast ladder.  The receiver's
+    // BWE estimate drives which layer is decoded; the unselected layers
+    // are still sent, at a reduced rate, so the receiver can switch
+    // without waiting for a renegotiation.
+    /** Whether the session negotiates simulcast (RFC 8853).  Off by
+     *  default. */
+    bool simulcast_enabled = false;
+
+    /** The rid the receiver starts on.  Empty (the default) means the
+     *  highest layer.  A rid that names no configured layer falls back
+     *  to the highest layer too. */
+    std::string simulcast_max_layer;
+
+    /** The hysteresis band, in bps, around each layer's bitrate band.
+     *
+     *  The receive-side decision ignores an estimate inside a band —
+     *  only a crossing by more than this band moves the selection.  The
+     *  default 0 keeps the crossing rule as the spec states it. */
+    std::uint32_t simulcast_hysteresis_bps = 0;
 };
 // ---------------------------------------------------------------------------
 // Public callbacks
@@ -2140,6 +2167,21 @@ struct NIMRTC_API_STABLE VideoEncodingStats {
 
     /** The keyframes this encoding emitted. */
     std::uint64_t keyframes_sent = 0;
+
+    /** Whether this encoding is the receiver's currently selected layer
+     *  (R4 — simulcast).
+     *
+     *  False for every encoding when simulcast is off, and for the
+     *  primary encoding (rid "") of a simulcast stream. */
+    bool is_active = false;
+
+    /** The rate this encoding is being sent at, as a percentage of the
+     *  full rate (R4 — simulcast).
+     *
+     *  100 for the selected layer and for every non-simulcast encoding;
+     *  a lower value for a layer the peer did not request (the reduced
+     *  send rate of the spec's §发送端). */
+    std::uint32_t send_rate_percent = 100;
 };
 
 /**
@@ -2221,6 +2263,16 @@ struct NIMRTC_API_STABLE VideoStreamStats {
 
     /** The keyframes this stream emitted. */
     std::uint64_t keyframes_sent = 0;
+
+    /** The rid of the layer this stream is receiving (R4 — simulcast).
+     *
+     *  Empty ("" = the single-encoding path) for every stream that is
+     *  not the simulcast stream, and when simulcast is off. */
+    std::string active_rid;
+
+    /** The encoding id of the layer this stream is receiving, matching
+     *  `active_rid`.  Empty when `active_rid` is. */
+    std::string active_encoding_id;
 
     /** The per-encoding statistics of this stream (R3 — the layering
      *  model).
@@ -6682,6 +6734,20 @@ private:
      *  tuple was *not* accepted into the bounding set — that is what
      *  lets a participant that missed the last TMMBN recover. */
     void flush_tmmbn() noexcept;
+    // ---- Simulcast layer selection (r4-simulcast-negotiation) ----------
+    //
+    // The private half of the R4 contract: the engine's own offer/answer
+    // path cannot write the restricted-id attributes yet, so the
+    // negotiation state and the receive-side decision live here, and the
+    // SDP module round-trips the attributes.
+    /** Initialise the simulcast negotiation state from `video_encodings`
+     *  and the stream the host added.  Runs lazily on the first send /
+     *  tick that needs it; a no-op when `simulcast_enabled` is off. */
+    void ensure_simulcast_negotiation() noexcept;
+    /** Run the BWE-driven layer selection: the current selection's band
+     *  crossed (with the hysteresis band) moves the selection one layer.
+     *  A switch changes which SSRC is decoded — never the SDP. */
+    void maybe_hint_simulcast_switch() noexcept;
     /** Handle an inbound TMMBR (RFC 5104 §4.2.1.2): clamp the outbound
      *  rate to the peer's limit and queue the TMMBN answer. */
     void on_tmmbr_received(std::uint32_t sender_ssrc,

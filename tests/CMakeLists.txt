@@ -3169,6 +3169,20 @@ target_link_libraries(test_r1_redundancy_engine PRIVATE nimrtc::redundancy)
 nimrtc_add_engine_test(test_r3_layering_model test_r3_layering_model.cpp)
 nimrtc_add_engine_test(test_r3_layering_identity test_r3_layering_identity.cpp)
 
+# R4 (the simulcast negotiation): the offer/answer shapes and the
+# receive-side layer selection (specs/slices/r4-simulcast-negotiation.md).
+# `test_r4_simulcast_negotiation` pins the RFC 8853 offer/answer shapes
+# plus the pure negotiation builders; it includes the slice's private
+# negotiation header, so the engine's implementation directory is on its
+# include path.  `test_r4_layer_selection` drives a two-layer stream
+# with the fake BWE and asserts the hysteresis rule, the no-renegotiation
+# / no-freeze switch, and the reduced send rate of unrequested layers.
+nimrtc_add_engine_test(test_r4_simulcast_negotiation
+                       test_r4_simulcast_negotiation.cpp)
+target_include_directories(test_r4_simulcast_negotiation PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+nimrtc_add_engine_test(test_r4_layer_selection test_r4_layer_selection.cpp)
+
 # ---------------------------------------------------------------------------
 # Fuzz targets + corpus replay driver (P2 hardening, 2026-11-09).
 #

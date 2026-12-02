@@ -721,6 +721,16 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //     payload-type association parser)
     //   - modules/redundancy/redundancy.hpp (the RFC 2198 block framing --
     //     build_payload / parse_payload)
+    //
+    // v1.4 R4 simulcast slice (specs/slices/r4-simulcast-negotiation.md):
+    // NO bump (203 stays 203) -- the R4 public surface is additive *fields*
+    // on already-listed headers, no new header files:
+    //   - EngineConfig: simulcast_enabled / simulcast_max_layer /
+    //     simulcast_hysteresis_bps
+    //   - VideoEncodingStats: is_active / send_rate_percent
+    //   - VideoStreamStats: active_rid / active_encoding_id
+    // The SDP module's a=rid / a=simulcast model lives on the already-listed
+    // sdp/session_description.hpp.
     constexpr std::size_t kBaselineHeaderCount = 203;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)

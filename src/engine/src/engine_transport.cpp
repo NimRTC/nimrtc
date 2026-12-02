@@ -363,6 +363,15 @@ int NimRTCEngine::tick() noexcept {
         }
     }
 
+    // ---- R4: the simulcast layer selection (r4-simulcast-negotiation) ----
+    //
+    // The receive-side decision runs on the same BWE estimate the rate
+    // controllers just read: the current selection's band crossed (with
+    // the hysteresis band) moves the selection one layer.  Switching is a
+    // *state* change — the rid whose SSRC is decoded — so it never
+    // touches the SDP and never waits for a renegotiation.
+    maybe_hint_simulcast_switch();
+
     // ---- Feed the video rate controllers their measured rate (E6) -------
     //
     // The second half of the rate-control loop.  The call above hands

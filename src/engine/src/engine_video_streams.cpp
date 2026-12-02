@@ -1294,6 +1294,26 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
         return plugins::kErrNotReady;
     }
 
+    // ---- R4: the simulcast send-rate reduction ---------------------------
+    //
+    // A layer the peer did not request is sent at a *reduced* frame rate
+    // (kSimulcastReducedRatePercent), not stopped — stopping would make
+    // the layer look dead to the receiver, and the whole point of
+    // simulcast is that the receiver can switch without waiting for a
+    // renegotiation.  The decimation counters live in the negotiation
+    // state (VideoEncoding is not writable in this slice).
+    ensure_simulcast_negotiation();
+    {
+        auto& sim = impl_->video_state.simulcast;
+        if (sim.enabled && s->id == sim.stream_id && !enc->rid.empty() &&
+            !detail::is_enabled_rid(sim.enabled_rids, enc->rid)) {
+            auto& tick = sim.decimation_tick[enc->id];
+            if ((tick++ % detail::kSimulcastDecimationEveryNFrames) != 0) {
+                return plugins::kOk;  // frame intentionally dropped
+            }
+        }
+    }
+
     // ---- The parameter set (plan B12 / B13) -----------------------------
     //
     // The same rule the default stream follows: the parameters are
@@ -1498,6 +1518,22 @@ void NimRTCEngine::append_video_stream_stats(
         s.bytes_sent    = stream->bytes_sent;
         s.keyframes_sent = stream->keyframes_sent;
 
+        // R4: the simulcast fields.  Only the simulcast stream's stats
+        // carry a selection; every other stream keeps today's empty
+        // strings (the single-encoding path reports `active_rid` = "").
+        const bool is_simulcast =
+            impl_->video_state.simulcast.enabled &&
+            stream->id == impl_->video_state.simulcast.stream_id;
+        if (is_simulcast) {
+            s.active_rid = impl_->video_state.simulcast.selected_rid;
+            for (const auto& enc : stream->encodings) {
+                if (enc.rid == impl_->video_state.simulcast.selected_rid) {
+                    s.active_encoding_id = enc.id;
+                    break;
+                }
+            }
+        }
+
         // R3: the per-encoding entries.  A single-encoding stream leaves
         // the list empty (today's shape); a multi-encoding stream lists
         // every encoding — the primary (`encodings[0]`) included — so a
@@ -1519,6 +1555,15 @@ void NimRTCEngine::append_video_stream_stats(
                 e.packets_sent   = enc.packets_sent;
                 e.bytes_sent     = enc.bytes_sent;
                 e.keyframes_sent = enc.keyframes_sent;
+                // R4: which layer is live, and at what send rate.  The
+                // primary encoding (rid "") is not a simulcast layer, so
+                // it reports is_active = false and 100 %.
+                e.is_active = is_simulcast &&
+                    enc.rid == impl_->video_state.simulcast.selected_rid;
+                e.send_rate_percent = is_simulcast
+                    ? detail::send_rate_percent_of(
+                          impl_->video_state.simulcast, enc.rid)
+                    : 100;
                 s.encodings.push_back(std::move(e));
             }
         }

@@ -172,6 +172,15 @@ namespace nimrtc::engine::detail {
 struct VideoStream;
 struct VideoEncoding;
 
+/** The engine's FEC state (v1.4 R2 — FEC slice).
+ *
+ *  The sender's budget and the receiver's group buffer, in one
+ *  engine-private state behind the `plugins::IRedundancyCodec` seam.
+ *  The definition lives in `src/engine/src/engine_fec_state.hpp`; the
+ *  public header only needs the name so that the engine can hold a
+ *  pointer to it (Layout Invariant 4 — no concrete module header). */
+struct FecState;
+
 /**
  * @brief Which door raised a receiver feedback report.
  *
@@ -1986,6 +1995,33 @@ struct NIMRTC_API_STABLE EngineConfig {
     // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 R1.
     std::string redundancy_codec_name;  // empty = redundancy off
     std::uint8_t redundancy_payload_type = 0;  // 0 = redundancy off
+
+    // ---- FEC protection (v1.4 R2 — FEC slice) ------------------------------
+    //
+    // FEC protects a group of outbound video packets with a separate
+    // repair packet, recovered by the peer from the FEC stream.  It is
+    // **off by default**: with an empty scheme name the engine protects
+    // nothing.  It activates when `fec_scheme_name` names a scheme, or —
+    // when `connectivity_profile` is one of `fec_enabled_profiles` — with
+    // the seam's default scheme (the values the fec module registers are
+    // named by that module; the engine refers to a scheme only through
+    // the seam's constants, never by spelling the name itself).
+    //
+    // The sender's budget is a fixed overhead percentage of the protected
+    // media: the total repair bytes stay within `fec_overhead_percent` of
+    // the protected media bytes, and a repair is only taken while the
+    // media alone has not saturated the scheduler's video pacing rate —
+    // when the link is tight the sender prefers *not sending* the repair
+    // over exceeding the budget.  Both bounds are enforced in
+    // `detail::FecState`.
+    //
+    // The FEC payload type is derived deterministically from the session
+    // (no config key, no SDP attribute — NimRTC↔NimRTC only), so there is
+    // no `fec_payload_type` knob.
+    std::string fec_scheme_name;  // empty = FEC off
+    std::uint8_t fec_overhead_percent = 20;  // R2-2 fixed-overhead default
+    std::vector<std::string> fec_enabled_profiles = {"conference",
+                                                     "remote-desktop"};
 
     // ---- Simulcast negotiation (v1.4 R4 — simulcast slice) ---------------
     //
@@ -5189,6 +5225,31 @@ public:
      *  it stays 0. */
     NIMRTC_API_UNSTABLE std::uint64_t redundancy_drops() const noexcept;
 
+    /** The number of repair packets the sender emitted (v1.4 R2 — FEC
+     *  slice).
+     *
+     *  Counts every repair packet `detail::FecState` produced and the
+     *  engine put on the wire.  When FEC is off it stays 0. */
+    NIMRTC_API_UNSTABLE std::uint64_t fec_sent() const noexcept;
+
+    /** The number of media packets the receiver recovered from the FEC
+     *  stream (v1.4 R2 — FEC slice).
+     *
+     *  Counts a media packet rebuilt from a repair packet and forwarded
+     *  into the media path — recovery through FEC, not a retransmission
+     *  (the two loss-repair planes are counted separately).  When FEC is
+     *  off it stays 0. */
+    NIMRTC_API_UNSTABLE std::uint64_t fec_recovered() const noexcept;
+
+    /** The sender's current FEC overhead, in bits per second (v1.4 R2 —
+     *  FEC slice).
+     *
+     *  The repair bytes actually on the wire over the pacer-clamp sliding
+     *  window, expressed as a bitrate — the gauge of `fec_overhead_percent`'s
+     *  budget.  When FEC is off, or no repair was taken in the window, it
+     *  is 0. */
+    NIMRTC_API_UNSTABLE std::uint64_t fec_overhead_bps() const noexcept;
+
     // The deprecated compatibility shim, named from inside the library.
     // `plugins::IVideoCodec` is the deprecated shim of the split codec seam
     // (remote-desktop plan B1 / ADR-015 Decision 3).  The engine itself
@@ -6544,6 +6605,14 @@ private:
     // read from the engine thread.
     std::uint64_t redundancy_drops_ = 0;
 
+    // The engine's FEC state (v1.4 R2 — FEC slice): the sender's budget
+    // and the receiver's group buffer, allocated when the engine opens
+    // (`init_bwe_scheduler`) and freed when it shuts down.  It lives here
+    // (not in Impl) because the FEC accessors read it from the engine
+    // thread, and the definition lives in `engine_fec_state.hpp` so this
+    // header stays free of the fec module's headers (Layout Invariant 4).
+    detail::FecState* fec_ = nullptr;
+
     // Out-of-line helpers whose definitions live in engine.cpp and pull in
     // the concrete module headers.  Public API keeps the header free of
     // those headers (Layout Invariant 4).
@@ -6559,6 +6628,22 @@ private:
      *  dropped whole.  Otherwise this is exactly `handle_rtp()`. */
     void route_inbound_rtp(const rtp::PacketView& pv) noexcept;
     void handle_rtp(const rtp::PacketView& pv) noexcept;
+    /** The FEC-aware scheduler drain (v1.4 R2 — FEC slice): when FEC is
+     *  active and SRTP is off, the engine drains the scheduler itself —
+     *  observing the outbound video packets it protects and sending the
+     *  budget-allowed repair packets — instead of the plain manager
+     *  drain (which has no observation hook).  The Q5 gate and the send
+     *  replicate the manager's `drain_scheduler`. */
+    void drain_scheduler_fec() noexcept;
+    /** Stamp the repair RTP header (12 octets, by hand — the packet
+     *  builder is a concentrated symbol) and send the repair packet.
+     *  Takes the fields, not the seam value type, so the public header
+     *  stays free of the redundancy seam's header (Layout Invariant 4). */
+    void send_fec_repair(std::uint32_t ssrc, std::uint32_t timestamp,
+                         core::ByteSpan payload) noexcept;
+    /** Whether `connectivity_profile` is one of `fec_enabled_profiles`
+     *  (v1.4 R2 — profile gating). */
+    bool fec_profile_enabled() const noexcept;
     /** The audio receive pipeline hands a decoded frame over (v1.2.0,
      *  audio pipeline WP-7).  The engine applies 3A render to it and
      *  forwards it to the legacy PCM tap. */

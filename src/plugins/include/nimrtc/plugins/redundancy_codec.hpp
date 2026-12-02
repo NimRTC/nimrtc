@@ -1,22 +1,32 @@
 /**
  * @file nimrtc/plugins/redundancy_codec.hpp
- * @brief IRedundancyCodec — the RFC 2198 (RED) payload-format seam.
+ * @brief IRedundancyCodec — the redundancy/FEC payload-format seam.
  *
- * `docs/plan/v1.4x-loss-layers-plan.md` R1 — the redundancy slice.
+ * `docs/plan/v1.4x-loss-layers-plan.md` R1 (RED) and R2 (FEC) — the
+ * redundancy and FEC slices.
  *
  * ## Why this seam exists
  *
- * RFC 2198 defines a *payload format* for redundant audio: a single RTP
- * packet carries one **primary** block — the media the sender is
- * committing to right now — plus zero or more **redundant** blocks,
- * which are older encodings of the same media, carried so a receiver
- * that lost a packet can reconstruct it from a later one.
+ * The seam is the *only* place the engine matches a scheme name.  Both
+ * families of loss repair are payload formats, not transports, so both
+ * ends have to agree on them byte-for-byte and each is implemented in
+ * exactly one module, reached by the engine *only* through this seam
+ * (Layout Invariant 4).
  *
- * The RED framing (four-byte block headers, timestamp-offset
- * arithmetic) is a *format*, not a transport.  Both ends of a redundant
- * transmission have to agree on it byte-for-byte, so it is implemented
- * in exactly one place — the `nimrtc::redundancy` module — and reached
- * by the engine *only* through this seam (Layout Invariant 4).
+ * - **RED** (RFC 2198, R1) — a redundant *audio* encoding: one RTP
+ *   packet carries one **primary** block plus zero or more older
+ *   encodings of the same media, so a receiver that lost a packet can
+ *   reconstruct it from a later one.
+ * - **FEC** (RFC 5109 "ULPFEC" / RFC 8627 "FlexFEC", R2) — a *group*
+ *   of media packets protected by a separate repair packet carrying
+ *   their XOR.  A receiver buffers the group and recovers a lost
+ *   member from the repair packet.
+ *
+ * The seam has two shapes of call: the per-packet RED wrap/unwrap
+ * (`encode()` / `decode()`) and the per-group FEC repair
+ * (`encode_fec_repair()` / `decode_fec_repair()`).  A scheme
+ * implements one shape; the other shape's methods report
+ * `NotImplemented` by default.
  *
  * ## Relationship to the engine
  *
@@ -26,30 +36,30 @@
  *         plugins::resolve_redundancy_codec(EngineConfig::redundancy_codec_name);
  *
  * and drives it through the interface declared here.  The built-in
- * implementation lives in `src/modules/redundancy/` and registers under
- * the id "red" (Q1-a); the engine never includes that module's headers.
+ * implementations live in `src/modules/redundancy/` (id "red", Q1-a)
+ * and `src/modules/fec/` (ids "ulpfec" and "flexfec"); the engine never
+ * includes those modules' headers.
  *
  * ## Why it rides the codec slot and not a slot of its own
  *
  * The registry has typed slots for the seams that are *categories* of
- * their own (DTMF, video codec, transport, ...).  RED is not a category:
- * it is one payload format protecting an ordinary media stream, and it
- * is **off by default** — with `EngineConfig::redundancy_codec_name`
- * empty the engine never resolves it and inbound RED packets keep
- * taking the pre-existing unknown-payload-type drop path.  A new typed
- * slot would register an empty category for the whole library to carry;
- * the codec slot is already there, so RED registers through it and
- * `resolve_redundancy_codec()` casts the resolved factory back
- * (Q1-a).
+ * their own (DTMF, video codec, transport, ...).  RED and FEC are not a
+ * category: they are payload formats protecting ordinary media streams,
+ * and they are **off by default** — with
+ * `EngineConfig::redundancy_codec_name` / `fec_scheme_name` empty the
+ * engine never resolves them.  A new typed slot would register an empty
+ * category for the whole library to carry; the codec slot is already
+ * there, so the schemes register through it and
+ * `resolve_redundancy_codec()` casts the resolved factory back (Q1-a).
  *
  * ## Instance ownership
  *
- * A redundancy codec is **stateless**: `encode()` / `decode()` are pure
- * functions of their inputs.  The factory therefore owns a single
- * instance and hands it out *borrowed* (`create()`), and the caller
- * must not delete it — unlike `ICodecFactory::create(CodecConfig)`,
- * which hands out an owned instance the caller must delete.  That is
- * why `IRedundancyCodecFactory` has its own `create()` and its
+ * A redundancy codec is **stateless**: its methods are pure functions
+ * of their inputs.  The factory therefore owns a single instance and
+ * hands it out *borrowed* (`create()`), and the caller must not delete
+ * it — unlike `ICodecFactory::create(CodecConfig)`, which hands out an
+ * owned instance the caller must delete.  That is why
+ * `IRedundancyCodecFactory` has its own `create()` and its
  * `ICodecFactory::create(CodecConfig)` returns nullptr: a redundancy
  * codec has no `CodecConfig`, so the owned-instance path is a
  * non-answer by contract, and instance creation goes through
@@ -71,6 +81,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <vector>
 
 // The byte spans and the Result type the seam's encode/decode return.
 // Included here (not just transitively) so the header is self-sufficient:
@@ -132,20 +143,112 @@ struct NIMRTC_API_STABLE RedundancyDecodedPayload {
 };
 
 // ---------------------------------------------------------------------------
+// FEC value types (v1.4 R2 — ULPFEC / FlexFEC)
+// ---------------------------------------------------------------------------
+//
+// FEC protects a *group* of media packets with a separate repair packet
+// that carries their XOR (RFC 5109 §8, RFC 8627 §6.2), rather than
+// wrapping each media packet the way RED does.  The three value types
+// below are the group vocabulary the seam speaks: what a media packet
+// contributes, what the sender puts on the wire, and what the receiver
+// recovers.
+
+/** One media packet that a FEC group protects (v1.4 R2).
+ *
+ *  `payload` is **everything after the fixed 12-byte RTP header** — the
+ *  CSRC list, the header extension, the media payload and the RTP
+ *  padding, if present (RFC 5109 §8.2 / RFC 8627 §6.2 both XOR from the
+ *  octet after the SSRC field).  Its size is therefore the "media packet
+ *  length minus 12" both specs XOR into the length-recovery field.
+ *
+ *  The view is non-owning: it is valid only for the duration of the call
+ *  that received it. */
+struct NIMRTC_API_STABLE FecMediaPacket {
+    /** The media stream's SSRC (RFC 3550 §5.1). */
+    std::uint32_t ssrc         = 0;
+    /** The media packet's sequence number. */
+    std::uint16_t seq          = 0;
+    /** The media packet's payload type. */
+    std::uint8_t  payload_type = 0;
+    /** The media packet's RTP timestamp. */
+    std::uint32_t timestamp    = 0;
+    /** The media packet's marker bit (RFC 5109 §7.3's M recovery). */
+    bool          marker       = false;
+    /** The RTP header's padding bit (P recovery, RFC 5109 §7.3). */
+    bool          padding      = false;
+    /** The RTP header's extension bit (the X bit — the field RFC 5109's
+     *  E recovery and RFC 8627's X recovery carry). */
+    bool          extension    = false;
+    /** The RTP header's CSRC count (the CC recovery, RFC 5109 §7.3). */
+    std::uint8_t  csrc_count   = 0;
+    /** Everything after the fixed 12-byte RTP header (see above). */
+    core::ByteSpan payload{};
+};
+
+/** The repair packet a FEC sender emits for one group (v1.4 R2).
+ *
+ *  The payload is **owned** by the codec that produced it: it carries
+ *  the FEC header(s) followed by the XOR repair payload, exactly the
+ *  bytes the engine places after the repair packet's RTP header.  The
+ *  engine stamps the RTP header itself (the FEC payload type it derived,
+ *  the repair stream's sequence number and the media SSRC), so those
+ *  fields ride on the engine side; the header metadata below is what the
+ *  repair RTP header and the receiver's routing need from the codec. */
+struct NIMRTC_API_STABLE FecRepairPacket {
+    /** The media stream this repair packet protects (its RTP header
+     *  SSRC — RFC 5109 §7.2; the same-SSRC choice NimRTC uses for the
+     *  FlexFEC shape too, since the slice carries no SDP FEC attributes
+     *  to negotiate a separate repair SSRC). */
+    std::uint32_t ssrc         = 0;
+    /** The repair RTP header's timestamp: the media RTP clock at the
+     *  instant the repair is transmitted (RFC 5109 §7.2). */
+    std::uint32_t timestamp    = 0;
+    /** The full RTP payload of the repair packet: the FEC header(s) and
+     *  the XOR repair payload, as built by the codec. */
+    std::vector<std::uint8_t> payload{};
+};
+
+/** The media packet a FEC receiver recovered from a group (v1.4 R2).
+ *
+ *  `payload` is **owned** by the codec: the XOR reconstruction, which is
+ *  the missing media packet's bytes after the fixed 12-byte RTP header.
+ *  The receiver rebuilds the RTP header (SSRC from the group, sequence
+ *  number and timestamp from the recovery) and hands the packet to the
+ *  media path. */
+struct NIMRTC_API_STABLE FecRecoveredPacket {
+    /** The recovered packet's sequence number (the one the group was
+     *  missing). */
+    std::uint16_t seq          = 0;
+    /** The recovered packet's payload type, from the FEC header's PT
+     *  recovery field. */
+    std::uint8_t  payload_type = 0;
+    /** The recovered packet's RTP timestamp, from the FEC header's TS
+     *  recovery field. */
+    std::uint32_t timestamp    = 0;
+    /** The recovered packet's marker bit (the FEC header's M recovery
+     *  field). */
+    bool          marker       = false;
+    /** The recovered bytes after the fixed 12-byte RTP header. */
+    std::vector<std::uint8_t> payload{};
+};
+
+// ---------------------------------------------------------------------------
 // IRedundancyCodec
 // ---------------------------------------------------------------------------
 
-/** The RFC 2198 redundancy codec behind the seam.
+/** The redundancy / FEC codec behind the seam.
  *
- *  Stateless: `encode()` / `decode()` are pure functions of their inputs,
- *  so a single instance can be shared by every engine that uses the seam.
- *  Thread-safety: the engine drives this from its own thread only (the
- *  thread that calls `tick()`); the interface does not promise internal
- *  locking. */
+ *  Stateless: the RED methods and the FEC methods are pure functions of
+ *  their inputs, so a single instance can be shared by every engine that
+ *  uses the seam.  Thread-safety: the engine drives this from its own
+ *  thread only (the thread that calls `tick()`); the interface does not
+ *  promise internal locking. */
 class NIMRTC_API_STABLE IRedundancyCodec : public IPlugin {
 public:
     /** The negotiated MIME subtype this codec implements — "red" for the
-     *  built-in implementation (RFC 2198 §4). */
+     *  built-in RED implementation (RFC 2198 §4), "ulpfec" for the
+     *  RFC 5109 implementation and "flexfec" for the RFC 8627
+     *  implementation (v1.4 R2). */
     virtual std::string_view scheme_id() const noexcept = 0;
 
     /** Wrap a primary payload plus redundant blocks in the RFC 2198 §3
@@ -187,6 +290,56 @@ public:
      *          length field.  On failure the payload is dropped whole. */
     virtual core::Result<RedundancyDecodedPayload>
     decode(core::ByteSpan red_payload) const noexcept = 0;
+
+    /** Build the repair packet that protects a group of media packets
+     *  (v1.4 R2 — FEC).
+     *
+     *  Applies the scheme's XOR protection to the group: the FEC
+     *  header's recovery fields are the XOR of the media packets'
+     *  protected bit strings (RFC 5109 §8.1 / RFC 8627 §6.2) and the
+     *  repair payload is the XOR of their bytes after the 12-byte RTP
+     *  header, padded to the longest member.  The returned packet's
+     *  payload is owned by the codec.
+     *
+     *  @param group  The media packets the repair packet protects, in
+     *                any order (the codec derives the SN base as the
+     *                lowest sequence number, RFC 5109 §7.3).
+     *  @return The repair packet, or a failure when the group is empty
+     *          or no member can be protected (NotImplemented for a codec
+     *          that implements only the RED shape — the built-in "red"
+     *          codec). */
+    virtual core::Result<FecRepairPacket>
+    encode_fec_repair(std::span<const FecMediaPacket> group) const noexcept {
+        return core::Result<FecRepairPacket>::fail(
+            core::ErrorCode::NotImplemented,
+            "this redundancy codec does not implement FEC repair encoding");
+    }
+
+    /** Recover the one missing media packet of a group from its repair
+     *  packet (v1.4 R2 — FEC).
+     *
+     *  XORs the repair packet's FEC headers and payload with the group
+     *  members that were received, reconstructing the single member the
+     *  group's mask names but @p group does not carry.  The returned
+     *  packet's payload is owned by the codec.
+     *
+     *  @param repair_payload  The full RTP payload of the repair packet
+     *                         (the FEC header(s) followed by the XOR
+     *                         repair payload).
+     *  @param group           The group members the receiver *did*
+     *                         receive.
+     *  @return The recovered media packet, or a failure when exactly one
+     *          member is not recoverable (NotImplemented for a codec
+     *          that implements only the RED shape; `ProtocolError` when
+     *          the repair payload is malformed; `NotFound` when zero or
+     *          more than one member is missing). */
+    virtual core::Result<FecRecoveredPacket>
+    decode_fec_repair(core::ByteSpan repair_payload,
+                      std::span<const FecMediaPacket> group) const noexcept {
+        return core::Result<FecRecoveredPacket>::fail(
+            core::ErrorCode::NotImplemented,
+            "this redundancy codec does not implement FEC repair decoding");
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -231,6 +384,41 @@ public:
 resolve_redundancy_codec(std::string_view id) noexcept {
     return static_cast<const IRedundancyCodecFactory*>(
         nimrtc::core::PluginRegistry::instance().get_codec(id));
+}
+
+// ---------------------------------------------------------------------------
+// The FEC scheme ids (v1.4 R2)
+// ---------------------------------------------------------------------------
+//
+// The seam is the *only* place the engine matches a scheme name, so the
+// two FEC scheme ids live here as constants and the engine refers to a
+// scheme only through them — never by spelling the name itself.
+
+/** The scheme id of the RFC 5109 XOR-mask FEC payload format. */
+NIMRTC_API_STABLE inline constexpr const char* kXorMaskFecSchemeId = "ulpfec";
+
+/** The scheme id of the RFC 8627 flexible-mask FEC payload format. */
+NIMRTC_API_STABLE inline constexpr const char* kFlexibleMaskFecSchemeId = "flexfec";
+
+/** Resolve the engine's default FEC scheme (v1.4 R2, R2-2).
+ *
+ *  "Default" is a *priority order*, not a negotiation: ULPFEC when the
+ *  module registered it, FlexFEC otherwise, nothing when neither is
+ *  linked (Q1-a — FEC is off).  Both ends share the engine's
+ *  registration set, so resolving this helper on each side picks the
+ *  same scheme and the derived FEC payload type lines up.
+ *
+ *  @return The codec of the first registered scheme in the default
+ *          priority order (xor-mask, then flexible-mask), or nullptr
+ *          when no FEC module is linked. */
+[[nodiscard]] inline NIMRTC_API_STABLE const IRedundancyCodec*
+resolve_default_fec_codec() noexcept {
+    const IRedundancyCodecFactory* factory =
+        resolve_redundancy_codec(kXorMaskFecSchemeId);
+    if (factory == nullptr) {
+        factory = resolve_redundancy_codec(kFlexibleMaskFecSchemeId);
+    }
+    return factory != nullptr ? factory->create() : nullptr;
 }
 
 } // namespace nimrtc::plugins

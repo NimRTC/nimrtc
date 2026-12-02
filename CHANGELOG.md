@@ -218,6 +218,30 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **默认关闭**（`redundancy_codec_name` 空 + `redundancy_payload_type` 0），
   好链路不付字节代价；FEC（ULPFEC/FlexFEC）是 R2，本片不做。
 
+- **ULPFEC（RFC 5109）与 FlexFEC（RFC 8627）双 FEC 方案，共用 R1 的
+  `plugins::IRedundancyCodec` 缝（r2-fec-ulpfec-flexfec，R2）。**
+  一个 `fec/` 模块注册两个 scheme id（`"ulpfec"` 先、`"flexfec"` 后，
+  R2-1），都实现 R1 的缝 —— `encode()`/`decode()`（RED 形状）答
+  `NotImplemented`，`encode_fec_repair()`/`decode_fec_repair()` 实现
+  每组一个保护包的 XOR 恢复。引擎**只**通过缝驱动 FEC，不 include
+  `fec/` 的头文件（Layout Invariant 4）；缝上新增 scheme-id 常量
+  `kXorMaskFecSchemeId` / `kFlexibleMaskFecSchemeId` 与默认方案解析
+  `resolve_default_fec_codec()`（ULPFEC 优先），引擎匹配方案只认常量。
+  新增一个公共头（ADR-015 增量，203 → 204）：
+  `modules/fec/fec.hpp`（两个方案的 wire-format 常量、`build_ulpfec_repair` /
+  `recover_ulpfec` / `build_flexfec_repair` / `recover_flexfec`、Q1-a 的
+  `register_default_plugins()`）。**发送端保护是一个预算**（R2-2）：
+  固定开销百分比（默认 20 %）、封顶、受 pacer 视频速率钳制；链路紧张时
+  **宁可不发**也不超预算（`detail::FecState`，`engine_fec_state.hpp`）。
+  **接收端按 (ssrc, group) 缓存**受保护媒体包，从 FEC 流恢复缺包，恢复
+  计入 `fec_recovered()` —— 不是 RTX 重传；FEC 包本身**不进媒体路径**。
+  FEC 载荷类型**无配置键、无 SDP 属性**（NimRTC↔NimRTC）：两端从会话的
+  动态 payload type（video / rtx / audio / dtmf）确定性推导（最低空闲 96）。
+  公共表面全部 additive：`EngineConfig::fec_scheme_name`（空 = FEC 关）、
+  `fec_overhead_percent`（默认 20）、`fec_enabled_profiles`（默认
+  conference / remote-desktop）、访问器 `fec_sent()` / `fec_recovered()` /
+  `fec_overhead_bps()`。**默认关**：空 scheme + 非白名单 profile 不保护。
+
 - **视频流携带 encoding 列表（r3-layering-model，R3）。** 把一个视频流从
   「一个编码」升级为「一个编码列表」：新增私有类型 `detail::VideoEncoding`
   （`id` / `rid`（RFC 8853 限制标识，**只存不写 SDP** —— `a=rid` / `a=simulcast`

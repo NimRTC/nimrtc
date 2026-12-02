@@ -338,6 +338,75 @@ if(WIN32)
   list(APPEND _nimrtc_found_libs dsound uuid)
 elseif(UNIX)
   list(APPEND _nimrtc_found_libs pthread dl m)
+
+  # ---- The Unix capture backends' libraries ------------------------------
+  #
+  # This is the Unix counterpart of the Windows branch's
+  # v1-install-tree-module-closure (ADR-041) re-attachment above, and it
+  # is needed for exactly the same reason.
+  #
+  # `nimrtc_video_capture` (engine PRIVATE) links X11, Xfixes, GIO,
+  # PipeWire and SPA as **PRIVATE** dependencies, and only when the
+  # corresponding development packages are present on the build host.  A
+  # static archive keeps the object code but **not** the link
+  # properties, so an installed bundle that chains the closure modules
+  # loses them -- and a downstream host then gets undefined references to
+  # `XOpenDisplay`, `pw_init`, `g_...` and friends.
+  #
+  # The Windows branch above solves this by naming the system import
+  # libraries outright.  Unix has no equivalent fixed list: the set
+  # depends on what the *build* host had.  So the set has to be
+  # discovered the same way the build discovered it -- with
+  # `pkg-config`, the very tool the module's own CMakeLists used.
+  #
+  # They are found **quietly and optionally**: a host without
+  # PipeWire gets a bundle that still links, because the object code
+  # that needs it was never compiled into the archive in the first
+  # place.  Naming a library that is not installed would turn "this
+  # host has no PipeWire" into a hard link error, which is worse than
+  # the problem being solved.
+  find_package(PkgConfig QUIET)
+  if(PKG_CONFIG_FOUND)
+    # ---- X11 + Xfixes ---------------------------------------------------
+    # The X11 capture backend calls `XGetImage` / `XOpenDisplay` /
+    # `XCloseDisplay`; the cursor source calls `XFixesGetCursorImage`.
+    pkg_check_modules(NIMRTC_X11 QUIET x11 xfixes)
+    if(NIMRTC_X11_FOUND)
+      list(APPEND _nimrtc_found_libs ${NIMRTC_X11_LIBRARIES})
+    endif()
+
+    # ---- GIO (the XDG portal's D-Bus client) ------------------------------
+    pkg_check_modules(NIMRTC_GIO QUIET gio-2.0)
+    if(NIMRTC_GIO_FOUND)
+      list(APPEND _nimrtc_found_libs ${NIMRTC_GIO_LIBRARIES})
+    endif()
+
+    # ---- PipeWire + SPA (the Wayland capture path) ------------------------
+    # `pw_init` / `pw_stream_new` / `pw_stream_connect` and the SPA
+    # buffer types the PipeWire adapter exchanges frames through.
+    pkg_check_modules(NIMRTC_PIPEWIRE QUIET libpipewire-0.3 libspa-0.2)
+    if(NIMRTC_PIPEWIRE_FOUND)
+      list(APPEND _nimrtc_found_libs ${NIMRTC_PIPEWIRE_LIBRARIES})
+    endif()
+  endif()
+
+  # `pkg_check_modules` with a `QUIET` flag still sets the *_FOUND and
+  # *_LIBRARIES variables, and it also leaves a *_FOUND entry in the
+  # CMake cache.  Unset all of them so they cannot leak into the
+  # consumer's scope -- or its cache -- as if they were part of the
+  # package's own interface.  (A second `find_package(NimRTC)` in the
+  # same project would otherwise reuse the cached answer.)
+  foreach(_nimrtc_pkg_prefix NIMRTC_X11 NIMRTC_GIO NIMRTC_PIPEWIRE)
+    unset(${_nimrtc_pkg_prefix})
+    unset(${_nimrtc_pkg_prefix}_FOUND)
+    unset(${_nimrtc_pkg_prefix}_LIBRARIES)
+    unset(${_nimrtc_pkg_prefix}_LIBRARY_DIRS)
+    unset(${_nimrtc_pkg_prefix}_INCLUDE_DIRS)
+    unset(${_nimrtc_pkg_prefix}_CFLAGS_OTHER)
+    unset(${_nimrtc_pkg_prefix}_VERSION)
+    unset(${_nimrtc_pkg_prefix}_FOUND CACHE)
+  endforeach()
+  unset(_nimrtc_pkg_prefix)
 endif()
 
 if(NOT _nimrtc_found_libs)

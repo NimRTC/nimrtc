@@ -464,16 +464,27 @@ TEST(VideoSourcePluginAdapter, StartReachesTheHostCallback) {
     ASSERT_NE(src, nullptr);
     ASSERT_EQ(src->open(), nimrtc::plugins::kOk);
 
-    int fired = 0;
-    src->set_callback([&](const VideoSourceFrame&) { ++fired; });
+    // The counter is written by the **producer thread** (the cadence loop
+    // `start()` spawns) and read by this thread, so it has to be atomic.
+    //
+    // A plain `int` is a data race here, and the sanitizer leg says so:
+    // "WARNING: ThreadSanitizer: data race ... test_video_source.cpp:468"
+    // -- the write in the callback against this thread's read of `fired`
+    // in the polling loop below.  It is a race in the *test*, not in the
+    // code under test, but a race is a race: the read has no
+    // synchronisation edge with the write, so the value observed is
+    // formally undefined and the compiler is free to hoist the read out
+    // of the loop.
+    std::atomic<int> fired{0};
+    src->set_callback([&](const VideoSourceFrame&) { fired.fetch_add(1); });
     ASSERT_EQ(src->start(), nimrtc::plugins::kOk);
 
     // The cadence-driven path: give the producer thread a moment.
-    for (int i = 0; i < 50 && fired == 0; ++i) {
+    for (int i = 0; i < 50 && fired.load() == 0; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
-    EXPECT_GT(fired, 0)
+    EXPECT_GT(fired.load(), 0)
         << "start() produced frames that never reached the host callback";
     src->stop();
     src->close();

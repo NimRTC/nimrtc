@@ -205,6 +205,19 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `engine_transport_stats.cpp` 的 `DtlsSession`）。`engine_impl.hpp` 与
   公共头 `engine.hpp` 零改动。
 
+- **RFC 2198 RED 冗余缝 `plugins::IRedundancyCodec`（id `"red"`）与 SDP 写读
+  （r1-redundancy-seam，R1）。**
+  新增三个公共头（ADR-015 增量，200 → 203）：
+  `plugins/redundancy_codec.hpp`（`IRedundancyCodec` / `IRedundancyCodecFactory`
+  / `resolve_redundancy_codec()`，注册在 codec 槽，引擎只认缝不认 scheme 名；
+  `ICodecFactory::create(CodecConfig)` 返回 `nullptr`，实例只经借用的
+  `create()` 获取）、`modules/sdp/redundancy.hpp`（RED 的 rtpmap/fmtp 写出
+  与关联 payload type 解析）、`modules/redundancy/redundancy.hpp`
+  （RFC 2198 §3 块头的构建与解析）。引擎入站按关联 payload type 解复用：
+  RED 包经 `decode()` 还原主块后进入原有媒体路径，冗余块损坏只丢一个包；
+  **默认关闭**（`redundancy_codec_name` 空 + `redundancy_payload_type` 0），
+  好链路不付字节代价；FEC（ULPFEC/FlexFEC）是 R2，本片不做。
+
 ### Fixed
 
 - **The DTLS certificate staging rule was a race, and the macOS leg went

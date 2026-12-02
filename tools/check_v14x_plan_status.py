@@ -139,18 +139,18 @@ PROBES: list[tuple[str, str, str, str, str]] = [
      "src/engine/src", "rtp_packetizer"),
 
     # -- R1: RED and the redundancy seam --------------------------------
-    ("R1", "there is no redundancy codec seam", "absent",
+    ("R1", "there is no redundancy codec seam", "present",
      "src/plugins", "IRedundancyCodec"),
     # The SDP *parser* already reads a peer's `a=rtpmap:63 red/48000/2`
-    # (a Chrome offer in its test); what is absent is a RED *writer* and
-    # a RED payload type of our own.  The probe looks for the write side
-    # only, so the parser's fixture does not answer for it.
-    ("R1", "the SDP writer emits no RED payload type", "absent",
+    # (a Chrome offer in its test); R1 added the RED *writer* and a RED
+    # payload type of our own.  The probe looks for the write side only,
+    # so the parser's fixture does not answer for it.
+    ("R1", "the SDP writer emits no RED payload type", "present",
      "src/modules/sdp/src", r"red/"),
     # `git grep -w`-like: the opus plugin's "redundancy hint" comments
     # (in-band FEC percentage) are not a redundancy module.  Probe the
     # module directory's own name instead.
-    ("R1", "there is no redundancy module", "absent",
+    ("R1", "there is no redundancy module", "present",
      "src/modules", r"modules/redundancy"),
 
     # -- R2: FEC ---------------------------------------------------------
@@ -160,15 +160,15 @@ PROBES: list[tuple[str, str, str, str, str]] = [
      "src/modules/sdp", "ulpfec|flexfec"),
 
     # -- R3: the layering model ------------------------------------------
-    # The model "leaves the room" today (a comment says so); the row
-    # flips when the encoding list replaces the single-encoding field.
-    ("R3", "a stream still carries exactly one encoding", "absent",
-     "src/engine/src/video_stream_set.hpp", r"encoding_list"),
+    # The encoding list replaced the single-encoding field (the real
+    # field name is `encodings`); the row now expects it.
+    ("R3", "a stream still carries exactly one encoding", "present",
+     "src/engine/src/video_stream_set.hpp", r"encodings"),
 
     # -- R4: simulcast negotiation ---------------------------------------
-    ("R4", "there is no simulcast negotiation (sdp)", "absent",
+    ("R4", "there is no simulcast negotiation (sdp)", "present",
      "src/modules/sdp", r"a=simulcast|a=rid"),
-    ("R4", "there is no simulcast negotiation (engine)", "absent",
+    ("R4", "there is no simulcast negotiation (engine)", "present",
      "src/engine/src", "video_simulcast_negotiation"),
 
     # -- R5: the second split level --------------------------------------
@@ -359,10 +359,11 @@ def self_test() -> int:
         check(all(r[2] == "absent" for r in rows),
               "an open item's rows must not be flagged")
     # The clause, applied to the real plan: every item it marks CLOSED
-    # must have a row here that expects "present".  Today this is
-    # empty (nothing is closed) -- which is why the corpus above pins
-    # the clause's behaviour, so it cannot rot silently until the day
-    # it first matters.
+    # must have a row here that expects "present".  R1, R3 and R4 are
+    # CLOSED there (`version/v7`), so the clause now holds their rows
+    # to "present"; the corpus above pins the same behaviour for the
+    # items still open, so it cannot rot silently until the day it
+    # first matters.
     if PLAN.exists():
         text = PLAN.read_text(encoding="utf-8")
         for item in sorted(closed_items(text)):

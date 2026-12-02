@@ -138,6 +138,52 @@ std::uint32_t average_keyframe_rate_hz(std::uint64_t keyframes,
     return hz > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(hz);
 }
 
+/** Resolve and open one video encoder for a stream's codec (R3).
+ *
+ *  Shared by the primary encoding and every extra encoding: each
+ *  encoding is an **independent encoder instance** (the plan's R3
+ *  mechanism — "an encoding is an encoder instance plus a share").  The
+ *  split slot is tried first; a host that registered only the deprecated
+ *  combined factory falls back to it (the combined instance serves both
+ *  directions). */
+std::shared_ptr<plugins::IVideoEncoder> create_encoding_encoder(
+    const std::string& codec_id, const plugins::VideoCodecConfig& cfg) noexcept {
+    const auto* encoder_factory = pal::resolve_video_encoder(codec_id);
+    std::shared_ptr<plugins::IVideoEncoder> encoder;
+    if (encoder_factory != nullptr) {
+        encoder.reset(encoder_factory->create_encoder(cfg));
+        if (encoder && encoder->open() != plugins::kOk) {
+            encoder->close();
+            encoder.reset();
+        }
+    }
+    if (!encoder) {
+        const auto* combined_factory = pal::resolve_video_codec(codec_id);
+        if (combined_factory != nullptr) {
+            std::shared_ptr<plugins::IVideoCodec> combined{
+                combined_factory->create(cfg)};
+            if (combined) {
+                if (combined->open() != plugins::kOk) {
+                    combined->close();
+                    combined.reset();
+                } else {
+                    encoder = combined;
+                }
+            }
+        }
+    }
+    return encoder;
+}
+
+/** Find an encoding of a stream by its stable id (nullptr when none). */
+detail::VideoEncoding* find_encoding(detail::VideoStream& stream,
+                                     std::string_view encoding_id) noexcept {
+    for (auto& enc : stream.encodings) {
+        if (enc.id == encoding_id) return &enc;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -186,7 +232,7 @@ bool NimRTCEngine::stream_view(std::string_view stream_id,
     out.codec_name   = s->codec_name;
     out.backend_id   = s->backend_id;
     out.codec        = s->codec_view ? s->codec_view.get() : nullptr;
-    out.sender       = s->sender.get();
+    out.sender       = s->sender;
     out.receiver     = s->receiver.get();
     out.sink         = s->sink.get();
     out.source       = s->source.get();
@@ -198,14 +244,15 @@ bool NimRTCEngine::stream_view(std::string_view stream_id,
 // The RTP send path (the per-stream packet callback)
 // ---------------------------------------------------------------------------
 
-void NimRTCEngine::wire_stream_sender(detail::VideoStream* s) noexcept {
-    if (s == nullptr || !s->sender) return;
+void NimRTCEngine::wire_stream_sender(detail::VideoStream* s,
+                                      detail::VideoEncoding* enc) noexcept {
+    if (s == nullptr || enc == nullptr || !enc->sender) return;
 
-    s->sender->set_packet_callback(
-        [this, s](plugins::BufferView payload,
-                  std::uint32_t rtp_ts,
-                  std::uint16_t seq,
-                  bool marker) {
+    enc->sender->set_packet_callback(
+        [this, s, enc](plugins::BufferView payload,
+                       std::uint32_t rtp_ts,
+                       std::uint16_t seq,
+                       bool marker) {
             // ---- The DTLS gate -------------------------------------------
             //
             // The same gate the default stream's send path has (see
@@ -231,10 +278,10 @@ void NimRTCEngine::wire_stream_sender(detail::VideoStream* s) noexcept {
                     std::memory_order_acquire)) return;
 
             detail::RtpPacketSpec spec;
-            spec.ssrc         = s->ssrc;
+            spec.ssrc         = enc->ssrc;
             spec.seq          = seq;
             spec.timestamp    = rtp_ts;
-            spec.payload_type = s->payload_type;
+            spec.payload_type = enc->payload_type;
             spec.marker       = marker;
 
             // The abs-send-time extension (ADR-017) — the same seam the
@@ -254,44 +301,49 @@ void NimRTCEngine::wire_stream_sender(detail::VideoStream* s) noexcept {
             spec.payload = core::ByteSpan(payload.data(), payload.size());
 
             const std::size_t built_size = detail::RtpPacketizer::compute_size(spec);
-            if (s->rtp_scratch.size() < built_size) {
-                s->rtp_scratch.resize(built_size);
+            if (enc->rtp_scratch.size() < built_size) {
+                enc->rtp_scratch.resize(built_size);
             }
             const std::size_t built_written =
-                detail::RtpPacketizer::build_into(spec, s->rtp_scratch.data(),
-                                                  s->rtp_scratch.size());
+                detail::RtpPacketizer::build_into(spec, enc->rtp_scratch.data(),
+                                                  enc->rtp_scratch.size());
             if (built_written == 0) return;
 
-            std::vector<std::uint8_t>& rtp_pkt = s->pkt_scratch;
+            std::vector<std::uint8_t>& rtp_pkt = enc->pkt_scratch;
             if (scheduler_) {
                 rtp_pkt = scheduler_->acquire_packet_buffer(
                     built_written + kSrtpAuthTagBytes);
             }
-            rtp_pkt.assign(s->rtp_scratch.begin(),
-                           s->rtp_scratch.begin() +
+            rtp_pkt.assign(enc->rtp_scratch.begin(),
+                           enc->rtp_scratch.begin() +
                                static_cast<std::ptrdiff_t>(built_written));
 
             // ---- SRTP protect (per SSRC) ----------------------------------
             if (impl_->security.srtp_installed && impl_->srtp) {
-                auto* sess = impl_->srtp->get_session(s->ssrc,
+                auto* sess = impl_->srtp->get_session(enc->ssrc,
                                                        /*outgoing=*/true);
                 if (!sess) return;
                 core::ByteSpan span(rtp_pkt.data(), rtp_pkt.size());
-                auto enc = sess->protect_rtp(span, s->ssrc, rtp_ts);
-                if (!enc) return;
-                rtp_pkt.assign(enc.value().data(),
-                               enc.value().data() + enc.value().size());
+                auto enc_res = sess->protect_rtp(span, enc->ssrc, rtp_ts);
+                if (!enc_res) return;
+                rtp_pkt.assign(enc_res.value().data(),
+                               enc_res.value().data() + enc_res.value().size());
             }
 
             // ---- The counters ---------------------------------------------
+            // The encoding's own counters and the stream's aggregate both
+            // advance: the single-encoding path *is* the list of length
+            // one, so for it the two are the same number.
+            ++enc->packets_sent;
+            enc->bytes_sent += rtp_pkt.size();
             ++s->packets_sent;
             s->bytes_sent += rtp_pkt.size();
 
             // ---- Enqueue ----------------------------------------------------
             plugins::Priority prio = plugins::Priority::kVideo;
-            if (marker && s->keyframe_pending) {
+            if (marker && enc->keyframe_pending) {
                 prio = plugins::Priority::kVideoKeyframe;
-                s->keyframe_pending = false;
+                enc->keyframe_pending = false;
             }
             if (scheduler_) {
                 scheduler_->enqueue_owned(prio, std::move(rtp_pkt),
@@ -494,8 +546,31 @@ bool NimRTCEngine::add_video_stream(std::string_view stream_id,
         stream->backend_id = std::string{stream->encoder->backend_id()};
     }
 
-    // ---- The stream's sender and receiver -------------------------------
+    // ---- The stream's encoding list (R3 — the layering model) ------------
+    //
+    // The primary encoding (`encodings[0]`, id "default") owns the
+    // stream's own SSRC / payload type and the encoder the stream
+    // resolved above; its packetizer is the stream's RTP sender.  The
+    // configured extra encodings (`EngineConfig::video_encodings`) join
+    // the list, each with its own SSRC, payload type, encoder and
+    // packetizer — so a multi-encoding stream emits one independent RTP
+    // sequence per encoding (R3-1: an encoding does not share the
+    // stream's SSRC).
+    //
+    // The single-encoding path *is* this list of length one; the
+    // mirrors below (`stream->ssrc` / `payload_type` / `encoder` /
+    // `sender`) read `encodings[0]`, so there is no separate
+    // single-encoding state to drift.
     {
+        // ---- The primary encoding ----------------------------------------
+        detail::VideoEncoding primary;
+        primary.id           = detail::kDefaultVideoStreamId;  // "default"
+        primary.ssrc         = stream->ssrc;
+        primary.payload_type = stream->payload_type;
+        primary.width        = stream->codec_cfg.width;
+        primary.height       = stream->codec_cfg.height;
+        primary.encoder      = stream->encoder;  // the mirror shares it
+
         const auto* sender_factory =
             pal::resolve_video_sender(config_.video_sender_name);
         if (sender_factory != nullptr) {
@@ -510,13 +585,110 @@ bool NimRTCEngine::add_video_stream(std::string_view stream_id,
 
             plugins::IVideoSender* sender = sender_factory->create(cfg);
             if (sender != nullptr && sender->open() == plugins::kOk) {
-                stream->sender.reset(sender);
+                primary.sender.reset(sender);
                 stream->sender_cfg = cfg;
             } else if (sender != nullptr) {
                 sender->close();
                 delete sender;
             }
         }
+        stream->encodings.push_back(std::move(primary));
+
+        // ---- The configured extra encodings ------------------------------
+        const std::uint32_t default_ssrc = config_.video_sender_tuning.ssrc;
+        const auto ssrc_taken = [&](std::uint32_t candidate) {
+            if (candidate == default_ssrc || candidate == stream->ssrc) return true;
+            if (set.ssrc_in_use(candidate)) return true;
+            for (const auto& e : stream->encodings) {
+                if (e.ssrc == candidate) return true;
+            }
+            return false;
+        };
+        const auto pt_taken = [&](std::uint8_t candidate) {
+            if (candidate == default_payload_type(
+                    impl_->video_state, config_.video_sender_tuning.payload_type)
+                || candidate == stream->payload_type) return true;
+            if (set.payload_type_in_use(candidate)) return true;
+            for (const auto& e : stream->encodings) {
+                if (e.payload_type == candidate) return true;
+            }
+            return false;
+        };
+
+        for (const auto& entry : config_.video_encodings) {
+            if (entry.stream_id != stream_id) continue;
+
+            detail::VideoEncoding enc;
+            enc.id           = entry.encoding_id;
+            enc.rid          = entry.rid;
+            enc.width        = entry.width;
+            enc.height       = entry.height;
+            enc.target_share = entry.target_share;
+
+            // The extra encoding's identity is derived from the stream id
+            // and the encoding id (the same stable FNV-1a rule the stream
+            // identity uses) and is linearly probed against every stream's
+            // and every encoding's identity.
+            const std::uint64_t h = fnv1a(
+                std::string(stream_id) + "/" + entry.encoding_id);
+            std::uint32_t candidate = default_ssrc + 1u +
+                static_cast<std::uint32_t>(h % 0xFFFFu);
+            for (std::uint32_t probe = 0; probe < 0xFFFFu; ++probe) {
+                if (candidate == 0) { ++candidate; continue; }  // SSRC 0 reserved
+                if (!ssrc_taken(candidate)) break;
+                ++candidate;
+            }
+            enc.ssrc = candidate;
+
+            std::uint32_t pt = config_.video_sender_tuning.payload_type + 1u +
+                static_cast<std::uint32_t>((h >> 16) % 16u);
+            if (pt < 96u) pt = 96u;
+            if (pt > 127u) pt = 127u;
+            for (std::uint32_t probe = 0; probe < 32u; ++probe) {
+                const auto ptc = static_cast<std::uint8_t>(pt);
+                if (!pt_taken(ptc)) {
+                    enc.payload_type = ptc;
+                    break;
+                }
+                pt = (pt >= 127u) ? 96u : (pt + 1u);
+            }
+            if (enc.payload_type == 0) continue;  // dynamic range is full
+
+            // Each encoding is an independent encoder instance (the plan's
+            // R3 mechanism — "an encoding is an encoder instance plus a
+            // share"), fed by the host; the resolution comes from the
+            // entry, the codec is the stream's.
+            plugins::VideoCodecConfig ecfg = stream->codec_cfg;
+            ecfg.width  = enc.width;
+            ecfg.height = enc.height;
+            ecfg.payload_type = enc.payload_type;
+            enc.encoder = create_encoding_encoder(codec_id, ecfg);
+            if (!enc.encoder) continue;  // no encoder for this codec
+
+            if (sender_factory != nullptr) {
+                plugins::VideoSenderConfig scfg{};
+                scfg.codec = detail::codec_kind_of(stream->codec_family);
+                scfg.ssrc = enc.ssrc;
+                scfg.payload_type = enc.payload_type;
+                scfg.mtu = config_.video_sender_tuning.mtu;
+                scfg.initial_seq = config_.video_sender_tuning.initial_seq;
+                scfg.packetization_mode =
+                    plugins::VideoPacketizationMode::kNonInterleaved;
+                plugins::IVideoSender* sender = sender_factory->create(scfg);
+                if (sender != nullptr && sender->open() == plugins::kOk) {
+                    enc.sender.reset(sender);
+                } else if (sender != nullptr) {
+                    sender->close();
+                    delete sender;
+                }
+            }
+            stream->encodings.push_back(std::move(enc));
+        }
+
+        // The mirrors: `stream->ssrc` / `payload_type` / `encoder` were
+        // already the primary's; `sender` is the raw mirror of the primary
+        // encoding's packetizer.
+        stream->sender = stream->encodings[0].sender.get();
     }
     {
         const auto* receiver_factory =
@@ -612,13 +784,15 @@ bool NimRTCEngine::add_video_stream(std::string_view stream_id,
 
     // ---- The stream's RTP send path --------------------------------------
     //
-    // Every stream owns its own packetizer, so every stream needs its
-    // own packet callback: the RTP header carries *this* stream's SSRC
-    // and payload type, and the SRTP session is the one for that SSRC.
-    // The default stream's callback lives in `engine_media.cpp` (it was
-    // there first and it carries the pre-H1 behaviour verbatim); this
-    // one is the same shape for the extra streams.
-    wire_stream_sender(stream.get());
+    // Every encoding owns its own packetizer, so every encoding needs
+    // its own packet callback: the RTP header carries *this* encoding's
+    // SSRC and payload type, and the SRTP session is the one for that
+    // SSRC.  The default stream's callback lives in `engine_media.cpp`
+    // (it was there first and it carries the pre-H1 behaviour verbatim);
+    // this one is the same shape for the extra streams, one per encoding.
+    for (auto& enc : stream->encodings) {
+        wire_stream_sender(stream.get(), &enc);
+    }
 
     core::log::Logger::instance().info(
         "engine[video]: the stream '" + stream->id + "' was created "
@@ -643,14 +817,17 @@ bool NimRTCEngine::remove_video_stream(std::string_view stream_id) noexcept {
 
         // The plugins are closed before they are released, so a device
         // that owns an OS handle (a capture device, a presentation
-        // surface) gets a chance to clean up.  The sender goes first:
-        // its packet callback captures the stream, so it must not fire
-        // after the stream is gone.
-        if ((*it)->source)     { (*it)->source->stop();    (*it)->source->close(); }
-        if ((*it)->sender)     (*it)->sender->close();
+        // surface) gets a chance to clean up.  The senders go first:
+        // their packet callbacks capture the stream, so they must not
+        // fire after the stream is gone.  R3: each encoding owns its own
+        // sender and encoder, so the close is a loop over the list.
+        if ((*it)->source) { (*it)->source->stop(); (*it)->source->close(); }
+        for (auto& enc : (*it)->encodings) {
+            if (enc.sender)  enc.sender->close();
+            if (enc.encoder) enc.encoder->close();
+        }
         if ((*it)->sink)       (*it)->sink->close();
         if ((*it)->receiver)   (*it)->receiver->close();
-        if ((*it)->encoder)    (*it)->encoder->close();
         if ((*it)->decoder)    (*it)->decoder->close();
         if ((*it)->controller) (*it)->controller->close();
 
@@ -883,16 +1060,14 @@ plugins::Status NimRTCEngine::set_video_codec(std::string_view stream_id,
         if (decoder) decoder->close();
         return plugins::kErrInvalidParam;
     }
-    if (s->encoder) {
-        s->encoder->close();
-        s->encoder.reset();
-    }
-    if (s->decoder) {
-        s->decoder->close();
-        s->decoder.reset();
-    }
-    s->encoder = std::move(encoder);
+    // ---- The encoders -----------------------------------------------------
+    //
+    // R3: each encoding owns its own encoder instance, so a codec change
+    // rebuilds them all.  The primary encoding shares the stream's own
+    // encoder (the `s->encoder` mirror); every extra encoding resolves
+    // its own at its own resolution.
     s->decoder = std::move(decoder);
+    s->encoder = std::move(encoder);
     s->codec_view = std::make_unique<plugins::VideoCodecView>(
         s->encoder.get(), s->decoder.get(), cfg);
     s->codec_name = codec_id;
@@ -906,23 +1081,53 @@ plugins::Status NimRTCEngine::set_video_codec(std::string_view stream_id,
     s->backend_id = std::string{s->encoder->backend_id()};
     s->encoder_params_set = false;
 
+    // The per-encoding encoder handles follow the stream's.  The old
+    // primary encoder is closed here (it was the old shared handle), and
+    // the primary encoding is re-pointed at the new shared instance.
+    for (std::size_t i = 0; i < s->encodings.size(); ++i) {
+        auto& enc = s->encodings[i];
+        if (enc.encoder) {
+            enc.encoder->close();
+            enc.encoder.reset();
+        }
+        if (i == 0) {
+            enc.encoder = s->encoder;
+        } else {
+            plugins::VideoCodecConfig ecfg = cfg;
+            ecfg.width  = enc.width;
+            ecfg.height = enc.height;
+            ecfg.payload_type = enc.payload_type;
+            enc.encoder = create_encoding_encoder(codec_id, ecfg);
+        }
+    }
+
     // The packetizer is codec-aware (the H.264 / H.265 paths differ), so
-    // a family change means the stream's sender has to be rebuilt with
-    // the new kind.  The SSRC and the payload type stay the same: the
-    // stream's identity on the wire does not change when the host
+    // a family change means every encoding's sender has to be rebuilt
+    // with the new kind.  The SSRC and the payload type stay the same:
+    // each encoding's identity on the wire does not change when the host
     // reconfigures the codec.
-    if (s->sender) {
-        const auto* sender_factory =
-            pal::resolve_video_sender(config_.video_sender_name);
-        if (sender_factory != nullptr) {
-            plugins::VideoSenderConfig scfg = s->sender_cfg;
+    const auto* sender_factory =
+        pal::resolve_video_sender(config_.video_sender_name);
+    if (sender_factory != nullptr) {
+        for (auto& enc : s->encodings) {
+            if (!enc.sender) continue;
+            plugins::VideoSenderConfig scfg{};
             scfg.codec = detail::codec_kind_of(s->codec_family);
+            scfg.ssrc = enc.ssrc;
+            scfg.payload_type = enc.payload_type;
+            scfg.mtu = config_.video_sender_tuning.mtu;
+            scfg.initial_seq = config_.video_sender_tuning.initial_seq;
+            scfg.packetization_mode =
+                plugins::VideoPacketizationMode::kNonInterleaved;
             plugins::IVideoSender* sender = sender_factory->create(scfg);
             if (sender != nullptr && sender->open() == plugins::kOk) {
-                s->sender->close();
-                s->sender.reset(sender);
-                s->sender_cfg = scfg;
-                wire_stream_sender(s);
+                enc.sender->close();
+                enc.sender.reset(sender);
+                if (&enc == &s->encodings[0]) {
+                    s->sender_cfg = scfg;
+                    s->sender = enc.sender.get();
+                }
+                wire_stream_sender(s, &enc);
             } else if (sender != nullptr) {
                 sender->close();
                 delete sender;
@@ -1046,22 +1251,48 @@ plugins::Status NimRTCEngine::send_video(std::string_view stream_id,
         return encode_and_send_video_frame(frame);
     }
 
-    StreamView view;
-    if (!stream_view(stream_id, view)) return plugins::kErrInvalidParam;
+    detail::VideoStream* s =
+        impl_->video_state.video_streams.find(stream_id);
+    if (s == nullptr || s->encodings.empty()) return plugins::kErrInvalidParam;
 
-    return encode_and_send_video_frame_for(frame, view);
+    // `send_video(stream_id, frame)` drives the stream's **primary**
+    // encoding — the list of length one *is* `encodings[0]`, not a
+    // separate single-encoding branch (R3).
+    return encode_and_send_video_frame_for(frame, s, &s->encodings[0]);
+}
+
+plugins::Status NimRTCEngine::send_video_encoding(
+        std::string_view stream_id, std::string_view encoding_id,
+        const plugins::VideoSourceFrame& frame) noexcept {
+    if (!is_open()) return plugins::kErrNotReady;
+
+    // The primary encoding's id is "default", so
+    // `send_video_encoding(stream_id, "default", frame)` is exactly
+    // `send_video(stream_id, frame)`.
+    if (encoding_id == detail::kDefaultVideoStreamId) {
+        return send_video(stream_id, frame);
+    }
+
+    // The default stream carries exactly one encoding (the primary), so
+    // an unknown encoding id on it is an invalid parameter — the default
+    // stream is not in the set and `find` returns nullptr.
+    detail::VideoStream* s =
+        impl_->video_state.video_streams.find(stream_id);
+    if (s == nullptr || s->encodings.empty()) return plugins::kErrInvalidParam;
+
+    detail::VideoEncoding* enc = find_encoding(*s, encoding_id);
+    if (enc == nullptr) return plugins::kErrInvalidParam;
+
+    return encode_and_send_video_frame_for(frame, s, enc);
 }
 
 plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
         const plugins::VideoSourceFrame& frame,
-        const StreamView& stream) noexcept {
-    if (stream.sender == nullptr) {
+        detail::VideoStream* s,
+        detail::VideoEncoding* enc) noexcept {
+    if (s == nullptr || enc == nullptr || !enc->sender) {
         return plugins::kErrNotReady;
     }
-
-    detail::VideoStream* s =
-        impl_->video_state.video_streams.find(stream.id);
-    if (s == nullptr) return plugins::kErrInvalidParam;
 
     // ---- The parameter set (plan B12 / B13) -----------------------------
     //
@@ -1069,15 +1300,22 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
     // computed in ONE place and pushed only when they actually change.
     // A geometry change is a parameter-set change, so the encoder must
     // restart and emit the new parameter sets with the frame.
+    //
+    // R3: the parameters go to the *encoding's* encoder.  For the
+    // primary encoding that is the stream's own shared encoder, so the
+    // single-encoding path computes and pushes exactly what it always
+    // did.  The stream-level cache records the last pushed set — a
+    // redundant set_params call for an extra encoding is harmless (its
+    // encoder holds its creation config), never a wrong one.
     {
         detail::VideoEncoderParamInputs in;
         in.width  = config_.video_width;
         in.height = config_.video_height;
         in.fps    = config_.video_fps;
-        in.bitrate_bps = s->encoder ? s->encoder->config().bitrate_bps : 0;
+        in.bitrate_bps = enc->encoder ? enc->encoder->config().bitrate_bps : 0;
         in.keyframe_interval = 60;
-        in.pixel_format = s->encoder ? s->encoder->config().pixel_format
-                                      : plugins::VideoPixelFormat::kI420;
+        in.pixel_format = enc->encoder ? enc->encoder->config().pixel_format
+                                       : plugins::VideoPixelFormat::kI420;
         in.content_hint = config_.video_content_hint;
         in.color = frame.color;
         in.roi = config_.video_roi;
@@ -1090,9 +1328,9 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
 
         // The rate controller's level (plan D4) — the *stream's own*
         // controller, so two streams can sit on different rungs.
-        if (stream.controller != nullptr) {
+        if (s->controller != nullptr) {
             const plugins::VideoLadderLevel level =
-                stream.controller->current_level();
+                s->controller->current_level();
             if (level.bitrate_bps > 0) in.bitrate_bps = level.bitrate_bps;
             if (level.fps > 0) in.fps = level.fps;
         }
@@ -1111,7 +1349,7 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
             s->encoder_params.content_hint == wanted.content_hint;
 
         if (!unchanged) {
-            if (s->encoder) (void)s->encoder->set_params(wanted);
+            if (enc->encoder) (void)enc->encoder->set_params(wanted);
             s->encoder_params = wanted;
             s->encoder_params_set = true;
         }
@@ -1131,7 +1369,7 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
 
     detail::ConversionKind conv_kind = detail::ConversionKind::kNone;
     raw.buffer = detail::stage_source_frame(
-        frame, stream.codec->config().pixel_format,
+        frame, enc->encoder->config().pixel_format,
         impl_->scratch.video_frame_pool, &conv_kind);
     if (raw.buffer) {
         if (conv_kind == detail::ConversionKind::kConvert) {
@@ -1143,21 +1381,21 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
 
     // ---- Encode -----------------------------------------------------------
     //
-    // The encoder's output buffer is the *stream's own* (the default
-    // stream has its own in the engine's scratch), so two streams never
+    // The encoder's output buffer is the *encoding's own* (the default
+    // stream has its own in the engine's scratch), so two encodings never
     // write into the same storage.  The *staged* pixel buffer, on the
     // other hand, comes from the engine's shared frame pool — that is
     // safe because the pool hands out a distinct refcounted buffer per
     // acquisition, and the buffer stays alive across `encode()`.
     constexpr std::size_t kInitialVideoEncCap = 64 * 1024;
-    if (s->enc_buf.capacity() < kInitialVideoEncCap) {
-        s->enc_buf.reserve(kInitialVideoEncCap);
+    if (enc->enc_buf.capacity() < kInitialVideoEncCap) {
+        enc->enc_buf.reserve(kInitialVideoEncCap);
     }
-    s->enc_buf.resize(s->enc_buf.capacity());
+    enc->enc_buf.resize(enc->enc_buf.capacity());
 
     plugins::EncodedVideoFrame encoded{};
-    plugins::Status enc_rc = stream.codec->encode(raw, s->enc_buf.data(),
-                                                    s->enc_buf.size(), encoded);
+    plugins::Status enc_rc = enc->encoder->encode(raw, enc->enc_buf.data(),
+                                                  enc->enc_buf.size(), encoded);
     if (enc_rc != plugins::kOk) {
         // The codec refused the frame.  A software stub codec ignores
         // the pixels and encodes a synthetic frame; a hardware codec
@@ -1166,15 +1404,21 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
     }
 
     if (encoded.is_keyframe) {
-        s->keyframe_pending = true;
+        enc->keyframe_pending = true;
     }
 
     // ---- Packetize ---------------------------------------------------------
     const plugins::Status push_rc =
-        stream.sender->push_frame(encoded, frame.rtp_timestamp);
+        enc->sender->push_frame(encoded, frame.rtp_timestamp);
     if (push_rc != plugins::kOk) return push_rc;
 
     // ---- The counters ------------------------------------------------------
+    // The encoding's own counters and the stream's aggregate both
+    // advance: the single-encoding path *is* the list of length one,
+    // so for it the two are the same number.
+    ++enc->frames_sent;
+    ++enc->frames_encoded;
+    if (encoded.is_keyframe) ++enc->keyframes_sent;
     ++s->frames_sent;
     ++s->frames_encoded;
     if (encoded.is_keyframe) ++s->keyframes_sent;
@@ -1253,6 +1497,31 @@ void NimRTCEngine::append_video_stream_stats(
         s.packets_sent  = stream->packets_sent;
         s.bytes_sent    = stream->bytes_sent;
         s.keyframes_sent = stream->keyframes_sent;
+
+        // R3: the per-encoding entries.  A single-encoding stream leaves
+        // the list empty (today's shape); a multi-encoding stream lists
+        // every encoding — the primary (`encodings[0]`) included — so a
+        // host can attribute the stream's aggregate to the encodings.
+        if (stream->encodings.size() > 1) {
+            s.encodings.reserve(stream->encodings.size());
+            for (const auto& enc : stream->encodings) {
+                VideoEncodingStats e;
+                e.encoding_id = enc.id;
+                e.rid         = enc.rid;
+                e.ssrc        = enc.ssrc;
+                e.payload_type = enc.payload_type;
+                e.width  = enc.width;
+                e.height = enc.height;
+                e.bitrate_bps =
+                    average_bitrate_bps(enc.bytes_sent, elapsed_us);
+                e.frames_sent    = enc.frames_sent;
+                e.frames_encoded = enc.frames_encoded;
+                e.packets_sent   = enc.packets_sent;
+                e.bytes_sent     = enc.bytes_sent;
+                e.keyframes_sent = enc.keyframes_sent;
+                s.encodings.push_back(std::move(e));
+            }
+        }
         out.push_back(std::move(s));
     }
 }

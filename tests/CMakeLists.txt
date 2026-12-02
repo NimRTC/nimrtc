@@ -3162,6 +3162,14 @@ target_link_libraries(test_r1_redundancy PRIVATE nimrtc::redundancy)
 nimrtc_add_engine_test(test_r1_redundancy_engine test_r1_redundancy_engine.cpp)
 target_link_libraries(test_r1_redundancy_engine PRIVATE nimrtc::redundancy)
 
+# R3 (the layering model): the encoding-list model and its identity.
+# `test_r3_layering_model` drives a three-encoding stream and asserts
+# three distinct SSRCs on the wire plus per-encoding statistics;
+# `test_r3_layering_identity` asserts the single-encoding path is
+# byte-for-byte what it was before (specs/slices/r3-layering-model.md).
+nimrtc_add_engine_test(test_r3_layering_model test_r3_layering_model.cpp)
+nimrtc_add_engine_test(test_r3_layering_identity test_r3_layering_identity.cpp)
+
 # ---------------------------------------------------------------------------
 # Fuzz targets + corpus replay driver (P2 hardening, 2026-11-09).
 #

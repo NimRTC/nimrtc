@@ -218,6 +218,29 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **默认关闭**（`redundancy_codec_name` 空 + `redundancy_payload_type` 0），
   好链路不付字节代价；FEC（ULPFEC/FlexFEC）是 R2，本片不做。
 
+- **视频流携带 encoding 列表（r3-layering-model，R3）。** 把一个视频流从
+  「一个编码」升级为「一个编码列表」：新增私有类型 `detail::VideoEncoding`
+  （`id` / `rid`（RFC 8853 限制标识，**只存不写 SDP** —— `a=rid` / `a=simulcast`
+  是 R4 的事）/ **自有 `ssrc`**（R3-1，接收端 demux 是 SSRC-keyed）/ `payload_type` /
+  分辨率 / `target_share`（0 = 不参与））与 `VideoStream::encodings`。
+  **单编码路径 = 长度为 1 的列表**：既有的 `ssrc` / `payload_type` / `sender` /
+  `encoder` 字段保留为 `encodings[0]` 的镜像，既有调用点（`send_video`、
+  统计追加、`wire_stream_sender`）改读第 0 项 —— 与今天逐字节一致不是靠
+  特例分支，而是靠**只有一份状态**。多编码流里每个 encoding 是独立编码器
+  实例，独立打包、独立计数、带自己的 SSRC（wire_stream_sender 的参数化
+  只是「取哪个 encoding」）。公共表面全部 additive（ADR-015）：
+  新配置键 `EngineConfig::video_encodings`（默认空；一条 = 为某流增加一个
+  encoding，含 `stream_id` / `encoding_id` / `rid` / 分辨率 / 目标份额）、
+  新公共结构 `VideoEncodingStats`（`encoding_id` / `rid` / `ssrc` /
+  `payload_type` / `width` / `height` / bitrate / frames/packets/bytes/keyframes）、
+  `VideoStreamStats::encodings`（`std::vector<VideoEncodingStats>`，
+  空 = 今天的行为）、公开入口 `send_video_encoding(stream_id, encoding_id, frame)`。
+  本片**不新增公共头**（新符号都落在 `engine.hpp`，manifest 与分类基线
+  无变化）；默认配置下统计形状与 RTP 序列逐字节不变（identity 测试冻结
+  golden，模型测试验证三合成编码 → 三 SSRC 且 per-encoding 统计互不串味、
+  总和等于流级计数）。R4（simulcast 协商与层切换）/ R5（编码器拆分）/
+  R6（SVC 接收）都建在本片之上。
+
 ### Fixed
 
 - **The DTLS certificate staging rule was a race, and the macOS leg went

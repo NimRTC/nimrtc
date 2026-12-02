@@ -170,6 +170,7 @@ class NIMRTC_API_STABLE IVideoCodec;
 // public header includes no engine-internal header).
 namespace nimrtc::engine::detail {
 struct VideoStream;
+struct VideoEncoding;
 
 /**
  * @brief Which door raised a receiver feedback report.
@@ -1343,6 +1344,46 @@ struct NIMRTC_API_STABLE EngineConfig {
      */
     std::map<std::string, std::uint32_t> video_stream_weights;
 
+    // ---- Video encoding list (R3 — the layering model) -------------------
+    //
+    // A stream carries an **encoding list** (`VideoStream` gains
+    // `std::vector<VideoEncoding>`), and each encoding has its own SSRC,
+    // payload type, resolution and target share.  The single-encoding
+    // path *is* the list of length one — the primary encoding — so an
+    // unconfigured session behaves byte-for-byte as before.
+    //
+    // The list is **declarative, not constructive**: an entry for a
+    // stream the session never creates is inert, not an error.  The
+    // entries below describe *additional* encodings beyond the primary
+    // one; they are applied when the named stream is created
+    // (`add_video_stream()`).  The `"default"` stream keeps its legacy
+    // single-encoding path and cannot take extra encodings.
+
+    /** One entry: "add one encoding to a stream".
+     *
+     *  The stream must exist by the time `add_video_stream()` creates
+     *  it; `encoding_id` is the encoding's stable id (an extra encoding
+     *  of a stream is never addressed by SSRC); `rid` is the RFC 8853
+     *  restricted-id and is *stored only* — R3 does not write the SDP
+     *  simulcast or restricted-id attributes (that is R4); `width` /
+     *  `height` are the encoding's resolution; `target_share` is the
+     *  encoding's relative share of the stream's bandwidth allocation
+     *  (0 = does not participate; R5 applies it). */
+    struct NIMRTC_API_STABLE VideoEncodingConfig {
+        std::string stream_id;
+        std::string encoding_id;
+        std::string rid;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t target_share = 0;
+    };
+
+    /** The extra encodings of the session's streams (default: none).
+     *
+     *  Empty = today's behaviour: every stream is a single-encoding
+     *  stream, and `VideoStreamStats::encodings` stays empty. */
+    std::vector<VideoEncodingConfig> video_encodings;
+
     // ---- Video colour description (remote-desktop plan C5) ---------------
     //
     // Screen content is normally full-range BT.709; camera content is
@@ -2042,6 +2083,55 @@ using NIMRTC_API_STABLE AudioFrameInfoCallback =
 // ---------------------------------------------------------------------------
 
 /**
+ * @brief One encoding's entry in a stream's statistics snapshot (R3 —
+ *        the layering model).
+ *
+ * A stream carries an encoding list, and each encoding reports its own
+ * identity and its own counts.  `VideoStreamStats::encodings` holds one
+ * entry per encoding; it is **empty for a single-encoding stream** —
+ * empty = today's behaviour — so the list only appears when a stream
+ * actually carries more than one encoding.
+ *
+ * The stream-level counts are the **sum** over the encodings, so a host
+ * can read either the aggregate or the per-encoding detail.
+ */
+struct NIMRTC_API_STABLE VideoEncodingStats {
+    /** The encoding's stable id ("default", "low", "high", ...). */
+    std::string encoding_id;
+
+    /** The RFC 8853 restricted-id ("" when none was configured). */
+    std::string rid;
+
+    /** The encoding's own RTP SSRC (R3-1). */
+    std::uint32_t ssrc = 0;
+
+    /** The encoding's own RTP payload type. */
+    std::uint8_t payload_type = 0;
+
+    /** The encoding's resolution. */
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+
+    /** The encoding's current outbound bitrate, in bits per second. */
+    std::uint32_t bitrate_bps = 0;
+
+    /** The frames the host pushed through this encoding. */
+    std::uint64_t frames_sent = 0;
+
+    /** The frames this encoding's encoder produced. */
+    std::uint64_t frames_encoded = 0;
+
+    /** The RTP packets this encoding emitted. */
+    std::uint64_t packets_sent = 0;
+
+    /** The RTP bytes this encoding emitted (header + payload). */
+    std::uint64_t bytes_sent = 0;
+
+    /** The keyframes this encoding emitted. */
+    std::uint64_t keyframes_sent = 0;
+};
+
+/**
  * @brief One video stream's entry in the statistics snapshot.
  *
  * The plan's H4 row asks that "the stats snapshot returns a **list** of
@@ -2120,6 +2210,15 @@ struct NIMRTC_API_STABLE VideoStreamStats {
 
     /** The keyframes this stream emitted. */
     std::uint64_t keyframes_sent = 0;
+
+    /** The per-encoding statistics of this stream (R3 — the layering
+     *  model).
+     *
+     *  Empty for a single-encoding stream (empty = today's behaviour).
+     *  When the stream carries more than one encoding, one entry per
+     *  encoding is present, and the stream-level counts above are the
+     *  sum over them. */
+    std::vector<VideoEncodingStats> encodings;
 };
 
 /**
@@ -3693,6 +3792,37 @@ public:
     NIMRTC_API_STABLE
     plugins::Status send_video(std::string_view stream_id,
                                 const plugins::VideoSourceFrame& frame) noexcept;
+
+    /**
+     * @brief Push one raw frame through a specific encoding of a stream.
+     *
+     *  R3 (the layering model): a stream carries an **encoding list**,
+     *  and each encoding is an independent encoder instance with its own
+     *  SSRC (R3-1).  The host provides each layer's frames directly —
+     *  R5 does the capture-side splitting — and this is how it addresses
+     *  a layer.  The frame is encoded by *that encoding's* encoder and
+     *  packetized by *that encoding's* sender, so it leaves the engine
+     *  with the encoding's own SSRC and payload type.
+     *
+     *  The **primary** encoding of a stream always has the id
+     *  `"default"`; `send_video(stream_id, frame)` is exactly
+     *  `send_video_encoding(stream_id, "default", frame)`, so a
+     *  single-encoding stream is byte-for-byte unchanged.  For the
+     *  `"default"` stream this method accepts only the primary id.
+     *
+     *  @param stream_id   The stream's stable id.  `"default"` is the
+     *                     legacy single-stream path.
+     *  @param encoding_id The encoding's stable id.
+     *  @param frame       Raw frame (must remain valid for the call).
+     *  @return `kOk` when the frame was encoded and pushed;
+     *          `kErrNotReady` when the engine is closed or the encoding
+     *          has no codec; `kErrInvalidParam` when the stream id or
+     *          the encoding id is unknown.
+     */
+    NIMRTC_API_UNSTABLE
+    plugins::Status send_video_encoding(std::string_view stream_id,
+                                        std::string_view encoding_id,
+                                        const plugins::VideoSourceFrame& frame) noexcept;
 
     /**
      * @brief Create a new video stream.
@@ -6758,19 +6888,25 @@ private:
     /** Build the view of a stream (the default one or an extra one). */
     bool stream_view(std::string_view stream_id, StreamView& out) const noexcept;
 
-    /** Wire an extra stream's sender to the engine's RTP send path.
+    /** Wire one encoding's sender to the engine's RTP send path.
      *
-     *  Every stream owns its own packetizer, so every stream needs its
-     *  own packet callback: the RTP header carries *this* stream's SSRC
-     *  and payload type, and the SRTP session is the one for that SSRC.
-     *  The default stream's callback lives in `engine_media.cpp` (it
-     *  carries the pre-H1 behaviour verbatim); this one is the same
-     *  shape for the extra streams.
+     *  Every encoding owns its own packetizer, so every encoding needs
+     *  its own packet callback: the RTP header carries *that encoding's*
+     *  SSRC and payload type, and the SRTP session is the one for that
+     *  SSRC.  The default stream's callback lives in `engine_media.cpp`
+     *  (it carries the pre-H1 behaviour verbatim); this one is the same
+     *  shape for the extra streams' encodings.
+     *
+     *  R3 (the layering model): the callback is parameterized by *which
+     *  encoding* it serves — the single-encoding path wires
+     *  `encodings[0]`, and R4's layer switch only has to change this
+     *  parameter.
      *
      *  It is also called when a stream's codec is replaced (H2): the
      *  packetizer is codec-aware, so a family change means the sender
      *  has to be rebuilt and rewired. */
-    void wire_stream_sender(detail::VideoStream* stream) noexcept;
+    void wire_stream_sender(detail::VideoStream* stream,
+                            detail::VideoEncoding* encoding) noexcept;
 
     /** Wire the **default** stream's sender to the engine's RTP send path.
      *
@@ -6839,10 +6975,19 @@ private:
      *  the sender falls back to re-sending the original packet. */
     void apply_negotiated_video_rtx() noexcept;
 
-    /** Encode one frame and push it through the given stream's sender. */
+    /** Encode one frame and push it through one encoding's sender.
+     *
+     *  The `stream` is the owning stream (its aggregate counters and its
+     *  mirrors are updated alongside the encoding's own counters), and
+     *  `encoding` is the encoding the frame is encoded and packetized
+     *  by.  The primary encoding is `&stream->encodings[0]`; a
+     *  single-encoding stream therefore takes the *same* path a
+     *  multi-encoding stream takes for its primary — there is no
+     *  separate single-encoding branch. */
     plugins::Status encode_and_send_video_frame_for(
         const plugins::VideoSourceFrame& frame,
-        const StreamView& stream) noexcept;
+        detail::VideoStream* stream,
+        detail::VideoEncoding* encoding) noexcept;
 
     /** Fill the per-stream statistics entries (plan H4). */
     void append_video_stream_stats(std::vector<VideoStreamStats>& out) const noexcept;

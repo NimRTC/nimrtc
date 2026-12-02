@@ -287,6 +287,41 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   > differs: POSIX fails the copy loudly, Windows lets it succeed while
   > the file is briefly absent.
 
+- **Encoder bitrate is now configurable; the B1 capability check no
+  longer downgrades a high-bitrate request to a hardcoded 1 Mbps**
+  (`EngineConfig::video_bitrate_bps`, ADR-083).  `VideoPipeline::init_codec()`
+  used `1'000'000` both as the capability probe and as the value handed
+  to the encoder plugin, so a host asking for e.g. 20 Mbps was accepted
+  by a codec capped at 2 Mbps and silently encoded at 1 Mbps.  A
+  non-zero `video_bitrate_bps` is now used for both roles, so `open()`
+  refuses a codec that cannot meet the request.  Default `0` keeps the
+  legacy probe and is fully backward-compatible.  Two regression tests
+  cover the refusal and the default path.
+- **A failed `VideoPipeline::init()` no longer poisons the next attempt.**
+  `fail()` only wrote the error latch, never cleared it.  A second
+  `open()` rebuilt the capture device and then returned the previous
+  attempt's error code, leaking the new device — an instance could not
+  be reopened after one codec failure.  The latch is now cleared at the
+  entry of `init()`, making each attempt independent; a regression test
+  verifies a failed init followed by a successful one.
+- **Zero-copy GPU encode time is measured, not recorded as 0.**  The
+  `encode_zero_copy()` call is bracketed with a steady clock and the
+  elapsed time is recorded as `Stage::kEncode`, so hardware encoding no
+  longer looks artificially free in QoE telemetry.
+- **The audio plane now has a teardown counterpart and releases its
+  concrete 3A fallback.**  `AudioPipeline::shutdown()` closes all audio
+  plugins and clears the type-erased `NullAudio3A` fallback that the
+  engine's own `close()` could not reach; it is called from
+  `NimRTCEngine::close()` after the media/transport stacks are closed.
+  Four regression tests cover plugin closure, fallback release,
+  idempotence and re-initialisation.
+- **Three write-set acceptance criteria were vacuously green on clean
+  CI checkouts.**  Criteria 17/18/14 (supplement) used
+  `git diff --name-only HEAD`, which is always empty on a clean tree, so
+  they could never catch an out-of-scope change.  They now read the real
+  three-source change set (working tree + slice commits + untracked
+  files) via `writeset-boundary.cjs`, with a self-test that proves an
+  out-of-bounds path turns them red.
 - **写集边界判据的「签收边界」阶梯认不出只把切片 id 放在 `Refs-Slice:`
   trailer 里的提交 —— A1 的验收因此在 CI 上报假越界**
   （v1-video-pipeline-collaborator，A1；ADR-076）。

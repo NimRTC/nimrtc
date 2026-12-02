@@ -30,10 +30,8 @@ namespace {
 struct Turn {
     const char* host = nullptr;
     std::uint16_t port = 3478;
-    std::string user;
-    std::string pass;
-    std::string ca_file;              // --turn-ca (PEM trust anchor)
-    bool no_verify = false;           // --turn-no-verify (test relay only)
+    std::string user, pass, ca_file;
+    bool no_verify = false;
 };
 
 // N7 provider: pulled at open() and after every N3 restart.  The relay is
@@ -47,10 +45,8 @@ struct Turn {
 bool provide_turn(void* ctx, nimrtc::engine::TurnCredentials* out) noexcept {
     auto* t = static_cast<Turn*>(ctx);
     if (!t->host || !*t->host) return false;
-    out->host = t->host;
-    out->port = t->port;
-    out->username = t->user;
-    out->password = t->pass;
+    out->host = t->host; out->port = t->port;
+    out->username = t->user; out->password = t->pass;
     out->transport = nimrtc::plugins::TurnTransport::Tls;
     out->turn_tls_verify_peer = !t->no_verify;
     out->turn_tls_ca_file = t->ca_file;
@@ -62,8 +58,7 @@ struct App {
     nimrtc::plugins::IICETransport* ice;
     bool callee, ping_done = false;
     std::uint64_t control_rx = 0, audio_tx = 0, video_tx = 0;
-    double phase = 0.0;
-    std::int64_t next_audio_ns = 0, next_video_ns = 0;
+    double phase = 0.0; std::int64_t next_audio_ns = 0, next_video_ns = 0;
     int rc = 1;
 };
 
@@ -72,17 +67,15 @@ struct App {
 std::string ice_block_of(const std::string& sdp) {
     std::string out;
     std::istringstream iss{sdp};
-    for (std::string line; std::getline(iss, line);)
-        if (line.rfind("a=ice-", 0) == 0 || line.rfind("a=candidate:", 0) == 0)
-            out += line + "\n";
+    for (std::string l; std::getline(iss, l);)
+        if (l.rfind("a=ice-", 0) == 0 || l.rfind("a=candidate:", 0) == 0) out += l + "\n";
     return out;
 }
 
 bool open_ice(nimrtc::engine::NimRTCEngine& e, App& a, const std::string& b) {
     if (!b.empty() && !e.set_remote_ice(b)) return false;
-    if (e.pre_open() != 0 || e.open() != 0) return false;
-    a.ice = e.get_ice_transport();
-    return a.ice != nullptr;
+    if (e.pre_open() || e.open()) return false;
+    return (a.ice = e.get_ice_transport()) != nullptr;
 }
 
 // Drives tick(), the audio sine and the video source until 10 s elapses,
@@ -135,49 +128,35 @@ int main(int argc, char** argv) {
     bool callee = false;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
-        if (i + 1 < argc && std::strncmp(a, "--turn-", 7) == 0) {
-            if (std::strcmp(a + 7, "host") == 0) turn.host = argv[++i];
-            else if (std::strcmp(a + 7, "port") == 0) turn.port = static_cast<std::uint16_t>(std::atoi(argv[++i]));
-            else if (std::strcmp(a + 7, "user") == 0) turn.user = argv[++i];
-            else if (std::strcmp(a + 7, "pass") == 0) turn.pass = argv[++i];
-            else if (std::strcmp(a + 7, "ca") == 0) turn.ca_file = argv[++i];
-        } else if (std::strcmp(a, "--turn-no-verify") == 0) {
-            turn.no_verify = true;
-        } else if (std::strcmp(a, "--role") == 0 && i + 1 < argc) {
-            callee = std::strcmp(argv[++i], "callee") == 0;
-        }
+        if (!std::strncmp(a, "--turn-", 7) && i + 1 < argc) {
+            if (!std::strcmp(a + 7, "host")) turn.host = argv[++i];
+            else if (!std::strcmp(a + 7, "port")) turn.port = (std::uint16_t)std::atoi(argv[++i]);
+            else if (!std::strcmp(a + 7, "user")) turn.user = argv[++i];
+            else if (!std::strcmp(a + 7, "pass")) turn.pass = argv[++i];
+            else if (!std::strcmp(a + 7, "ca")) turn.ca_file = argv[++i];
+        } else if (!std::strcmp(a, "--turn-no-verify")) turn.no_verify = true;
+        else if (!std::strcmp(a, "--role") && i + 1 < argc) callee = !std::strcmp(argv[++i], "callee");
     }
 
     nimrtc::engine::EngineConfig cfg;
     cfg.local_bind_address = "127.0.0.1";
-    cfg.connectivity_profile = "auto";           // D6: engine owns connectivity
-    cfg.ice_recovery_policy = "auto";            // N3: engine owns reconnection
+    cfg.connectivity_profile = "auto";
+    cfg.ice_recovery_policy = "auto";
     cfg.control_channel_name = "control-channel";
-    cfg.turn_credentials = &provide_turn;        // N7
-    cfg.turn_credentials_ctx = &turn;
-    cfg.video_source_name = "memory";
-    cfg.video_sink_name = "headless";
-    cfg.video_codec_name = "h264";
-    cfg.video_sender_tuning.ssrc = 0xCAFEBABEu;
-    cfg.video_sender_tuning.payload_type = 102;
-    cfg.video_receiver_tuning.ssrc = cfg.video_sender_tuning.ssrc;
-    cfg.video_receiver_tuning.payload_type = cfg.video_sender_tuning.payload_type;
+    cfg.turn_credentials = &provide_turn; cfg.turn_credentials_ctx = &turn;
+    cfg.video_source_name = "memory"; cfg.video_sink_name = "headless"; cfg.video_codec_name = "h264";
+    cfg.video_sender_tuning.ssrc = 0xCAFEBABEu; cfg.video_sender_tuning.payload_type = 102;
+    cfg.video_receiver_tuning.ssrc = cfg.video_sender_tuning.ssrc; cfg.video_receiver_tuning.payload_type = 102;
 
     nimrtc::engine::NimRTCEngine engine(cfg);
     App app{&engine, nullptr, callee};
 
-    engine.set_on_call_state([](const nimrtc::engine::NimRTCEngine::CallStateReport& r) {
-        std::fprintf(stderr, "[sdk-sample] state=%d %s\n", (int)r.state, r.failure_reason.c_str());
-    });
-    engine.set_on_ice_recovery([](const nimrtc::engine::NimRTCEngine::IceRecoveryReport& r) {
-        std::fprintf(stderr, "[sdk-sample] recovery=%u %s\n", r.restart_count, r.reason.c_str());
-    });
-    engine.set_on_control_message([&](std::span<const std::uint8_t> m) {
+    engine.set_on_call_state([](const auto& r) { std::fprintf(stderr, "[sdk-sample] state=%d %s\n", (int)r.state, r.failure_reason.c_str()); });
+    engine.set_on_ice_recovery([](const auto& r) { std::fprintf(stderr, "[sdk-sample] recovery=%u %s\n", r.restart_count, r.reason.c_str()); });
+    engine.set_on_control_message([&](auto m) {
         ++app.control_rx;
-        if (std::string_view(reinterpret_cast<const char*>(m.data()), m.size()) == "ping" && !app.ping_done) {
-            engine.send_control_message({reinterpret_cast<const std::uint8_t*>("pong"), 4});
-            app.ping_done = true;
-        }
+        if (std::string_view((const char*)m.data(), m.size()) == "ping" && !app.ping_done)
+            { engine.send_control_message({(const std::uint8_t*)"pong", 4}); app.ping_done = true; }
     });
 
     if (!callee && !open_ice(engine, app, "")) {
@@ -190,8 +169,7 @@ int main(int argc, char** argv) {
     auto emit_gathered = [&] {
         if (!app.ice) return;
         app.ice->wait_for_gathering(3000);
-        for (const auto& c : app.ice->gathered_local_candidates())
-            sdk::emit(stdout, "candidate", "candidate", c);
+        for (const auto& c : app.ice->gathered_local_candidates()) sdk::emit(stdout, "candidate", "candidate", c);
     };
     if (!callee) {
         const std::string offer = engine.create_offer();
@@ -213,9 +191,8 @@ int main(int argc, char** argv) {
     // one that ends the process: after 10 s the ticker stops, the reader
     // is detached, and main returns.
     std::thread reader([&] {
-        std::string line;
+        std::string line, v;
         while (sdk::read_line(stdin, line)) {
-            std::string v;
             if (sdk::get_string(line, "candidate", v)) {
                 if (v.rfind("a=", 0) != 0) v = "a=" + v;
                 if (app.ice) app.ice->add_remote_candidate(v);

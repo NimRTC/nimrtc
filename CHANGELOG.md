@@ -206,6 +206,67 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   公共头 `engine.hpp` 零改动。
 
 ### Fixed
+
+- **On Windows the cert pair was published through a window in which it
+  did not exist (2026-12-02).**
+  The helper published the pair by renaming a directory symlink over
+  the destination.  Windows refuses to rename one **directory symlink**
+  over another, so the helper fell back to removing the old link and
+  linking again — and the legacy path moved the destination aside
+  before linking.  Both leave the destination **absent** for a moment,
+  and a reader opening the pair in that window sees it missing.  The
+  `concurrent staging is race-free` case observed it 27 times on the
+  Windows runner.
+
+  On Windows the pair is now published one file at a time, each rename
+  atomic, into a stable real directory: a reader sees the old file or
+  the new one, never a missing one.  POSIX keeps the stronger
+  guarantee — one rename publishes the whole pair, so a reader sees the
+  complete old pair or the complete new one.
+
+  `cmake/NimRTCStageFile.cmake` (the `msquic.dll` staging) had the same
+  shape and got the same treatment: a symlink cannot be replaced
+  atomically on Windows, so it goes straight to the single atomic
+  rename that a single file needs.
+
+- **The cert staging helper queued a hundred runs behind one lock, and
+  the tail of the build died with "could not acquire the pair lock"
+  (2026-12-02).**
+  Every test target in the tree stages the **same** wolfssl cert pair
+  into the **same** destination directory from its POST_BUILD rule —
+  ~26 rules in the test tree, ~98 test targets overall, each running
+  the helper twice.  The helper took the publication lock with a
+  **single 120-second shot** and failed the build when it could not get
+  it.  The lock is held for the whole publication, so the run at the
+  back of the queue waits for every run ahead of it; on a loaded CI
+  runner that queue was longer than the shot, and `windows / fast` died
+  at `NimRTCStageCerts.cmake:130` with a message that named the *lock*
+  rather than the cause.
+
+  The fix has two halves, and both are in the helper rather than in the
+  build rule:
+
+  - **The staging is now a no-op when the destination already holds the
+    current pair.**  The comparison is a content comparison
+    (`cmake -E sha256sum`), done *before* the lock — so it is safe
+    without it, and the pair is only ever replaced atomically, so a
+    concurrent reader is unaffected.  All but the first of a queue now
+    take this path, and the queue never forms in the first place.
+  - **The lock is retried rather than taken with one shot.**  A run that
+    loses the race re-checks whether the pair was published meanwhile
+    and, if it was, succeeds; only a destination that is *still* stale
+    after the whole wait is a failure.
+
+  `cmake/NimRTCStageFile.cmake` (the `msquic.dll` staging) had the same
+  shape and got the same treatment.
+
+  The regression test pins the **mechanism**, not a wall clock: how
+  long the queue takes depends on the machine, so a timing assertion
+  would fail on the slow runner and pass on the fast one — backwards.
+  The test asserts that the runs *behind* the first one take the no-op
+  path, which is what stops the queue from forming; it fails against
+  the old helper and passes against the new one.
+
 - **Five dormant acceptance suites reported failures that were never
   defects of the code they guarded.**  Three of them were *test-side*
   bugs, two were a spec that a later slice had legitimately superseded:
@@ -319,7 +380,9 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   > destination going missing (1491 observations in 3 s) and half-written
   > (443 observations for a single 4 MiB copy).  Only the *symptom*
   > differs: POSIX fails the copy loudly, Windows lets it succeed while
-  > the file is briefly absent.
+  > the file is briefly absent.  The counts above are one run's sample;
+  > rerun the probe with `python scripts/test_stage_dtls_certs.py` to
+  > reproduce them on the machine you care about.
 
 - **Encoder bitrate is now configurable; the B1 capability check no
   longer downgrades a high-bitrate request to a hardcoded 1 Mbps**
@@ -356,6 +419,31 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   three-source change set (working tree + slice commits + untracked
   files) via `writeset-boundary.cjs`, with a self-test that proves an
   out-of-bounds path turns them red.
+- **The remaining write-set gates got the same treatment.**  The six
+  zero-change criteria in `v1-audio-pipeline-collaborator` and the srtp
+  criterion in `v1-gm-srtp-suite` also used `git diff HEAD` and were
+  vacuously green on a clean checkout.  They now read the same
+  three-source change set and each has a self-test proving an
+  out-of-bounds path turns it red.
+- **DTLS certificate pair publication is atomic for readers.**  The
+  staging helper used to rename the two files of the pair separately,
+  so a reader could observe a new certificate with the old key.  It
+  now stages both files into a fresh generation directory and replaces
+  a single relative symlink in one atomic rename, under a pair lock;
+  the test tree and examples resolved the helper path via a
+  capture-at-include-time variable, which is now
+  `CMAKE_CURRENT_FUNCTION_LIST_DIR`.  The `nimrtc_copy_wolfssl_certs`
+  double-call guard was checking a target that never existed and has
+  been replaced with a global property, and the duplicate call for
+  `test_dtls_replay_chrome_hello` was removed.  The staging self-test
+  gained a pair-atomicity case and no longer treats the timing-dependent
+  legacy-race reproduction as a mandatory pass condition.  `msquic.dll`
+  now uses the same atomic publication path (a new
+  `NimRTCStageFile.cmake`) instead of a naked `copy_if_different`, and a
+  self-test covers the single-file case.  On Windows, where renaming one
+  directory symlink over another can fail with access denied, both
+  stagers now fall back to per-file atomic rename with a warning: readers
+  never see a missing or half-written file, and the build does not break.
 - **写集边界判据的「签收边界」阶梯认不出只把切片 id 放在 `Refs-Slice:`
   trailer 里的提交 —— A1 的验收因此在 CI 上报假越界**
   （v1-video-pipeline-collaborator，A1；ADR-076）。

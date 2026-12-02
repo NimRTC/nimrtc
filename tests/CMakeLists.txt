@@ -591,7 +591,6 @@ if(WIN32)
 endif()
 nimrtc_apply_options(test_dtls_replay_chrome_hello LENIENT)
 nimrtc_copy_wolfssl_certs(test_dtls_replay_chrome_hello)
-nimrtc_copy_wolfssl_certs(test_dtls_replay_chrome_hello)
 
 # Timeout for the burst test (D): it sends 10+5=15 packets at 5ms intervals,
 # plus 3s receive timeout, plus the initial DTLS handshake.

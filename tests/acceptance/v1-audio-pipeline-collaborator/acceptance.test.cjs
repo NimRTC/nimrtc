@@ -398,11 +398,14 @@ test('判据 15：守卫的自测跑绿，且包含针对音频新守则的用�
 // ---------------------------------------------------------------------------
 
 test('判据 17：公共头目录零改动', () => {
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--', 'src/engine/include/'],
-        { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    assert.equal(r.status, 0, 'git diff 失败');
-    assert.equal((r.stdout || '').trim(), '',
-        '判据 17：src/engine/include/ 必须零改动');
+    // 判据看**本片真实的改动清单**（未提交差异 + 本片提交 + 未跟踪
+    // 文件的三源并集），不是 `git diff HEAD`——后者在干净 CI 树上
+    // 恒为空，判据永远绿。
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    const touched = changed.filter((p) =>
+        p === 'src/engine/include' || p.startsWith('src/engine/include/'));
+    assert.deepEqual(touched, [],
+        `判据 17：src/engine/include/ 必须零改动，实际改了：\n${touched.join('\n')}`);
 });
 
 test('判据 17（补）：公共头的 NIMRTC_API 符号数量与基线一致', () => {
@@ -448,39 +451,66 @@ test('判据 17（补）：公共头的 NIMRTC_API 符号数量与基线一致',
 });
 
 test('判据 20：detail::AudioState（状态头）没有被修改', () => {
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--', STATE_HPP],
-        { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    assert.equal(r.status, 0, 'git diff 失败');
-    assert.equal((r.stdout || '').trim(), '',
-        '判据 20：engine_audio_state.hpp 必须零改动（状态不搬）');
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    const touched = changed.filter((p) =>
+        p === STATE_HPP || p.startsWith(`${STATE_HPP}/`));
+    assert.deepEqual(touched, [],
+        `判据 20：engine_audio_state.hpp 必须零改动，实际改了：\n${touched.join('\n')}`);
+});
+
+test('判据 17/20/21/22/23（自测）：写集判据真的能红', () => {
+    // 一条「永远绿」的判据比没有判据更糟。本自测喂一份真的越界
+    // 清单给同样的判定逻辑，它必须报出越界。
+    const touchedBy = (changed, prefixes) => changed.filter((p) =>
+        prefixes.some((pre) => p === pre || p.startsWith(`${pre}/`)));
+
+    const FORBIDDEN = [
+        'src/engine/include', STATE_HPP,
+        'src/modules/audio3a', 'src/modules/audio_rx', 'src/modules/audio_device',
+        'src/plugins', 'src/modules/srtp', 'src/modules/dtls',
+        'src/engine/src/engine.cpp',
+    ];
+    const dirty = [
+        'src/engine/src/audio_pipeline.cpp',
+        'src/modules/srtp/src/srtp.cpp',
+        'src/engine/include/nimrtc/engine/engine.hpp',
+        'src/plugins/audio_codec.hpp',
+    ];
+    const violations = touchedBy(dirty, FORBIDDEN);
+    assert.ok(violations.length >= 3,
+        '自测：越界清单必须被判为越界（否则写集判据空转）');
+
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    assert.ok(changed.length > 0,
+        '自测：本片的改动清单不得为空（空清单 = 判据空转）');
 });
 
 test('判据 21：src/modules/audio3a/**、audio_rx/**、audio_device/** 零改动', () => {
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--',
-        'src/modules/audio3a', 'src/modules/audio_rx', 'src/modules/audio_device'],
-        { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    assert.equal(r.status, 0, 'git diff 失败');
-    assert.equal((r.stdout || '').trim(), '',
-        '判据 21：音频三个模块必须零改动（那不在本片的写集里）');
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    const touched = changed.filter((p) =>
+        ['src/modules/audio3a', 'src/modules/audio_rx', 'src/modules/audio_device']
+            .some((pre) => p === pre || p.startsWith(`${pre}/`)));
+    assert.deepEqual(touched, [],
+        `判据 21：音频三个模块必须零改动，实际改了：\n${touched.join('\n')}`);
 });
 
 test('判据 22：src/plugins/**、src/modules/srtp/**、src/modules/dtls/** 零改动', () => {
     // 这些是 A6 / A7 / A8 的写集 —— 本片与它们**完全不相交**。
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--',
-        'src/plugins', 'src/modules/srtp', 'src/modules/dtls'],
-        { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    assert.equal(r.status, 0, 'git diff 失败');
-    assert.equal((r.stdout || '').trim(), '',
-        '判据 22：插件层与 SRTP / DTLS 模块必须零改动（那是 A6/A7/A8 的写集）');
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    const touched = changed.filter((p) =>
+        ['src/plugins', 'src/modules/srtp', 'src/modules/dtls']
+            .some((pre) => p === pre || p.startsWith(`${pre}/`)));
+    assert.deepEqual(touched, [],
+        `判据 22：插件层 / SRTP / DTLS 模块必须零改动，实际改了：\n${touched.join('\n')}`);
 });
 
 test('判据 23：视频侧零改动 —— video_pipeline.* 是 A1 的产物，本片只读', () => {
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--',
-        'src/engine/src/video_pipeline.hpp', 'src/engine/src/video_pipeline.cpp'],
-        { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    assert.equal(r.status, 0, 'git diff 失败');
-    assert.equal((r.stdout || '').trim(), '',
-        '判据 23：A1 的视频协作者必须零改动（本片与 A1 串行）');
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    const touched = changed.filter((p) =>
+        ['src/engine/src/video_pipeline.hpp', 'src/engine/src/video_pipeline.cpp']
+            .includes(p));
+    assert.deepEqual(touched, [],
+        `判据 23：A1 的视频协作者必须零改动，实际改了：\n${touched.join('\n')}`);
 });
 
 test('判据（补）：engine.cpp 零改动 —— impl_->audio3a_concrete.reset() 必须继续编译', () => {
@@ -488,12 +518,10 @@ test('判据（补）：engine.cpp 零改动 —— impl_->audio3a_concrete.rese
     // （`detail::AudioPipeline`），引擎的 close() 通过
     // `impl_->audio3a_concrete.reset()` 只丢自己那一份引用 ——
     // 这一行必须原样留着。
-    const r = spawnSync('git', ['diff', '--name-only', 'HEAD', '--',
-        'src/engine/src/engine.cpp'],
-        { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
-    assert.equal(r.status, 0, 'git diff 失败');
-    assert.equal((r.stdout || '').trim(), '',
-        '判据：engine.cpp 必须零改动（类型擦除的 audio3a_concrete 不动）');
+    const { changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    const touched = changed.filter((p) => p === 'src/engine/src/engine.cpp');
+    assert.deepEqual(touched, [],
+        `判据：engine.cpp 必须零改动，实际改了：\n${touched.join('\n')}`);
 });
 
 test('判据（补）：音频流时钟起点仍在引擎侧，A2 协作者没有接管它', () => {

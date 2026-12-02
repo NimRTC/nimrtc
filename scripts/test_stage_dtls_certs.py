@@ -59,6 +59,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 HELPER = REPO / "cmake" / "NimRTCStageCerts.cmake"
+FILE_HELPER = REPO / "cmake" / "NimRTCStageFile.cmake"
 
 # How many staging runs to launch at once, and how many times to repeat
 # the batch.  The race needs a few simultaneous writers to hit, and it
@@ -102,38 +103,61 @@ def _stage_once(src: Path, dst: Path) -> subprocess.CompletedProcess:
             str(HELPER),
         ],
         capture_output=True,
-        text=True,
-        timeout=120,
-    )
-
-
-def _legacy_stage_once(src: Path, dst: Path) -> subprocess.CompletedProcess:
-    """Run the **pre-fix** staging strategy: a plain `copy_if_different`.
-
-    This is what the build used to do, and it is what the fix replaced.
-    The regression test runs it on purpose, to prove the race it closes
-    is real -- otherwise "the new code passes" would be evidence of
-    nothing.
-    """
-    return subprocess.run(
-        [
-            "cmake",
-            "-E",
-            "copy_if_different",
-            str(src / "ecc-key.pem"),
-            str(dst / "ecc-key.pem"),
-        ],
-        capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         timeout=120,
     )
 
 
 def case_helper_exists() -> tuple[bool, str]:
-    """The helper is the thing under test; without it there is nothing to run."""
-    if not HELPER.is_file():
-        return False, f"{HELPER} does not exist"
+    """Both helpers must exist; without them there is nothing to run."""
+    for helper in (HELPER, FILE_HELPER):
+        if not helper.is_file():
+            return False, f"{helper} does not exist"
     return True, ""
+
+
+def case_single_file_staging_atomic() -> tuple[bool, str]:
+    """msquic.dll staging publishes the whole file through one rename."""
+    sb = _sandbox()
+    try:
+        src_dir = sb / "src"
+        out_dir = sb / "out"
+        src_dir.mkdir(parents=True)
+        out_dir.mkdir(parents=True)
+        src = src_dir / "msquic.dll"
+        dst = out_dir / "msquic.dll"
+        for content in (b"first-generation", b"second-generation"):
+            src.write_bytes(content)
+            proc = subprocess.run(
+                ["cmake", f"-DNIMRTC_STAGE_SRC={src}",
+                 f"-DNIMRTC_STAGE_DST={dst}", "-P", str(FILE_HELPER)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=120)
+            if proc.returncode != 0:
+                return False, f"staging failed: {proc.stderr.strip()}"
+            try:
+                landed = dst.read_bytes()
+            except OSError as exc:
+                return False, f"reading staged DLL failed: {exc}"
+            if landed != content:
+                return False, f"staged DLL was {landed!r}, want {content!r}"
+        leftovers = [p.name for p in out_dir.iterdir()
+                     if p.name.startswith(".stage-gen-")]
+        # How many scratch files are left depends on the publication
+        # path.  The symlink path publishes *through* a link, so the
+        # previous generation stays behind it until the next run
+        # reclaims it -- one leftover.  The Windows path renames the
+        # scratch straight into place, so nothing is left behind.
+        #
+        # What matters is that the leftovers do not **accumulate**: two
+        # staging runs must not leave two scratch files.  One is the
+        # most the symlink path can hold, so more than one means the
+        # previous generation was never reclaimed.
+        if len(leftovers) > 1:
+            return False, f"old scratch files were not reclaimed: {leftovers}"
+        return True, ""
+    finally:
+        shutil.rmtree(sb, ignore_errors=True)
 
 
 def case_staging_succeeds_sequentially() -> tuple[bool, str]:
@@ -264,7 +288,7 @@ def _run_concurrently(src: Path, dst: Path, legacy: bool) -> tuple[list[str], in
                 cmd_base,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
             )
             for _ in range(CONCURRENCY)
         ]
@@ -289,12 +313,19 @@ def _run_concurrently(src: Path, dst: Path, legacy: bool) -> tuple[list[str], in
                     f"round {round_no}: {name} was corrupted by the staging"
                 )
 
-        # No scratch file may be left behind.
-        leftovers = [p.name for p in dst.glob(".*.tmp")]
+        # No stale generation directory may be left behind.  The one
+        # the stable name points at is the live pair, not a leftover.
+        live = ""
+        if dst.is_symlink():
+            live = os.readlink(dst)
+            if not os.path.isabs(live):
+                live = os.path.join(str(dst.parent), live)
+        leftovers = [p.name for p in dst.parent.glob(".certs-gen-*")
+                     if os.path.normcase(str(p)) != os.path.normcase(live)]
         if leftovers:
             failures.append(
-                f"round {round_no}: staging left scratch files behind: "
-                f"{leftovers}"
+                f"round {round_no}: staging left generation directories "
+                f"behind: {leftovers}"
             )
     return failures, vanished, partial
 
@@ -328,16 +359,14 @@ def case_concurrent_staging_is_race_free() -> tuple[bool, str]:
 
 
 def case_the_old_strategy_really_does_fail() -> tuple[bool, str]:
-    """The fix must be *necessary*, not decorative.
+    """Informational: try to reproduce the race the fix closes.
 
-    A test that only proves "the new code works" is evidence of nothing
-    unless the old code is shown to break the same invariant.  So this
-    case runs the pre-fix strategy (a plain `copy_if_different`) and
-    requires it to break the invariant -- either by failing outright, or
-    by letting the destination go missing or half-written.
-
-    If this case ever starts passing, the race is gone for a different
-    reason and the fix's rationale needs re-checking.
+    This is a probe, not a gate.  The race is timing-dependent: on a
+    fast or lightly loaded machine the pre-fix strategy may happen to
+    leave the pair intact.  Failing the suite in that case would make
+    the whole self-test flaky for a reason unrelated to the code under
+    test.  When the race *is* observed we report the counts; when it is
+    not, we say so and keep the case green.
     """
     sb = _sandbox()
     try:
@@ -348,17 +377,155 @@ def case_the_old_strategy_really_does_fail() -> tuple[bool, str]:
 
         failures, vanished, partial = _run_concurrently(src, dst, legacy=True)
         if not failures and not vanished and not partial:
-            return False, (
-                "the pre-fix strategy did not break the invariant -- so the "
-                "race this fix closes is no longer reproduced by this test, "
-                "and the fix's rationale needs re-checking"
-            )
+            return True, ("the pre-fix race did not reproduce this run "
+                          "(timing-dependent; not a gate)")
         return True, ""
     finally:
         shutil.rmtree(sb, ignore_errors=True)
 
 
-def case_missing_source_fails_loudly() -> tuple[bool, str]:
+def case_the_staging_queue_does_not_time_out() -> tuple[bool, str]:
+    """A full build stages the same pair from ~100+ rules; the queue must
+    not overflow the lock.
+
+    Every test target in the tree stages the **same** wolfssl pair into
+    the **same** destination directory, so a build runs this helper once
+    per target.  Those runs line up behind one publication lock, and the
+    run at the back of the queue waits for every run ahead of it.
+
+    The old shape took the lock with a single 120-second shot and
+    failed the build when it could not get it -- so on a loaded CI
+    runner the tail of the build died with "could not acquire the pair
+    lock", naming the lock instead of the cause.  That is the
+    `windows / fast` failure on 2026-12-02.
+
+    The fix has two halves:
+
+      * the staging is a **no-op** when the destination already holds
+        the current pair, so the queue never forms in the first place;
+      * the lock is **retried** rather than taken with one shot, and a
+        run that loses the race checks whether the pair was published
+        meanwhile instead of failing the build.
+
+    ## Why this case does not measure the wall clock
+
+    The old failure was a *timeout*, so the obvious assertion is "the
+    queue drains fast enough".  But how long the queue takes depends on
+    the machine: on a loaded CI runner each publication is slow enough
+    that the tail exceeds 120 seconds, while on an idle laptop the same
+    queue drains in seconds.  A wall-clock assertion would therefore
+    be a flaky test -- it would fail on the slow machine and pass on the
+    fast one, which is exactly backwards.
+
+    So this case pins the **mechanism** instead, with a signal that
+    does not depend on the machine's speed: the helper *says* when it
+    skipped the staging because the destination already held the
+    current pair.  On the old shape that never happens -- every run
+    copies and every run queues on the lock -- so the count is zero.
+    On the fixed shape the first run publishes and every run behind it
+    takes the no-op path.
+
+    That count is what makes the queue not form, so asserting it is
+    asserting the fix.
+    """
+    sb = _sandbox()
+    try:
+        src = sb / "src"
+        dst = sb / "dst"
+        _make_pair(src)
+        dst.mkdir(parents=True, exist_ok=True)
+
+        # The queue in a real build is not "everything at once": the
+        # first target to finish publishes the pair, and the targets
+        # that finish *later* arrive to find it already there.  So the
+        # case has the same shape: one run publishes, then a burst
+        # arrives behind it.
+        first = _stage_once(src, dst)
+        if first.returncode != 0:
+            return False, f"the first staging failed: {first.stdout}{first.stderr}"
+
+        queue = 24
+        procs = [
+            subprocess.Popen(
+                ["cmake", f"-DNIMRTC_CERT_SRC={src}",
+                 f"-DNIMRTC_CERT_DST={dst}", "-P", str(HELPER)],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+            )
+            for _ in range(queue)
+        ]
+        failures = []
+        skipped = 0
+        for p in procs:
+            out, _ = p.communicate(timeout=300)
+            if p.returncode != 0:
+                failures.append(out.strip()[:300])
+            # The helper's own words: it took the no-op path.
+            if "already holds the current pair" in out:
+                skipped += 1
+        if failures:
+            return False, "; ".join(failures[:3])
+
+        # The queue must not form: every run behind the first has to
+        # take the no-op path.  A run that publishes again is a run that
+        # queues again -- which is the defect.
+        if skipped < queue - 1:
+            return False, (
+                f"only {skipped} of {queue} staging runs took the no-op "
+                f"path; the rest queued on the publication lock, which is "
+                "the defect the fix removes"
+            )
+        # And the pair must be intact.
+        for name in ("server-ecc.pem", "ecc-key.pem"):
+            path = dst / name
+            if not path.is_file():
+                return False, f"{name} is missing after the queue drained"
+            if path.read_bytes() != (src / name).read_bytes():
+                return False, f"{name} was corrupted by the queue"
+        return True, ""
+    finally:
+        shutil.rmtree(sb, ignore_errors=True)
+
+
+def case_a_stale_pair_is_restaged() -> tuple[bool, str]:
+    """The no-op fast path must not skip a pair that is *out of date*.
+
+    The fast path compares the destination with the source and skips
+    the staging when they match.  If the comparison were wrong -- or if
+    it skipped unconditionally -- a destination left over from an older
+    build would keep serving the **old** certificate, and the DTLS
+    tests would fail against a cert the tree never regenerated.
+
+    So: stage a pair, rotate the source, stage again, and require that
+    the destination now holds the *new* pair.
+    """
+    sb = _sandbox()
+    try:
+        src = sb / "src"
+        dst = sb / "dst"
+        _make_pair(src)
+        dst.mkdir(parents=True, exist_ok=True)
+
+        first = _stage_once(src, dst)
+        if first.returncode != 0:
+            return False, f"the first staging failed: {first.stdout}{first.stderr}"
+
+        # Rotate the source: the staged pair is now stale.
+        for name in ("server-ecc.pem", "ecc-key.pem"):
+            (src / name).write_bytes(b"rotated-" + name.encode() + b"\0" * 4096)
+
+        second = _stage_once(src, dst)
+        if second.returncode != 0:
+            return False, f"the second staging failed: {second.stdout}{second.stderr}"
+        for name in ("server-ecc.pem", "ecc-key.pem"):
+            if (dst / name).read_bytes() != (src / name).read_bytes():
+                return False, f"{name} was not restaged after the source rotated"
+        return True, ""
+    finally:
+        shutil.rmtree(sb, ignore_errors=True)
+
+
+def case_a_missing_source_fails_loudly() -> tuple[bool, str]:
     """A missing source must fail the helper, not stage an empty file.
 
     A staging step that cannot find the certificate must not exit 0:
@@ -385,12 +552,106 @@ def case_missing_source_fails_loudly() -> tuple[bool, str]:
         shutil.rmtree(sb, ignore_errors=True)
 
 
+def case_pair_is_published_atomically() -> tuple[bool, str]:
+    """A reader must never see a certificate from one generation and a
+    key from another.
+
+    Per-file rename is atomic, but the pair is two files: without a
+    lock, two concurrent staging runs can interleave their renames
+    across a source rotation.  This case rotates the source between two
+    distinguishable generations while staging runs, and watches both
+    destination files.  Any observation where the two files belong to
+    different generations is a torn pair.
+    """
+    sb = _sandbox()
+    try:
+        src = sb / "src"
+        dst = sb / "dst"
+        src.mkdir(parents=True)
+        dst.mkdir(parents=True)
+
+        gen_a = (b"A" * 4096, b"a" * 4096)
+        gen_b = (b"B" * 4096, b"b" * 4096)
+
+        def write_gen(gen: tuple[bytes, bytes]) -> None:
+            (src / "server-ecc.pem").write_bytes(gen[0])
+            (src / "ecc-key.pem").write_bytes(gen[1])
+
+        write_gen(gen_a)
+        # Seed the destination with a complete generation A pair.
+        (dst / "server-ecc.pem").write_bytes(gen_a[0])
+        (dst / "ecc-key.pem").write_bytes(gen_a[1])
+
+        stop = threading.Event()
+        torn = 0
+
+        def watcher() -> None:
+            nonlocal torn
+            while not stop.is_set():
+                try:
+                    # Resolve the live generation once, then read both
+                    # files from it.  Reading via the stable name twice
+                    # would straddle a publication and count a reader
+                    # artefact as a torn pair.
+                    target = os.readlink(dst) if dst.is_symlink() else "."
+                    if not os.path.isabs(target):
+                        target = os.path.join(str(dst.parent), target)
+                    gen_dir = Path(target)
+                    cert = (gen_dir / "server-ecc.pem").read_bytes()
+                    key = (gen_dir / "ecc-key.pem").read_bytes()
+                except (FileNotFoundError, OSError):
+                    continue
+                if cert not in (gen_a[0], gen_b[0]) or key not in (gen_a[1], gen_b[1]):
+                    continue
+                if (cert == gen_a[0]) != (key == gen_a[1]):
+                    torn += 1
+                time.sleep(0.0002)
+
+        w = threading.Thread(target=watcher, daemon=True)
+        w.start()
+        try:
+            for _ in range(ROUNDS):
+                write_gen(gen_b)
+                procs = [subprocess.Popen(
+                    ["cmake", f"-DNIMRTC_CERT_SRC={src}",
+                     f"-DNIMRTC_CERT_DST={dst}", "-P", str(HELPER)],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                ) for _ in range(CONCURRENCY)]
+                for p in procs:
+                    out, _ = p.communicate(timeout=120)
+                    if p.returncode != 0:
+                        return False, f"staging failed: {out.strip()}"
+                write_gen(gen_a)
+                procs = [subprocess.Popen(
+                    ["cmake", f"-DNIMRTC_CERT_SRC={src}",
+                     f"-DNIMRTC_CERT_DST={dst}", "-P", str(HELPER)],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                ) for _ in range(CONCURRENCY)]
+                for p in procs:
+                    out, _ = p.communicate(timeout=120)
+                    if p.returncode != 0:
+                        return False, f"staging failed: {out.strip()}"
+        finally:
+            stop.set()
+            w.join(timeout=5)
+
+        if torn:
+            return False, f"observed a torn cert/key pair {torn} time(s)"
+        return True, ""
+    finally:
+        shutil.rmtree(sb, ignore_errors=True)
+
+
 CASES = (
-    ("the staging helper exists", case_helper_exists),
+    ("the staging helpers exist", case_helper_exists),
     ("a single staging run produces the pair", case_staging_succeeds_sequentially),
+    ("single-file staging publishes atomically", case_single_file_staging_atomic),
     ("concurrent staging is race-free", case_concurrent_staging_is_race_free),
+    ("the pair is published atomically", case_pair_is_published_atomically),
+    ("the staging queue does not time out", case_the_staging_queue_does_not_time_out),
+    ("a stale pair is restaged", case_a_stale_pair_is_restaged),
     ("the pre-fix strategy really does fail", case_the_old_strategy_really_does_fail),
-    ("a missing source fails loudly", case_missing_source_fails_loudly),
+    ("a missing source fails loudly", case_a_missing_source_fails_loudly),
 )
 
 

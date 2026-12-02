@@ -382,8 +382,8 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `NimRTCStageFile.cmake`) instead of a naked `copy_if_different`, and a
   self-test covers the single-file case.  On Windows, where renaming one
   directory symlink over another can fail with access denied, both
-  stagers now remove the old link and retry with a warning instead of
-  breaking the build.
+  stagers now fall back to per-file atomic rename with a warning: readers
+  never see a missing or half-written file, and the build does not break.
 - **写集边界判据的「签收边界」阶梯认不出只把切片 id 放在 `Refs-Slice:`
   trailer 里的提交 —— A1 的验收因此在 CI 上报假越界**
   （v1-video-pipeline-collaborator，A1；ADR-076）。

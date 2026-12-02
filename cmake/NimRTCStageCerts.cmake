@@ -148,27 +148,18 @@ if(_nimrtc_link_rc STREQUAL "0")
     if(IS_SYMLINK "${NIMRTC_CERT_DST}")
         file(READ_SYMLINK "${NIMRTC_CERT_DST}" _nimrtc_old_gen)
     endif()
+    set(_nimrtc_use_per_file FALSE)
     if(IS_SYMLINK "${NIMRTC_CERT_DST}")
-        # Windows refuses to atomically rename one directory symlink
-        # over another in some states (access denied).  Try it first;
-        # if it fails, remove the old link and retry so the build does
-        # not break.  That fallback has a brief window with no link --
-        # warn loudly so it is visible.
+        # Windows can refuse to rename one directory symlink over
+        # another (access denied).  When that happens, fall back to
+        # per-file atomic rename: readers then never see a missing or
+        # half-written file, which is the whole point of the lock.
         file(RENAME "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}"
              "${NIMRTC_CERT_DST}" RESULT _nimrtc_publish_rc)
         if(NOT _nimrtc_publish_rc STREQUAL "0")
-            set(_nimrtc_replace_error "${_nimrtc_publish_rc}")
+            set(_nimrtc_use_per_file TRUE)
             file(REMOVE "${NIMRTC_CERT_DST}")
-            file(RENAME "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}"
-                 "${NIMRTC_CERT_DST}" RESULT _nimrtc_publish_rc)
-            if(_nimrtc_publish_rc STREQUAL "0")
-                message(WARNING
-                    "NimRTCStageCerts.cmake: could not atomically replace "
-                    "the certs symlink on this platform "
-                    "(${_nimrtc_replace_error}); removed it and relinked.  A "
-                    "concurrent reader could briefly see the pair missing "
-                    "during the swap.")
-            endif()
+            file(REMOVE "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}")
         endif()
     elseif(EXISTS "${NIMRTC_CERT_DST}")
         # Legacy real directory from an earlier build.  Move it aside
@@ -196,9 +187,8 @@ if(_nimrtc_link_rc STREQUAL "0")
              "${NIMRTC_CERT_DST}" RESULT _nimrtc_publish_rc)
     endif()
 
-    if(NOT _nimrtc_publish_rc STREQUAL "0")
+    if(NOT _nimrtc_use_per_file AND NOT _nimrtc_publish_rc STREQUAL "0")
         file(REMOVE "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}")
-        file(REMOVE_RECURSE "${_nimrtc_gen_dir}")
         message(FATAL_ERROR
             "NimRTCStageCerts.cmake: could not publish the pair "
             "${NIMRTC_CERT_DST} (${_nimrtc_publish_rc})")
@@ -218,17 +208,17 @@ if(_nimrtc_link_rc STREQUAL "0")
        NOT _nimrtc_old_gen_path STREQUAL "${_nimrtc_gen_dir}")
         file(REMOVE_RECURSE "${_nimrtc_old_gen_path}")
     endif()
-else()
-    # Fallback: no symlink privilege.  Keep the older per-file atomic
-    # rename.  The pair lock still prevents two writers from
-    # interleaving, but a reader can see a torn pair if the source is
-    # rotated mid-staging -- say so plainly.
+endif()
+
+if(_nimrtc_use_per_file OR NOT _nimrtc_link_rc STREQUAL "0")
+    # Per-file atomic rename fallback: no missing or half-written file,
+    # but a torn pair is possible if the source rotates mid-staging.
+    # That is the documented limitation of this path.
     message(WARNING
-        "NimRTCStageCerts.cmake: symbolic links are unavailable "
-        "(${_nimrtc_link_rc}); falling back to per-file atomic rename. "
-        "A concurrent reader cannot see a missing or half-written file, "
-        "but can see a mixed cert/key pair if the source rotates while "
-        "staging runs.")
+        "NimRTCStageCerts.cmake: falling back to per-file atomic rename "
+        "(symlink unavailable or could not be replaced). A concurrent "
+        "reader cannot see a missing or half-written file, but could "
+        "see a mixed cert/key pair if the source rotates while staging.")
     file(MAKE_DIRECTORY "${NIMRTC_CERT_DST}")
     foreach(_name IN LISTS _nimrtc_cert_names)
         set(_gen "${_nimrtc_gen_dir}/${_name}")
@@ -249,7 +239,7 @@ endif()
 # In the symlink path the generation directory is now the link's target
 # and must stay; in the fallback path its files were renamed away and
 # the empty directory can go.
-if(NOT _nimrtc_link_rc STREQUAL "0")
+if(_nimrtc_use_per_file OR NOT _nimrtc_link_rc STREQUAL "0")
     file(REMOVE_RECURSE "${_nimrtc_gen_dir}")
 endif()
 file(LOCK "${_nimrtc_pair_lock}" RELEASE GUARD PROCESS)

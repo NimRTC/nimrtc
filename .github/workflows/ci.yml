@@ -914,13 +914,10 @@ jobs:
   # ---------------------------------------------------------------------------
   docs:
     name: docs / markdown links
-    runs-on: ubuntu-22.04
-    # 这个 job 的验收文件只读签收提交的父提交
-    # （git diff <commit>^ <commit>），两层历史就够：
-    # fetch-depth: 2 保留父提交，克隆时间从 3~4 分钟
-    # 压回几十秒。timeout 收紧到 8 分钟——超时是真卡住，
-    # 而不是克隆还在跑＋被守卫的 API / live ruleset 检查本身很快。
-    timeout-minutes: 8
+    # 这个 job 的验收文件需要在完整历史里定位切片提交（findSliceCommits），
+    # 浅克隆会让写集清单为空、判据空转。代价是 3~4 分钟的全量克隆，
+    # 所以 timeout 给到 15 分钟。
+    timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-docs
       cancel-in-progress: true
@@ -928,11 +925,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-          # 验收文件读的是签收提交的父提交
-          # （git diff <commit>^ <commit>），fetch-depth: 1 的浅克隆里
-          # `HEAD^` 不存在（exit=128）。两层历史就够，
-          # fetch-depth: 2 保留父提交，克隆时间压回几十秒。
-          fetch-depth: 2
+          # 写集判据要在完整历史里找到切片提交；浅克隆会让
+          # collectSliceChanges() 返回空集，判据空转。
+          fetch-depth: 0
 
       # PyYAML is not part of the standard library, and the merge-gate
       # guard below parses the workflow files with it.  The runner image

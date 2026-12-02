@@ -15,6 +15,7 @@
  * Shares engine_impl.hpp.
  */
 #include "engine_impl.hpp"
+#include <nimrtc/plugins/redundancy_codec.hpp>  // inbound RED demux (v1.4 R1)
 
 namespace nimrtc::engine {
 
@@ -763,7 +764,7 @@ void NimRTCEngine::on_transport_recv(const plugins::BufferView& pkt) noexcept {
         [this] { return is_ice_connected(); },
         video_encoder_, state_ == State::kOpen,
         [this](plugins::BufferView rtcp) { handle_rtcp(rtcp); },
-        [this](const rtp::PacketView& packet) { handle_rtp(packet); },
+        [this](const rtp::PacketView& packet) { route_inbound_rtp(packet); },
         [this](NimRTCEngine::CallFailure failure, std::string_view reason) {
             fail_call_state(failure, reason);
         },
@@ -778,7 +779,7 @@ void NimRTCEngine::dispatch_media_inbound(plugins::BufferView view,
     impl_->transport_manager.dispatch_media_inbound(
         view, tried_srtp,
         [this](plugins::BufferView rtcp) { handle_rtcp(rtcp); },
-        [this](const rtp::PacketView& packet) { handle_rtp(packet); });
+        [this](const rtp::PacketView& packet) { route_inbound_rtp(packet); });
 }
 
 
@@ -787,7 +788,63 @@ void NimRTCEngine::feed_media_inbound(const std::uint8_t* pkt,
     impl_->transport_manager.feed_media_inbound(
         pkt, len, [this] { return is_open(); },
         [this](plugins::BufferView rtcp) { handle_rtcp(rtcp); },
-        [this](const rtp::PacketView& packet) { handle_rtp(packet); });
+        [this](const rtp::PacketView& packet) { route_inbound_rtp(packet); });
+}
+
+
+// ---------------------------------------------------------------------------
+// Inbound RED demux (v1.4 R1 — redundancy slice)
+//
+// A packet on the configured RED payload type is a *protected* audio
+// packet: its payload is RFC 2198 framing wrapping the primary block plus
+// redundant copies.  It is unwrapped through the `plugins::IRedundancyCodec`
+// resolved from the registry (Q1-a) and the restored primary block is
+// forwarded into the media path under the payload type it carried.  A
+// payload whose block framing does not parse is dropped whole — exactly
+// one packet, never the intact primary leaking out as a second media
+// packet.
+// ---------------------------------------------------------------------------
+
+void NimRTCEngine::route_inbound_rtp(const rtp::PacketView& pv) noexcept {
+    // Redundancy off: every inbound payload type is ordinary media — the
+    // path is byte-identical to before the slice.
+    if (config_.redundancy_codec_name.empty() ||
+        config_.redundancy_payload_type == 0 ||
+        pv.payload_type != config_.redundancy_payload_type) {
+        handle_rtp(pv);
+        return;
+    }
+
+    const plugins::IRedundancyCodecFactory* factory =
+        plugins::resolve_redundancy_codec(config_.redundancy_codec_name);
+    // A configured name that no module registered (Q1-a: the host is
+    // responsible for linking the module object in) falls back to ordinary
+    // media handling: the packet is not RED as far as this engine knows.
+    if (factory == nullptr) {
+        handle_rtp(pv);
+        return;
+    }
+
+    const plugins::IRedundancyCodec* codec = factory->create();
+    const auto decoded = codec->decode(pv.payload);
+    if (!decoded.ok()) {
+        ++redundancy_drops_;
+        NIMRTC_LOG_WARN("red: dropped corrupt inbound RED packet (ssrc="
+                        << pv.ssrc << ", seq=" << pv.seq
+                        << ", payload_bytes=" << pv.payload.size() << "): "
+                        << decoded.error().message());
+        return;
+    }
+
+    rtp::PacketView forwarded = pv;
+    forwarded.payload_type = decoded.value().primary_payload_type;
+    forwarded.payload = decoded.value().primary_payload;
+    handle_rtp(forwarded);
+}
+
+
+std::uint64_t NimRTCEngine::redundancy_drops() const noexcept {
+    return redundancy_drops_;
 }
 
 

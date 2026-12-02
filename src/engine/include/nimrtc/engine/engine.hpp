@@ -1926,6 +1926,25 @@ struct NIMRTC_API_STABLE EngineConfig {
     //
     // @see `EngineConfig::transport_strategy_name`.
     std::optional<int> transport_media_max_p99_ms;
+
+    // ---- RFC 2198 RED redundancy (v1.4 R1 — redundancy slice) -------------
+    //
+    // The redundancy is **off by default**: with an empty codec name (and
+    // thus a zero payload type) the engine treats every inbound payload
+    // type as ordinary media and the RTP / SDP paths stay byte-identical
+    // to today.  When enabled, inbound packets on `redundancy_payload_type`
+    // are unwrapped by the codec resolved through
+    // `plugins::resolve_redundancy_codec(redundancy_codec_name)` and the
+    // restored primary block is forwarded into the media path; a packet
+    // whose RED framing is corrupt is dropped whole — it costs exactly one
+    // packet (see `redundancy_drops()`).
+    //
+    // The codec is resolved per packet from the registry (Q1-a); there is
+    // no owned engine-side codec state.
+    //
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 R1.
+    std::string redundancy_codec_name;  // empty = redundancy off
+    std::uint8_t redundancy_payload_type = 0;  // 0 = redundancy off
 };
 // ---------------------------------------------------------------------------
 // Public callbacks
@@ -4978,6 +4997,16 @@ public:
      *  sent (one per report, whatever the block count). */
     NIMRTC_API_UNSTABLE std::uint64_t xr_reports_sent_count() const noexcept;
 
+    /** The number of inbound RTP packets dropped because their RED
+     *  framing was corrupt (v1.4 R1 — redundancy slice).
+     *
+     *  When redundancy is enabled, a packet on the RED payload type whose
+     *  block framing does not parse is dropped whole — it costs exactly
+     *  one packet, never leaking the intact primary out as a second media
+     *  packet.  The counter counts those drops.  When redundancy is off
+     *  it stays 0. */
+    NIMRTC_API_UNSTABLE std::uint64_t redundancy_drops() const noexcept;
+
     // The deprecated compatibility shim, named from inside the library.
     // `plugins::IVideoCodec` is the deprecated shim of the split codec seam
     // (remote-desktop plan B1 / ADR-015 Decision 3).  The engine itself
@@ -6327,6 +6356,12 @@ private:
     enum class State { kConstructed, kOpen, kClosed };
     State state_ = State::kConstructed;
 
+    // The count of inbound packets dropped because their RED framing was
+    // corrupt (v1.4 R1 — redundancy slice).  Plain engine state: it lives
+    // here (not in Impl) because `redundancy_drops()` is a public accessor
+    // read from the engine thread.
+    std::uint64_t redundancy_drops_ = 0;
+
     // Out-of-line helpers whose definitions live in engine.cpp and pull in
     // the concrete module headers.  Public API keeps the header free of
     // those headers (Layout Invariant 4).
@@ -6335,6 +6370,12 @@ private:
      *  `on_transport_recv()` and the `feed_media_inbound()` test seam.
      *  `tried_srtp` only controls the "probably STUN" debug line. */
     void dispatch_media_inbound(plugins::BufferView view, bool tried_srtp) noexcept;
+    /** The inbound RED demux (v1.4 R1 — redundancy slice): when
+     *  redundancy is enabled and the packet carries the RED payload type,
+     *  unwrap it through `plugins::IRedundancyCodec` and forward the
+     *  restored primary block into the media path; a corrupt packet is
+     *  dropped whole.  Otherwise this is exactly `handle_rtp()`. */
+    void route_inbound_rtp(const rtp::PacketView& pv) noexcept;
     void handle_rtp(const rtp::PacketView& pv) noexcept;
     /** The audio receive pipeline hands a decoded frame over (v1.2.0,
      *  audio pipeline WP-7).  The engine applies 3A render to it and

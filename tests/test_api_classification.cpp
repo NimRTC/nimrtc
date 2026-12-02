@@ -711,7 +711,17 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     // `ISrtpSessionBackend` seam without touching libsrtp:
     //   - srtp/sm4gcm_backend.hpp (Sm4GcmBackend + Sm4GcmBackendFactory,
     //     registered under the id "gmssl-sm4")
-    constexpr std::size_t kBaselineHeaderCount = 200;
+    //
+    // v1.4 R1 redundancy slice (specs/slices/r1-redundancy-seam.md) bump:
+    // +3 public headers (200 -> 203) for the RFC 2198 RED redundancy seam
+    // and its SDP helpers:
+    //   - plugins/redundancy_codec.hpp (IRedundancyCodec + factory +
+    //     resolve_redundancy_codec(), registered under id "red")
+    //   - modules/sdp/redundancy.hpp (the RED rtpmap/fmtp writers and the
+    //     payload-type association parser)
+    //   - modules/redundancy/redundancy.hpp (the RFC 2198 block framing --
+    //     build_payload / parse_payload)
+    constexpr std::size_t kBaselineHeaderCount = 203;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

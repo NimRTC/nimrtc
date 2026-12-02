@@ -3136,6 +3136,32 @@ nimrtc_add_engine_test(test_engine_session test_engine_session.cpp)
 nimrtc_add_engine_test(test_engine_dtmf test_engine_dtmf.cpp)
 
 # ---------------------------------------------------------------------------
+# v1.4 R1 (redundancy slice) — the RFC 2198 RED payload format, the
+# `plugins::IRedundancyCodec` seam, and the SDP write/parse helpers.
+#
+# test_r1_redundancy      — the RED framing (block headers, timestamp-offset
+#                           arithmetic, the corrupt-block negative control),
+#                           the seam resolution through the registry, and the
+#                           SDP rtpmap/fmtp golden lines (acceptance #1).
+# test_r1_redundancy_engine — the engine round-trip: an inbound packet on the
+#                           RED payload type is unwrapped and its primary
+#                           block reaches the media path; a corrupt redundant
+#                           block drops exactly one packet
+#                           (redundancy_drops() == 1) — the slice's negative
+#                           control.
+#
+# Both link nimrtc::redundancy directly (Q1-a): referencing
+# `redundancy::build_payload` pulls the module's object in, which carries the
+# static initialiser that registers the codec under id "red" — so the engine
+# tests resolve the seam through the registry.
+# ---------------------------------------------------------------------------
+nimrtc_add_engine_test(test_r1_redundancy test_r1_redundancy.cpp)
+target_link_libraries(test_r1_redundancy PRIVATE nimrtc::redundancy)
+
+nimrtc_add_engine_test(test_r1_redundancy_engine test_r1_redundancy_engine.cpp)
+target_link_libraries(test_r1_redundancy_engine PRIVATE nimrtc::redundancy)
+
+# ---------------------------------------------------------------------------
 # Fuzz targets + corpus replay driver (P2 hardening, 2026-11-09).
 #
 # The three `run_*()` entry points (SDP / RTP / video payload) live in

@@ -16,6 +16,7 @@
 add_library(nimrtc_sdp STATIC
     src/parser.cpp
     src/munger.cpp
+    src/redundancy.cpp           # RFC 2198 RED rtpmap/fmtp helpers (R1)
     src/sdp_plugin.cpp           # adapter wrapping concrete → plugins::ISDP
     )
 

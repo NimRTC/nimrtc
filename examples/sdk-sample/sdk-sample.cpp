@@ -14,7 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -64,6 +66,24 @@ struct App {
     std::int64_t next_audio_ns = 0, next_video_ns = 0;
     int rc = 1;
 };
+
+// ICE lines for set_remote_ice(): the answerer must install these before
+// open() starts gathering, or both agents gather as CONTROLLING.
+std::string ice_block_of(const std::string& sdp) {
+    std::string out;
+    std::istringstream iss{sdp};
+    for (std::string line; std::getline(iss, line);)
+        if (line.rfind("a=ice-", 0) == 0 || line.rfind("a=candidate:", 0) == 0)
+            out += line + "\n";
+    return out;
+}
+
+bool open_ice(nimrtc::engine::NimRTCEngine& e, App& a, const std::string& b) {
+    if (!b.empty() && !e.set_remote_ice(b)) return false;
+    if (e.pre_open() != 0 || e.open() != 0) return false;
+    a.ice = e.get_ice_transport();
+    return a.ice != nullptr;
+}
 
 // Drives tick(), the audio sine and the video source until 10 s elapses,
 // then prints the summary the acceptance test asserts on.
@@ -160,7 +180,7 @@ int main(int argc, char** argv) {
         }
     });
 
-    if (engine.pre_open() != 0 || engine.open() != 0 || !(app.ice = engine.get_ice_transport())) {
+    if (!callee && !open_ice(engine, app, "")) {
         std::fprintf(stderr, "[sdk-sample] open failed\n");
         return 2;
     }
@@ -168,11 +188,11 @@ int main(int argc, char** argv) {
         src->set_callback([&](const nimrtc::plugins::VideoSourceFrame& f) { engine.send_video(f); });
 
     auto emit_gathered = [&] {
+        if (!app.ice) return;
         app.ice->wait_for_gathering(3000);
         for (const auto& c : app.ice->gathered_local_candidates())
             sdk::emit(stdout, "candidate", "candidate", c);
     };
-
     if (!callee) {
         const std::string offer = engine.create_offer();
         if (offer.empty()) return 2;
@@ -198,14 +218,17 @@ int main(int argc, char** argv) {
             std::string v;
             if (sdk::get_string(line, "candidate", v)) {
                 if (v.rfind("a=", 0) != 0) v = "a=" + v;
-                app.ice->add_remote_candidate(v);
+                if (app.ice) app.ice->add_remote_candidate(v);
             } else if (sdk::get_string(line, "sdp", v)) {
-                if (callee) {
-                    const auto answer = engine.process_remote_sdp(v);
-                    if (!answer) break;
-                    sdk::emit(stdout, "answer", "sdp", *answer);
-                    emit_gathered();
-                } else engine.process_remote_sdp(v);
+                if (callee && !app.ice && !open_ice(engine, app, ice_block_of(v))) {
+                    std::fprintf(stderr, "[sdk-sample] open failed\n");
+                    break;
+                }
+                if (!callee) { engine.process_remote_sdp(v); continue; }
+                const auto answer = engine.process_remote_sdp(v);
+                if (!answer) break;
+                sdk::emit(stdout, "answer", "sdp", *answer);
+                emit_gathered();
             }
         }
     });

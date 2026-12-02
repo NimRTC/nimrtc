@@ -29,7 +29,9 @@
       "--content-hint",
       "text",
       "--audio-device",
-      "portaudio:27"
+      "portaudio:27",
+      "--bind-address",
+      "172.25.80.1"
     ],
     "exit_code": 0,
     "evidence": "D:\\MyOpen\\nimrtc-v14\\build\\evidence\\device_windows.json"
@@ -44,6 +46,8 @@
       "netns",
       "exec",
       "peer-nat",
+      "env",
+      "NIMRTC_ICE_VERBOSE=",
       "/root/nimrtc-linux/build/examples/device-call-evidence",
       "--role",
       "callee",

@@ -954,11 +954,20 @@ std::string NimRTCEngine::local_dtls_fingerprint_sha256_base64() const noexcept 
 
 
 bool NimRTCEngine::set_remote_ice(std::string_view ice_block) noexcept {
-    // If the transport already exists, apply immediately through the plugin seam.
-    if (ice_t_) {
-        return ice_t_->set_remote_description(ice_block) == plugins::kOk;
+    // The ICE transport may not exist yet: the answerer learns the
+    // offerer's credentials before it opens, and `pre_open()` is what
+    // creates the transport.  So the block is parked in the session state
+    // and applied by `init_transport_session()` as soon as the transport
+    // is reachable -- still before `open()` starts candidate gathering.
+    //
+    // That ordering is what makes the answerer CONTROLLED (RFC 8445
+    // §6.1.2).  Applying the block after gathering has begun is too
+    // late: libjuice has already fixed the role.
+    if (!ice_t_) {
+        impl_->session_state.pending_remote_ice = std::string{ice_block};
+        return true;
     }
-    return false;
+    return ice_t_->set_remote_description(ice_block) == plugins::kOk;
 }
 
 

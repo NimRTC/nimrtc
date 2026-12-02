@@ -320,6 +320,32 @@ public:
         return std::nullopt;
     }
 
+    /** Does the *live* path cross a TURN relay?
+     *
+     *  This is a different question from "does the selected pair name a
+     *  relay candidate at either end", and the two can disagree.
+     *
+     *  The pair is what the ICE agent nominated; the *path* is where the
+     *  bytes actually go.  They diverge in one important case: when the
+     *  peer sends its connectivity checks through its relay allocation,
+     *  the checks arrive from the relay's transport address, and an agent
+     *  that has not yet learned the peer's candidate list records that
+     *  address as a peer-reflexive candidate.  A peer-reflexive
+     *  candidate outranks a relay candidate (RFC 8445 §5.1.2.1), so the
+     *  agent may nominate a pair whose ends are both typed "host" -- and
+     *  the media still crosses the relay.
+     *
+     *  A host that branches on "is this call relayed?" needs the *path*,
+     *  not the pair's labels: the two differ in latency profile and in
+     *  failure mode, and the whole point of the bit is to branch on it.
+     *
+     *  The default implementation returns false (a transport with no
+     *  relay reports a direct path).
+     *
+     *  @note Thread-safety: safe to call concurrently with the transport's
+     *        own callbacks; the implementation takes its own lock. */
+    virtual bool selected_path_is_relayed() const noexcept { return false; }
+
     // ---- ICE restart (RFC 8445 §9.1.1.1) -----------------------------------
 
     /** Perform an ICE restart (RFC 8445 §9.1.1.1).

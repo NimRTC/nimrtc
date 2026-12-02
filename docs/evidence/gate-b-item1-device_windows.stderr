@@ -1,0 +1,514 @@
+[info] nimrtc::datachannel: registering default plugins (id="sctp" [SCTP-backed DataChannel via the ISctpSocket seam; the production data plane is WebTransport/QUIC])
+[info] h264: registered video backends (encoder count=4, decoder count=4)
+[info] h265: registered video backends (encoder count=7, decoder count=3)
+[info] av1: registered video backends (encoder count=6, decoder count=3)
+[info] vp9: registered video backends (encoder count=1, decoder count=1)
+[info] nimrtc::srtp: default SRTP backend registered (id=libsrtp)
+[info] nimrtc::dtls: default plugin registered (id=wolfssl, via Slice 8 typed registry hook + legacy test_only slot)
+[info] nimrtc::sctp: registered default plugins (id="stub" [Slice 5 stub]; the production data plane is WebTransport/QUIC — see docs/plan/datachannel-capability-plan.md
+[info] raw_udp: default plugin registered (id="arq", via Slice 8 typed registry hook)
+[info] nimrtc::transport: shell stack factory registered (id="default", via Slice 8 typed registry hook; shell impl — real ICE/DTLS/RTP/SCTP composition lands in Slice 7.5)
+[info] nimrtc::transport: WebRtcClassicStackFactory registered (id="webrtc-classic"), via Slice 7.5; real ICE/DTLS/RTP/SCTP composition —  SCTP is the stub backend; the production data plane is WebTransport/QUIC)
+[info] nimrtc::transport: RawUdpArqStackFactory registered (id="raw-udp-arq"), via Slice 7.6; control-plane ARQ bypass; ICE/DTLS/RTP/SCTP accessors return null instances
+[info] nimrtc::web_transport: default plugins registered (session id=msquic, datachannel id=web_transport, msquic backend, via core::PluginRegistry)
+[info] engine: SRTP profile resolved: SRTP_AES128_CM_SHA1_80 (backend=libsrtp)
+[info] transport: WebRtcClassicStackFactory resolved ICE: ice
+[info] transport: WebRtcClassicStackFactory resolved DTLS: wolfssl
+[info] transport: WebRtcClassicStackFactory resolved RTP: webrtc
+[info] transport: WebRtcClassicStackFactory resolved SCTP: stub
+[info] transport: strategy 'browser-call' resolved — media_factory_id='webrtc-classic', control_factory_id=''
+[info] engine: TransportSession built — media='webrtc-classic', control=''
+[error] WebRtcAudio3A: built without NIMRTC_USE_WEBRTC_APM (WebRTC APM source not populated). Use create_null_audio3a() instead.
+[error] WebRtcPluginFactory: WebRTC APM is NOT available — falling back to NullAudio3A (passthrough). AEC/ANS/AGC will NOT run. Build with -DNIMRTC_VENDORED_WEBRTC_APM=ON and a populated src/third_party/webrtc_audio_processing tree, or run tools/fetch_webrtc_apm.py + tools/build_webrtc_apm.cmd.
+[error] audio3a::PluginAdapter: DEGRADED — WebRTC APM unavailable — NullAudio3A passthrough substituted (no AEC/ANS/AGC)
+[error] 3A backend is DEGRADED: nimrtc::audio3a::PluginAdapter (DEGRADED: WebRTC APM unavailable — NullAudio3A passthrough substituted (no AEC/ANS/AGC)) — the configured 3A implementation is not running; AEC/ANS/AGC are inactive.
+[info] engine: DataChannel backend='web_transport' ready (factory 'web_transport' resolved via core::PluginRegistry::get_datachannel)
+[info] engine: WebTransport session factory 'msquic' ready (factory resolved via core::PluginRegistry::get_web_transport)
+[info] wolfSSL: SRTP profile set: SRTP_AES128_CM_SHA1_80
+[info] DtlsSessionWolfSSL::open — fingerprint=A6:94:35:B7:4A:4F:C5:A3:B2:5F:CC:9E:F9:5B:6C:47:DE:B4:C5:33:B1:07:7C:C9:98:36:2A:52:66:7D:00:C2
+[info] engine[control]: the control channel is resolved through the seam (factory='control-channel', transport=dtls-app-data)
+[info] ice: TURN server added host=turn.nimrtc.local:5349
+[info] ice: TURN servers configured — switching the ICE concurrency mode from MUX to POLL (the multiplexer cannot carry a TURN allocation)
+[info] Changing state to gathering
+[info] Changing state to connecting
+[info] Using TURN server turn.nimrtc.local:5349
+[info] Using STUN server stun.l.google.com:3478
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] STUN server binding failed
+[info] TURN/TLS: session created for turn.nimrtc.local:5349
+[info] TURN/TLS: handshake complete, cipher=ECDHE-RSA-AES256-GCM-SHA384
+[info] Got STUN mapped address 172.25.80.1:60981 from TURN server
+[info] Allocated TURN relayed address 172.25.91.156:49196
+[info] Candidate gathering done
+[info] nimrtc::ice: local candidate gathering done
+[info] nvenc: DLL loaded, NvEncodeAPICreateInstance OK, function table populated (SDK 13.1, driver supports up to 13.1)
+[info] nvenc: D3D11 device created
+[info] nvenc: using the capture device's D3D11 device (shared zero-copy device)
+[info] nvenc: H.264 / AVC encoder initialized 640x480 @30 fps, 1000000 bps, preset P4
+[info] h264: selected encoder backend 'nvenc_h264' (nvenc, hw=yes, zero_copy=yes)
+[info] nvdec: nvcuda.dll + nvcuvid.dll loaded
+[info] nvdec: CUDA context ready (device 0, CC 8.x)
+[info] nvdec: video parser created
+[info] h264: selected decoder backend 'nvdec_h264' (nvdec, hw=yes, zero_copy=no)
+[info] engine: the decoded-frame delivery path is the CPU staging path
+[dce] state=connecting failure=none reason=-
+[info] nvenc: H.264 / AVC encoder initialized 1920x1080 @30 fps, 1000000 bps, preset P4
+[info] process_remote_sdp: parsed ok; media.size=2 extra_attrs.size=1
+[info] process_remote_sdp: remote description is an ANSWER to our offer
+[info] engine[timeline]: remote payload-type clock rates: 111→48000Hz, 102→90000Hz, 8→8000Hz, 0→8000Hz, 96→90000Hz, 9→8000Hz
+[info] engine[bwe]: peer feedback capabilities: transport-cc=yes, goog-remb=yes
+[info] engine[xr]: negotiated — rcvr-rtt=no, stat-summary=no, tmmbr=no
+[info] engine[audio]: negotiated inbound payload type 111 (encoding opus)
+[info] engine[video]: negotiated payload type 102 (encoding H264)
+[info] engine[rtx]: the retransmission stream is negotiated on payload type 96
+[info] process_remote_sdp: sess_ufrag='' sess_pwd.len=0 wrote_creds=0
+[info] process_remote_sdp: media ice_ufrag='0sWX' ice_pwd.len=22 candidates=3 dtls_setup='passive'
+[info] process_remote_sdp: media ice_ufrag='0sWX' ice_pwd.len=22 candidates=3 dtls_setup='passive'
+[info] process_remote_sdp: ice_block.size=504 ice_t_=yes wrote_creds=1
+[info] Connectivity timer started
+[info] DtlsSessionWolfSSL: role=Client
+[info] wolfSSL: SRTP profile set: SRTP_AES128_CM_SHA1_80
+[info] DtlsSessionWolfSSL: wolfSSL context rebuilt for role=Client
+[info] process_remote_sdp: dtls role resolved peer_setup='passive' local_setup='active' role=Client
+[info] DtlsSessionWolfSSL: peer fingerprint pin set
+[info] process_remote_sdp: answer applied — no answer generated (dtls role=Client)
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] Changing state to connected
+[dce] state=connected failure=none reason=-
+[info] wolfSSL handshake start (role=Client)
+[info] wolfSSL pump stall role=Client pumps=1 stalls=1 err=2 wolf_state=0 recv_pending=0 send_pending=122 outbound=1 reasm=0
+[info] engine[dtls]: state transition Closed → HelloSent
+[dce] connected at 2178 ms
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] Changing state to completed
+[info] wolfSSL retransmit role=Client count=1 pumps=91 stalls=91 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=92 stalls=92 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=183 stalls=183 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL retransmit role=Client count=2 pumps=272 stalls=272 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=274 stalls=274 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=364 stalls=364 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=441 stalls=441 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=502 stalls=502 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL retransmit role=Client count=3 pumps=545 stalls=545 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=547 stalls=547 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=602 stalls=602 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] wolfSSL: peer cert SHA-256 match (a69435b74a4fc5a3b25fcc9ef95b6c47deb4c533b1077cc998362a52667d00c2)
+[info] wolfSSL DTLS handshake complete in 8606 ms
+[info] wolfSSL cipher: TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+[info] wolfSSL: SRTP needs 60 bytes
+[info] wolfSSL: SRTP keying material exported (60 bytes)
+[info] engine[dtls]: state transition HelloSent → Connected
+[info] engine[dtls→srtp]: DTLS reached Connected, calling maybe_install_srtp_keys()
+[info] engine[dtls→srtp]: derived keying material:
+[info]   - profile        = 0x1
+[info]   - key_len        = 16
+[info]   - salt_len       = 14
+[info]   - lifetime       = 0
+[info]   - dtls role      = Client
+[info]   - own master_key[0..7] = a0:57:89:29:91:7c:29:aa
+[info] SRTP context: derived INBOUND keys (suite=0)
+[info] SRTP context: derived OUTBOUND keys (suite=0)
+[info] engine[dtls→srtp]: SRTP keys INSTALLED ✓ (state=Open) — RTP from peer will now be unprotectable
+[info] engine[dtls→srtp]: armed the video encoder for an IDR — the first frame on the wire will carry the parameter sets
+[info] nvenc: encoder closed
+[info] nvdec: decoder closed
+[info] transport: WebRtcClassicStack('webrtc-classic') closing...
+[info] transport: WebRtcClassicStack('webrtc-classic') closed.
+[dce] state=closed failure=none reason=-
+[dce] summary connected=1 relayed=1 ice=completed control_rx=0 screen=PASS mic=PASS
+[info] nimrtc::datachannel: registering default plugins (id="sctp" [SCTP-backed DataChannel via the ISctpSocket seam; the production data plane is WebTransport/QUIC])
+[info] h264: registered video backends (encoder count=4, decoder count=4)
+[info] h265: registered video backends (encoder count=7, decoder count=3)
+[info] av1: registered video backends (encoder count=6, decoder count=3)
+[info] vp9: registered video backends (encoder count=1, decoder count=1)
+[info] nimrtc::srtp: default SRTP backend registered (id=libsrtp)
+[info] nimrtc::dtls: default plugin registered (id=wolfssl, via Slice 8 typed registry hook + legacy test_only slot)
+[info] nimrtc::sctp: registered default plugins (id="stub" [Slice 5 stub]; the production data plane is WebTransport/QUIC — see docs/plan/datachannel-capability-plan.md
+[info] raw_udp: default plugin registered (id="arq", via Slice 8 typed registry hook)
+[info] nimrtc::transport: shell stack factory registered (id="default", via Slice 8 typed registry hook; shell impl — real ICE/DTLS/RTP/SCTP composition lands in Slice 7.5)
+[info] nimrtc::transport: WebRtcClassicStackFactory registered (id="webrtc-classic"), via Slice 7.5; real ICE/DTLS/RTP/SCTP composition —  SCTP is the stub backend; the production data plane is WebTransport/QUIC)
+[info] nimrtc::transport: RawUdpArqStackFactory registered (id="raw-udp-arq"), via Slice 7.6; control-plane ARQ bypass; ICE/DTLS/RTP/SCTP accessors return null instances
+[info] nimrtc::web_transport: default plugins registered (session id=msquic, datachannel id=web_transport, msquic backend, via core::PluginRegistry)
+[info] engine: SRTP profile resolved: SRTP_AES128_CM_SHA1_80 (backend=libsrtp)
+[info] transport: WebRtcClassicStackFactory resolved ICE: ice
+[info] transport: WebRtcClassicStackFactory resolved DTLS: wolfssl
+[info] transport: WebRtcClassicStackFactory resolved RTP: webrtc
+[info] transport: WebRtcClassicStackFactory resolved SCTP: stub
+[info] transport: strategy 'browser-call' resolved — media_factory_id='webrtc-classic', control_factory_id=''
+[info] engine: TransportSession built — media='webrtc-classic', control=''
+[error] WebRtcAudio3A: built without NIMRTC_USE_WEBRTC_APM (WebRTC APM source not populated). Use create_null_audio3a() instead.
+[error] WebRtcPluginFactory: WebRTC APM is NOT available — falling back to NullAudio3A (passthrough). AEC/ANS/AGC will NOT run. Build with -DNIMRTC_VENDORED_WEBRTC_APM=ON and a populated src/third_party/webrtc_audio_processing tree, or run tools/fetch_webrtc_apm.py + tools/build_webrtc_apm.cmd.
+[error] audio3a::PluginAdapter: DEGRADED — WebRTC APM unavailable — NullAudio3A passthrough substituted (no AEC/ANS/AGC)
+[error] 3A backend is DEGRADED: nimrtc::audio3a::PluginAdapter (DEGRADED: WebRTC APM unavailable — NullAudio3A passthrough substituted (no AEC/ANS/AGC)) — the configured 3A implementation is not running; AEC/ANS/AGC are inactive.
+[info] engine: DataChannel backend='web_transport' ready (factory 'web_transport' resolved via core::PluginRegistry::get_datachannel)
+[info] engine: WebTransport session factory 'msquic' ready (factory resolved via core::PluginRegistry::get_web_transport)
+[info] wolfSSL: SRTP profile set: SRTP_AES128_CM_SHA1_80
+[info] DtlsSessionWolfSSL::open — fingerprint=A6:94:35:B7:4A:4F:C5:A3:B2:5F:CC:9E:F9:5B:6C:47:DE:B4:C5:33:B1:07:7C:C9:98:36:2A:52:66:7D:00:C2
+[info] engine[control]: the control channel is resolved through the seam (factory='control-channel', transport=dtls-app-data)
+[info] ice: TURN server added host=turn.nimrtc.local:5349
+[info] ice: TURN servers configured — switching the ICE concurrency mode from MUX to POLL (the multiplexer cannot carry a TURN allocation)
+[info] Changing state to gathering
+[info] Changing state to connecting
+[info] Using TURN server turn.nimrtc.local:5349
+[info] Using STUN server stun.l.google.com:3478
+[info] TURN/TLS: session created for turn.nimrtc.local:5349
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] STUN server binding failed
+[info] TURN/TLS: handshake complete, cipher=ECDHE-RSA-AES256-GCM-SHA384
+[info] Got STUN mapped address 172.25.80.1:58241 from TURN server
+[info] Allocated TURN relayed address 172.25.91.156:49167
+[info] Candidate gathering done
+[info] nimrtc::ice: local candidate gathering done
+[info] nvenc: DLL loaded, NvEncodeAPICreateInstance OK, function table populated (SDK 13.1, driver supports up to 13.1)
+[info] nvenc: D3D11 device created
+[info] nvenc: using the capture device's D3D11 device (shared zero-copy device)
+[info] nvenc: H.264 / AVC encoder initialized 640x480 @30 fps, 1000000 bps, preset P4
+[info] h264: selected encoder backend 'nvenc_h264' (nvenc, hw=yes, zero_copy=yes)
+[info] nvdec: nvcuda.dll + nvcuvid.dll loaded
+[info] nvdec: CUDA context ready (device 0, CC 8.x)
+[info] nvdec: video parser created
+[info] h264: selected decoder backend 'nvdec_h264' (nvdec, hw=yes, zero_copy=no)
+[info] engine: the decoded-frame delivery path is the CPU staging path
+[dce] state=connecting failure=none reason=-
+[info] nvenc: H.264 / AVC encoder initialized 1920x1080 @30 fps, 1000000 bps, preset P4
+[info] process_remote_sdp: parsed ok; media.size=2 extra_attrs.size=1
+[info] process_remote_sdp: remote description is an ANSWER to our offer
+[info] engine[timeline]: remote payload-type clock rates: 111→48000Hz, 102→90000Hz, 8→8000Hz, 0→8000Hz, 96→90000Hz, 9→8000Hz
+[info] engine[bwe]: peer feedback capabilities: transport-cc=yes, goog-remb=yes
+[info] engine[xr]: negotiated — rcvr-rtt=no, stat-summary=no, tmmbr=no
+[info] engine[audio]: negotiated inbound payload type 111 (encoding opus)
+[info] engine[video]: negotiated payload type 102 (encoding H264)
+[info] engine[rtx]: the retransmission stream is negotiated on payload type 96
+[info] process_remote_sdp: sess_ufrag='' sess_pwd.len=0 wrote_creds=0
+[info] process_remote_sdp: media ice_ufrag='Nmgj' ice_pwd.len=22 candidates=3 dtls_setup='passive'
+[info] process_remote_sdp: media ice_ufrag='Nmgj' ice_pwd.len=22 candidates=3 dtls_setup='passive'
+[info] process_remote_sdp: ice_block.size=504 ice_t_=yes wrote_creds=1
+[info] Connectivity timer started
+[info] DtlsSessionWolfSSL: role=Client
+[info] wolfSSL: SRTP profile set: SRTP_AES128_CM_SHA1_80
+[info] DtlsSessionWolfSSL: wolfSSL context rebuilt for role=Client
+[info] process_remote_sdp: dtls role resolved peer_setup='passive' local_setup='active' role=Client
+[info] DtlsSessionWolfSSL: peer fingerprint pin set
+[info] process_remote_sdp: answer applied — no answer generated (dtls role=Client)
+[info] Changing state to connected
+[dce] state=connected failure=none reason=-
+[info] wolfSSL handshake start (role=Client)
+[info] wolfSSL pump stall role=Client pumps=1 stalls=1 err=2 wolf_state=0 recv_pending=0 send_pending=122 outbound=1 reasm=0
+[info] engine[dtls]: state transition Closed → HelloSent
+[dce] connected at 2401 ms
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] Changing state to completed
+[info] wolfSSL retransmit role=Client count=1 pumps=92 stalls=92 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=93 stalls=93 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=180 stalls=180 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL retransmit role=Client count=2 pumps=236 stalls=236 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=237 stalls=237 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=294 stalls=294 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=354 stalls=354 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=405 stalls=405 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL retransmit role=Client count=3 pumps=460 stalls=460 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=465 stalls=465 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=556 stalls=556 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] engine[dtls]: rx dtls ct=22 len=953 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=953 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=953 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=953 state=HelloSent
+[info] wolfSSL: peer cert SHA-256 match (a69435b74a4fc5a3b25fcc9ef95b6c47deb4c533b1077cc998362a52667d00c2)
+[info] wolfSSL DTLS handshake complete in 8361 ms
+[info] wolfSSL cipher: TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+[info] wolfSSL: SRTP needs 60 bytes
+[info] wolfSSL: SRTP keying material exported (60 bytes)
+[info] engine[dtls]: state transition HelloSent → Connected
+[info] engine[dtls→srtp]: DTLS reached Connected, calling maybe_install_srtp_keys()
+[info] engine[dtls→srtp]: derived keying material:
+[info]   - profile        = 0x1
+[info]   - key_len        = 16
+[info]   - salt_len       = 14
+[info]   - lifetime       = 0
+[info]   - dtls role      = Client
+[info]   - own master_key[0..7] = af:c2:1c:53:ee:5c:5d:5b
+[info] SRTP context: derived INBOUND keys (suite=0)
+[info] SRTP context: derived OUTBOUND keys (suite=0)
+[info] engine[dtls→srtp]: SRTP keys INSTALLED ✓ (state=Open) — RTP from peer will now be unprotectable
+[info] engine[dtls→srtp]: armed the video encoder for an IDR — the first frame on the wire will carry the parameter sets
+[wgc] frames=2 fps=0.1
+[info] nvenc: encoder closed
+[info] nvdec: decoder closed
+[info] transport: WebRtcClassicStack('webrtc-classic') closing...
+[info] transport: WebRtcClassicStack('webrtc-classic') closed.
+[dce] state=closed failure=none reason=-
+[dce] summary connected=1 relayed=1 ice=completed control_rx=0 screen=PASS mic=PASS
+[info] nimrtc::datachannel: registering default plugins (id="sctp" [SCTP-backed DataChannel via the ISctpSocket seam; the production data plane is WebTransport/QUIC])
+[info] h264: registered video backends (encoder count=4, decoder count=4)
+[info] h265: registered video backends (encoder count=7, decoder count=3)
+[info] av1: registered video backends (encoder count=6, decoder count=3)
+[info] vp9: registered video backends (encoder count=1, decoder count=1)
+[info] nimrtc::srtp: default SRTP backend registered (id=libsrtp)
+[info] nimrtc::dtls: default plugin registered (id=wolfssl, via Slice 8 typed registry hook + legacy test_only slot)
+[info] nimrtc::sctp: registered default plugins (id="stub" [Slice 5 stub]; the production data plane is WebTransport/QUIC — see docs/plan/datachannel-capability-plan.md
+[info] raw_udp: default plugin registered (id="arq", via Slice 8 typed registry hook)
+[info] nimrtc::transport: shell stack factory registered (id="default", via Slice 8 typed registry hook; shell impl — real ICE/DTLS/RTP/SCTP composition lands in Slice 7.5)
+[info] nimrtc::transport: WebRtcClassicStackFactory registered (id="webrtc-classic"), via Slice 7.5; real ICE/DTLS/RTP/SCTP composition —  SCTP is the stub backend; the production data plane is WebTransport/QUIC)
+[info] nimrtc::transport: RawUdpArqStackFactory registered (id="raw-udp-arq"), via Slice 7.6; control-plane ARQ bypass; ICE/DTLS/RTP/SCTP accessors return null instances
+[info] nimrtc::web_transport: default plugins registered (session id=msquic, datachannel id=web_transport, msquic backend, via core::PluginRegistry)
+[info] engine: SRTP profile resolved: SRTP_AES128_CM_SHA1_80 (backend=libsrtp)
+[info] transport: WebRtcClassicStackFactory resolved ICE: ice
+[info] transport: WebRtcClassicStackFactory resolved DTLS: wolfssl
+[info] transport: WebRtcClassicStackFactory resolved RTP: webrtc
+[info] transport: WebRtcClassicStackFactory resolved SCTP: stub
+[info] transport: strategy 'browser-call' resolved — media_factory_id='webrtc-classic', control_factory_id=''
+[info] engine: TransportSession built — media='webrtc-classic', control=''
+[error] WebRtcAudio3A: built without NIMRTC_USE_WEBRTC_APM (WebRTC APM source not populated). Use create_null_audio3a() instead.
+[error] WebRtcPluginFactory: WebRTC APM is NOT available — falling back to NullAudio3A (passthrough). AEC/ANS/AGC will NOT run. Build with -DNIMRTC_VENDORED_WEBRTC_APM=ON and a populated src/third_party/webrtc_audio_processing tree, or run tools/fetch_webrtc_apm.py + tools/build_webrtc_apm.cmd.
+[error] audio3a::PluginAdapter: DEGRADED — WebRTC APM unavailable — NullAudio3A passthrough substituted (no AEC/ANS/AGC)
+[error] 3A backend is DEGRADED: nimrtc::audio3a::PluginAdapter (DEGRADED: WebRTC APM unavailable — NullAudio3A passthrough substituted (no AEC/ANS/AGC)) — the configured 3A implementation is not running; AEC/ANS/AGC are inactive.
+[info] engine: DataChannel backend='web_transport' ready (factory 'web_transport' resolved via core::PluginRegistry::get_datachannel)
+[info] engine: WebTransport session factory 'msquic' ready (factory resolved via core::PluginRegistry::get_web_transport)
+[info] wolfSSL: SRTP profile set: SRTP_AES128_CM_SHA1_80
+[info] DtlsSessionWolfSSL::open — fingerprint=A6:94:35:B7:4A:4F:C5:A3:B2:5F:CC:9E:F9:5B:6C:47:DE:B4:C5:33:B1:07:7C:C9:98:36:2A:52:66:7D:00:C2
+[info] engine[control]: the control channel is resolved through the seam (factory='control-channel', transport=dtls-app-data)
+[info] ice: TURN server added host=turn.nimrtc.local:5349
+[info] ice: TURN servers configured — switching the ICE concurrency mode from MUX to POLL (the multiplexer cannot carry a TURN allocation)
+[info] Changing state to gathering
+[info] Changing state to connecting
+[info] Using TURN server turn.nimrtc.local:5349
+[info] Using STUN server stun.l.google.com:3478
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] STUN server binding failed
+[info] TURN/TLS: session created for turn.nimrtc.local:5349
+[info] TURN/TLS: handshake complete, cipher=ECDHE-RSA-AES256-GCM-SHA384
+[info] Got STUN mapped address 172.25.80.1:57739 from TURN server
+[info] Allocated TURN relayed address 172.25.91.156:49175
+[info] Candidate gathering done
+[info] nimrtc::ice: local candidate gathering done
+[info] nvenc: DLL loaded, NvEncodeAPICreateInstance OK, function table populated (SDK 13.1, driver supports up to 13.1)
+[info] nvenc: D3D11 device created
+[info] nvenc: using the capture device's D3D11 device (shared zero-copy device)
+[info] nvenc: H.264 / AVC encoder initialized 640x480 @30 fps, 1000000 bps, preset P4
+[info] h264: selected encoder backend 'nvenc_h264' (nvenc, hw=yes, zero_copy=yes)
+[info] nvdec: nvcuda.dll + nvcuvid.dll loaded
+[info] nvdec: CUDA context ready (device 0, CC 8.x)
+[info] nvdec: video parser created
+[info] h264: selected decoder backend 'nvdec_h264' (nvdec, hw=yes, zero_copy=no)
+[info] engine: the decoded-frame delivery path is the CPU staging path
+[dce] state=connecting failure=none reason=-
+[info] nvenc: H.264 / AVC encoder initialized 1920x1080 @30 fps, 1000000 bps, preset P4
+[info] process_remote_sdp: parsed ok; media.size=2 extra_attrs.size=1
+[info] process_remote_sdp: remote description is an ANSWER to our offer
+[info] engine[timeline]: remote payload-type clock rates: 111→48000Hz, 102→90000Hz, 8→8000Hz, 0→8000Hz, 96→90000Hz, 9→8000Hz
+[info] engine[bwe]: peer feedback capabilities: transport-cc=yes, goog-remb=yes
+[info] engine[xr]: negotiated — rcvr-rtt=no, stat-summary=no, tmmbr=no
+[info] engine[audio]: negotiated inbound payload type 111 (encoding opus)
+[info] engine[video]: negotiated payload type 102 (encoding H264)
+[info] engine[rtx]: the retransmission stream is negotiated on payload type 96
+[info] process_remote_sdp: sess_ufrag='' sess_pwd.len=0 wrote_creds=0
+[info] process_remote_sdp: media ice_ufrag='vwe3' ice_pwd.len=22 candidates=3 dtls_setup='passive'
+[info] process_remote_sdp: media ice_ufrag='vwe3' ice_pwd.len=22 candidates=3 dtls_setup='passive'
+[info] process_remote_sdp: ice_block.size=504 ice_t_=yes wrote_creds=1
+[info] Connectivity timer started
+[info] DtlsSessionWolfSSL: role=Client
+[info] wolfSSL: SRTP profile set: SRTP_AES128_CM_SHA1_80
+[info] DtlsSessionWolfSSL: wolfSSL context rebuilt for role=Client
+[info] process_remote_sdp: dtls role resolved peer_setup='passive' local_setup='active' role=Client
+[info] DtlsSessionWolfSSL: peer fingerprint pin set
+[info] process_remote_sdp: answer applied — no answer generated (dtls role=Client)
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] Changing state to connected
+[dce] state=connected failure=none reason=-
+[info] wolfSSL handshake start (role=Client)
+[info] wolfSSL pump stall role=Client pumps=1 stalls=1 err=2 wolf_state=0 recv_pending=0 send_pending=122 outbound=1 reasm=0
+[info] engine[dtls]: state transition Closed → HelloSent
+[dce] connected at 2224 ms
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] Changing state to completed
+[info] wolfSSL retransmit role=Client count=1 pumps=91 stalls=91 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=92 stalls=92 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=184 stalls=184 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL retransmit role=Client count=2 pumps=272 stalls=272 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=274 stalls=274 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=350 stalls=350 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=413 stalls=413 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=470 stalls=470 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL retransmit role=Client count=3 pumps=522 stalls=522 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=526 stalls=526 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=585 stalls=585 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] wolfSSL: peer cert SHA-256 match (a69435b74a4fc5a3b25fcc9ef95b6c47deb4c533b1077cc998362a52667d00c2)
+[info] wolfSSL DTLS handshake complete in 8739 ms
+[info] wolfSSL cipher: TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+[info] wolfSSL: SRTP needs 60 bytes
+[info] wolfSSL: SRTP keying material exported (60 bytes)
+[info] engine[dtls]: state transition HelloSent → Connected
+[info] engine[dtls→srtp]: DTLS reached Connected, calling maybe_install_srtp_keys()
+[info] engine[dtls→srtp]: derived keying material:
+[info]   - profile        = 0x1
+[info]   - key_len        = 16
+[info]   - salt_len       = 14
+[info]   - lifetime       = 0
+[info]   - dtls role      = Client
+[info]   - own master_key[0..7] = 4d:f5:ef:f4:73:69:0d:9e
+[info] SRTP context: derived INBOUND keys (suite=0)
+[info] SRTP context: derived OUTBOUND keys (suite=0)
+[info] engine[dtls→srtp]: SRTP keys INSTALLED ✓ (state=Open) — RTP from peer will now be unprotectable
+[info] engine[dtls→srtp]: armed the video encoder for an IDR — the first frame on the wire will carry the parameter sets
+[info] nvenc: encoder closed
+[info] nvdec: decoder closed
+[info] transport: WebRtcClassicStack('webrtc-classic') closing...
+[info] transport: WebRtcClassicStack('webrtc-classic') closed.
+[dce] state=closed failure=none reason=-
+[dce] summary connected=1 relayed=1 ice=completed control_rx=0 screen=PASS mic=PASS
+[info] nimrtc::datachannel: registering default plugins (id="sctp" [SCTP-backed DataChannel via the ISctpSocket seam; the production data plane is WebTransport/QUIC])
+[info] h264: registered video backends (encoder count=4, decoder count=4)
+[info] h265: registered video backends (encoder count=7, decoder count=3)
+[info] av1: registered video backends (encoder count=6, decoder count=3)
+[info] vp9: registered video backends (encoder count=1, decoder count=1)
+[info] nimrtc::srtp: default SRTP backend registered (id=libsrtp)
+[info] nimrtc::dtls: default plugin registered (id=wolfssl, via Slice 8 typed registry hook + legacy test_only slot)
+[info] nimrtc::sctp: registered default plugins (id="stub" [Slice 5 stub]; the production data plane is WebTransport/QUIC — see docs/plan/datachannel-capability-plan.md
+[info] raw_udp: default plugin registered (id="arq", via Slice 8 typed registry hook)
+[info] nimrtc::transport: shell stack factory registered (id="default", via Slice 8 typed registry hook; shell impl — real ICE/DTLS/RTP/SCTP composition lands in Slice 7.5)
+[info] nimrtc::transport: WebRtcClassicStackFactory registered (id="webrtc-classic"), via Slice 7.5; real ICE/DTLS/RTP/SCTP composition —  SCTP is the stub backend; the production data plane is WebTransport/QUIC)
+[info] nimrtc::transport: RawUdpArqStackFactory registered (id="raw-udp-arq"), via Slice 7.6; control-plane ARQ bypass; ICE/DTLS/RTP/SCTP accessors return null instances
+[info] nimrtc::web_transport: default plugins registered (session id=msquic, datachannel id=web_transport, msquic backend, via core::PluginRegistry)
+[info] engine: SRTP profile resolved: SRTP_AES128_CM_SHA1_80 (backend=libsrtp)
+[info] transport: WebRtcClassicStackFactory resolved ICE: ice
+[info] transport: WebRtcClassicStackFactory resolved DTLS: wolfssl
+[info] transport: WebRtcClassicStackFactory resolved RTP: webrtc
+[info] transport: WebRtcClassicStackFactory resolved SCTP: stub
+[info] transport: strategy 'browser-call' resolved — media_factory_id='webrtc-classic', control_factory_id=''
+[info] engine: TransportSession built — media='webrtc-classic', control=''
+[error] WebRtcAudio3A: built without NIMRTC_USE_WEBRTC_APM (WebRTC APM source not populated). Use create_null_audio3a() instead.
+[error] WebRtcPluginFactory: WebRTC APM is NOT available — falling back to NullAudio3A (passthrough). AEC/ANS/AGC will NOT run. Build with -DNIMRTC_VENDORED_WEBRTC_APM=ON and a populated src/third_party/webrtc_audio_processing tree, or run tools/fetch_webrtc_apm.py + tools/build_webrtc_apm.cmd.
+[error] audio3a::PluginAdapter: DEGRADED — WebRTC APM unavailable — NullAudio3A passthrough substituted (no AEC/ANS/AGC)
+[error] 3A backend is DEGRADED: nimrtc::audio3a::PluginAdapter (DEGRADED: WebRTC APM unavailable — NullAudio3A passthrough substituted (no AEC/ANS/AGC)) — the configured 3A implementation is not running; AEC/ANS/AGC are inactive.
+[info] engine: DataChannel backend='web_transport' ready (factory 'web_transport' resolved via core::PluginRegistry::get_datachannel)
+[info] engine: WebTransport session factory 'msquic' ready (factory resolved via core::PluginRegistry::get_web_transport)
+[info] wolfSSL: SRTP profile set: SRTP_AES128_CM_SHA1_80
+[info] DtlsSessionWolfSSL::open — fingerprint=A6:94:35:B7:4A:4F:C5:A3:B2:5F:CC:9E:F9:5B:6C:47:DE:B4:C5:33:B1:07:7C:C9:98:36:2A:52:66:7D:00:C2
+[info] engine[control]: the control channel is resolved through the seam (factory='control-channel', transport=dtls-app-data)
+[info] ice: TURN server added host=turn.nimrtc.local:5349
+[info] ice: TURN servers configured — switching the ICE concurrency mode from MUX to POLL (the multiplexer cannot carry a TURN allocation)
+[info] Changing state to gathering
+[info] Changing state to connecting
+[info] Using TURN server turn.nimrtc.local:5349
+[info] TURN/TLS: session created for turn.nimrtc.local:5349
+[info] Using STUN server stun.l.google.com:3478
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] STUN server binding failed
+[info] TURN/TLS: handshake complete, cipher=ECDHE-RSA-AES256-GCM-SHA384
+[info] Got STUN mapped address 172.25.80.1:56628 from TURN server
+[info] Allocated TURN relayed address 172.25.91.156:49194
+[info] Candidate gathering done
+[info] nimrtc::ice: local candidate gathering done
+[info] nvenc: DLL loaded, NvEncodeAPICreateInstance OK, function table populated (SDK 13.1, driver supports up to 13.1)
+[info] nvenc: D3D11 device created
+[info] nvenc: using the capture device's D3D11 device (shared zero-copy device)
+[info] nvenc: H.264 / AVC encoder initialized 640x480 @30 fps, 1000000 bps, preset P4
+[info] h264: selected encoder backend 'nvenc_h264' (nvenc, hw=yes, zero_copy=yes)
+[info] nvdec: nvcuda.dll + nvcuvid.dll loaded
+[info] nvdec: CUDA context ready (device 0, CC 8.x)
+[info] nvdec: video parser created
+[info] h264: selected decoder backend 'nvdec_h264' (nvdec, hw=yes, zero_copy=no)
+[info] engine: the decoded-frame delivery path is the CPU staging path
+[dce] state=connecting failure=none reason=-
+[info] nvenc: H.264 / AVC encoder initialized 1920x1080 @30 fps, 1000000 bps, preset P4
+[info] process_remote_sdp: parsed ok; media.size=2 extra_attrs.size=1
+[info] process_remote_sdp: remote description is an ANSWER to our offer
+[info] engine[timeline]: remote payload-type clock rates: 111→48000Hz, 102→90000Hz, 8→8000Hz, 0→8000Hz, 96→90000Hz, 9→8000Hz
+[info] engine[bwe]: peer feedback capabilities: transport-cc=yes, goog-remb=yes
+[info] engine[xr]: negotiated — rcvr-rtt=no, stat-summary=no, tmmbr=no
+[info] engine[audio]: negotiated inbound payload type 111 (encoding opus)
+[info] engine[video]: negotiated payload type 102 (encoding H264)
+[info] engine[rtx]: the retransmission stream is negotiated on payload type 96
+[info] process_remote_sdp: sess_ufrag='' sess_pwd.len=0 wrote_creds=0
+[info] process_remote_sdp: media ice_ufrag='YBNs' ice_pwd.len=22 candidates=3 dtls_setup='passive'
+[info] process_remote_sdp: media ice_ufrag='YBNs' ice_pwd.len=22 candidates=3 dtls_setup='passive'
+[info] process_remote_sdp: ice_block.size=504 ice_t_=yes wrote_creds=1
+[info] Connectivity timer started
+[info] DtlsSessionWolfSSL: role=Client
+[info] wolfSSL: SRTP profile set: SRTP_AES128_CM_SHA1_80
+[info] DtlsSessionWolfSSL: wolfSSL context rebuilt for role=Client
+[info] process_remote_sdp: dtls role resolved peer_setup='passive' local_setup='active' role=Client
+[info] DtlsSessionWolfSSL: peer fingerprint pin set
+[info] process_remote_sdp: answer applied — no answer generated (dtls role=Client)
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] Changing state to connected
+[dce] state=connected failure=none reason=-
+[info] wolfSSL handshake start (role=Client)
+[info] wolfSSL pump stall role=Client pumps=1 stalls=1 err=2 wolf_state=0 recv_pending=0 send_pending=122 outbound=1 reasm=0
+[info] engine[dtls]: state transition Closed → HelloSent
+[dce] connected at 2170 ms
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[warn] Send failed, errno=10051
+[info] STUN binding failed: Network unreachable
+[info] Changing state to completed
+[info] wolfSSL retransmit role=Client count=1 pumps=92 stalls=92 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=93 stalls=93 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=185 stalls=185 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL retransmit role=Client count=2 pumps=274 stalls=274 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=275 stalls=275 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=348 stalls=348 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=410 stalls=410 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=464 stalls=464 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[wgc] frames=2 fps=0.1
+[info] wolfSSL retransmit role=Client count=3 pumps=517 stalls=517 err=2 wolf_state=0
+[info] wolfSSL pump stall role=Client pumps=518 stalls=518 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] wolfSSL pump stall role=Client pumps=573 stalls=573 err=2 wolf_state=0 recv_pending=0 send_pending=0 outbound=0 reasm=0
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=951 state=HelloSent
+[info] wolfSSL: peer cert SHA-256 match (a69435b74a4fc5a3b25fcc9ef95b6c47deb4c533b1077cc998362a52667d00c2)
+[info] wolfSSL DTLS handshake complete in 8639 ms
+[info] wolfSSL cipher: TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+[info] wolfSSL: SRTP needs 60 bytes
+[info] wolfSSL: SRTP keying material exported (60 bytes)
+[info] engine[dtls]: state transition HelloSent → Connected
+[info] engine[dtls→srtp]: DTLS reached Connected, calling maybe_install_srtp_keys()
+[info] engine[dtls→srtp]: derived keying material:
+[info]   - profile        = 0x1
+[info]   - key_len        = 16
+[info]   - salt_len       = 14
+[info]   - lifetime       = 0
+[info]   - dtls role      = Client
+[info]   - own master_key[0..7] = f2:d7:e7:ca:61:fa:76:66
+[info] SRTP context: derived INBOUND keys (suite=0)
+[info] SRTP context: derived OUTBOUND keys (suite=0)
+[info] engine[dtls→srtp]: SRTP keys INSTALLED ✓ (state=Open) — RTP from peer will now be unprotectable
+[info] engine[dtls→srtp]: armed the video encoder for an IDR — the first frame on the wire will carry the parameter sets
+[info] nvenc: encoder closed
+[info] nvdec: decoder closed
+[info] transport: WebRtcClassicStack('webrtc-classic') closing...
+[info] transport: WebRtcClassicStack('webrtc-classic') closed.
+[dce] state=closed failure=none reason=-
+[dce] summary connected=1 relayed=1 ice=completed control_rx=0 screen=PASS mic=PASS

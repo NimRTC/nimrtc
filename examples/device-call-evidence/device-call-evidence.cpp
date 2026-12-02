@@ -33,6 +33,11 @@
 //   --audio-device <id>      the capture device id, e.g. "portaudio:27"
 //                            (empty = the backend's default device)
 //   --content-hint <hint>    text | detail | motion (default text -> screen)
+//   --bind-address <ip>     the address this side binds and gathers host
+//                            candidates on (empty = every interface).  The
+//                            rig binds the device machine to the WSL vNIC,
+//                            because its physical LAN address is reachable
+//                            from the peer and would allow a direct pair
 //   --no-video               do not open a capture device at all
 //   --no-audio               do not open an audio source at all
 //
@@ -48,6 +53,7 @@
 #include <cstring>
 #include <iostream>
 #include <mutex>
+#include <sstream>
 #include <span>
 #include <string>
 #include <thread>
@@ -156,6 +162,32 @@ std::string candidate_type_name(const nimrtc::engine::IceCandidatePairInfo& p) {
     return p.local.type + "/" + p.remote.type;
 }
 
+// The ICE lines of an SDP, as the block `set_remote_ice()` wants.
+//
+// The answerer needs the OFFERER's ICE credentials BEFORE its own ICE
+// transport opens.  That is what makes libjuice put the answerer in
+// CONTROLLED rather than CONTROLLING (RFC 8445 §6.1.2: the offerer is
+// controlling, the answerer controlled).  Without it BOTH sides are
+// controlling, and the agent logs the role conflict while the two
+// agents nominate their own winners -- which is exactly the ambiguity
+// that let a DIRECT pair win over the relay on some runs.
+//
+// `examples/loopback-p2p` does the same thing for the same reason.
+std::string extract_ice_block(const std::string& sdp) {
+    std::string block;
+    std::istringstream iss{sdp};
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("a=ice-ufrag:", 0) == 0 ||
+            line.rfind("a=ice-pwd:", 0) == 0 ||
+            line.rfind("a=candidate:", 0) == 0) {
+            block += line + "\n";
+        }
+    }
+    return block;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -167,6 +199,7 @@ int main(int argc, char** argv) {
     std::string audio_name = "auto";
     std::string audio_device_id;
     std::string content_hint = "text";
+    std::string bind_address;
     double duration = 20.0;
     bool use_video = true;
     bool use_audio = true;
@@ -181,6 +214,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--audio"))           audio_name = next();
         else if (!std::strcmp(a, "--audio-device"))    audio_device_id = next();
         else if (!std::strcmp(a, "--content-hint"))    content_hint = next();
+        else if (!std::strcmp(a, "--bind-address"))   bind_address = next();
         else if (!std::strcmp(a, "--duration"))        duration = std::atof(next());
         else if (!std::strcmp(a, "--turn-host"))       turn.host = next();
         else if (!std::strcmp(a, "--turn-port"))       turn.port = static_cast<std::uint16_t>(std::atoi(next()));
@@ -208,7 +242,14 @@ int main(int argc, char** argv) {
 
     // ---- The engine ------------------------------------------------------
     nimrtc::engine::EngineConfig cfg;
-    cfg.local_bind_address = "";         // every interface: the NAT hides it
+    // The bind address decides WHICH addresses this side gathers as host
+    // candidates.  Empty = every interface, which on the device machine
+    // includes its *physical* LAN address -- and the peer can reach that
+    // address directly, so a DIRECT pair could be nominated even when the
+    // relay was the only path the NAT left open.  The rig therefore binds
+    // the device machine to the WSL vNIC (the address the peer can NOT
+    // reach), leaving the relay as the one usable path.
+    cfg.local_bind_address = bind_address;
     cfg.connectivity_profile = "auto";   // D6: the engine owns connectivity
     cfg.ice_recovery_policy = "auto";    // N3: the engine owns reconnection
     cfg.control_channel_name = "control-channel";
@@ -276,13 +317,46 @@ int main(int argc, char** argv) {
         control_rx.fetch_add(1);
     });
 
-    if (engine.pre_open() != 0 || engine.open() != 0) {
-        std::fprintf(stderr, "[dce] the engine would not open\n");
-        return 2;
+    // ---- The ICE role ----------------------------------------------------
+    //
+    // RFC 8445 §6.1.2: the OFFERER is controlling, the ANSWERER is
+    // controlled.  The engine learns which one it is from the remote ICE
+    // credentials, so the credentials have to arrive BEFORE this side
+    // opens its ICE transport.
+    //
+    // The offerer therefore opens now (it has nothing to learn yet), and
+    // the answerer waits for the offer, learns the offerer's
+    // credentials from it, and only then opens.
+    //
+    // Without this, BOTH sides open as CONTROLLING.  The agent then logs
+    // "ICE role conflict (both controlling)" and the two agents each
+    // nominate their own winner -- so which pair survives is a race,
+    // and a DIRECT pair could win over the relay even when the relay
+    // was the only reachable path.  That is not a cosmetic warning: it
+    // made the "relayed" verdict non-deterministic.
+    bool ice_opened = false;
+    auto open_ice = [&]() -> bool {
+        if (ice_opened) return true;
+        if (engine.pre_open() != 0 || engine.open() != 0) return false;
+        ice_opened = true;
+        return true;
+    };
+
+    if (!callee) {
+        if (!open_ice()) {
+            std::fprintf(stderr, "[dce] the engine would not open\n");
+            return 2;
+        }
     }
 
-    auto* ice = engine.get_ice_transport();
-    if (!ice) {
+    // The ICE transport exists only once the engine has opened, and the
+    // answerer opens later (it has to learn the offerer's credentials
+    // first).  So the pointer is read on demand rather than captured.
+    auto ice_of = [&]() -> nimrtc::plugins::IICETransport* {
+        return engine.get_ice_transport();
+    };
+
+    if (!callee && !ice_of()) {
         std::fprintf(stderr, "[dce] no ICE transport\n");
         return 2;
     }
@@ -310,6 +384,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         send_line("{\"type\":\"offer\",\"sdp\":\"" + json_escape(offer) + "\"}");
+        auto* ice = ice_of();
         ice->wait_for_gathering(5000);
         for (const auto& c : ice->gathered_local_candidates()) {
             send_line("{\"type\":\"candidate\",\"candidate\":\"" + json_escape(c) + "\"}");
@@ -348,9 +423,38 @@ int main(int argc, char** argv) {
             std::string cand;
             if (find_str("sdp", sdp)) {
                 if (callee) {
+                    // The answerer learns the OFFERER's ICE credentials
+                    // before it opens its own ICE transport, so libjuice
+                    // puts this agent in CONTROLLED (RFC 8445 §6.1.2).
+                    //
+                    // The credentials have to reach the ICE agent BEFORE
+                    // candidate gathering starts, and gathering starts in
+                    // `open()`.  `set_remote_ice()` therefore runs FIRST,
+                    // before `pre_open()`: at that point the transport
+                    // does not exist yet, so the engine parks the block
+                    // and applies it the moment the transport is created
+                    // -- still before `open()`.
+                    //
+                    // Calling it after `pre_open()` used to work only by
+                    // accident: `pre_open()` does not gather, but the
+                    // ordering still left the block applied to an agent
+                    // that had already fixed its role, so both sides
+                    // gathered as CONTROLLING and libjuice logged
+                    // "ICE role conflict (both controlling)".
+                    const std::string ice_block = extract_ice_block(sdp);
+                    if (!ice_block.empty() && !ice_opened) {
+                        if (!engine.set_remote_ice(ice_block) ||
+                            engine.pre_open() != 0 ||
+                            engine.open() != 0) {
+                            std::fprintf(stderr, "[dce] the engine would not open\n");
+                            return;
+                        }
+                        ice_opened = true;
+                    }
                     const auto answer = engine.process_remote_sdp(sdp);
                     if (answer) {
                         send_line("{\"type\":\"answer\",\"sdp\":\"" + json_escape(*answer) + "\"}");
+                        auto* ice = ice_of();
                         ice->wait_for_gathering(5000);
                         for (const auto& c : ice->gathered_local_candidates()) {
                             send_line("{\"type\":\"candidate\",\"candidate\":\"" +
@@ -363,7 +467,8 @@ int main(int argc, char** argv) {
             } else if (find_str("candidate", cand)) {
                 std::string v = cand;
                 if (v.rfind("a=", 0) != 0) v = "a=" + v;
-                ice->add_remote_candidate(v);
+                auto* ice = ice_of();
+                if (ice) ice->add_remote_candidate(v);
             }
         }
     });

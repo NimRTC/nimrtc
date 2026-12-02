@@ -91,6 +91,18 @@ def main():
             "contract is 48 kHz, so the hardware mic has to be named."
         ),
     )
+    ap.add_argument(
+        "--bind-address",
+        default="",
+        help=(
+            "the address the device machine binds and gathers host candidates "
+            "on.  Empty = every interface, which includes this host's "
+            "physical LAN address -- and the peer can reach THAT directly, "
+            "so a direct pair can be nominated even when the relay is the "
+            "only path the NAT leaves open.  Binding to the WSL vNIC "
+            "(172.25.80.1) leaves the relay as the one usable path."
+        ),
+    )
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -113,10 +125,13 @@ def main():
     ]
     if args.audio_device:
         win_cmd += ["--audio-device", args.audio_device]
+    if args.bind_address:
+        win_cmd += ["--bind-address", args.bind_address]
 
     peer_cmd = [
         "wsl", "-d", "Ubuntu-22.04", "--",
         "ip", "netns", "exec", "peer-nat",
+        "env", f"NIMRTC_ICE_VERBOSE={os.environ.get('NIMRTC_ICE_VERBOSE', '')}",
         PEER_BIN,
         "--role", "callee",
         "--turn-host", RELAY,

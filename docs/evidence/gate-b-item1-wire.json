@@ -1,0 +1,89 @@
+{
+  "record": "nimrtc-gate-b-item1-wire/1",
+  "capture_point": "the root WSL namespace's eth0 (the TURN server's host)",
+  "device_media_to_turn_relay_allocation": 757,
+  "device_media_to_peer_directly": 0,
+  "peer_media_received_from_relay": 0,
+  "peer_media_received_directly_from_device": 0,
+  "forward_chain_before": [
+    "Chain FORWARD (policy ACCEPT 0 packets, 0 bytes)",
+    " pkts bytes target     prot opt in     out     source               destination         ",
+    " 2258  275K DROP       all  --  veth-nat0 eth0    0.0.0.0/0            0.0.0.0/0           ",
+    "    0     0 DROP       all  --  eth0   veth-nat0  0.0.0.0/0            0.0.0.0/0"
+  ],
+  "forward_chain_after": [
+    "Chain FORWARD (policy ACCEPT 0 packets, 0 bytes)",
+    " pkts bytes target     prot opt in     out     source               destination         ",
+    " 2306  280K DROP       all  --  veth-nat0 eth0    0.0.0.0/0            0.0.0.0/0           ",
+    "    0     0 DROP       all  --  eth0   veth-nat0  0.0.0.0/0            0.0.0.0/0"
+  ],
+  "root_eth0_flows": [
+    {
+      "src": "172.25.80.1.56897",
+      "dst": "172.25.91.156.49198",
+      "packets": 757
+    },
+    {
+      "src": "172.25.91.156.49198",
+      "dst": "172.25.80.1.56897",
+      "packets": 46
+    },
+    {
+      "src": "172.25.91.156.49198",
+      "dst": "172.25.80.1.56628",
+      "packets": 21
+    },
+    {
+      "src": "172.25.80.1.5353",
+      "dst": "224.0.0.251.5353",
+      "packets": 3
+    },
+    {
+      "src": "172.25.80.1.137",
+      "dst": "172.25.95.255.137",
+      "packets": 2
+    },
+    {
+      "src": "172.25.91.156.53927",
+      "dst": "185.125.190.58.123",
+      "packets": 1
+    },
+    {
+      "src": "185.125.190.58.123",
+      "dst": "172.25.91.156.53927",
+      "packets": 1
+    }
+  ],
+  "peer_any_flows": [
+    {
+      "src": "10.90.0.2.58834",
+      "dst": "172.25.80.1.56897",
+      "packets": 15
+    },
+    {
+      "src": "10.90.0.2.58834",
+      "dst": "172.25.80.1.56628",
+      "packets": 14
+    },
+    {
+      "src": "10.90.0.2.58834",
+      "dst": "172.25.91.156.49194",
+      "packets": 14
+    },
+    {
+      "src": "10.90.0.2.58834",
+      "dst": "74.125.250.129.3478",
+      "packets": 5
+    },
+    {
+      "src": "10.90.0.2.34316",
+      "dst": "10.255.255.254.53",
+      "packets": 2
+    },
+    {
+      "src": "10.255.255.254.53",
+      "dst": "10.90.0.2.34316",
+      "packets": 2
+    }
+  ]
+}

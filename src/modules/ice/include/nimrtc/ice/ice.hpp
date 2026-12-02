@@ -530,6 +530,21 @@ public:
      *  Empty until the agent nominates one. */
     std::optional<plugins::IceCandidatePair> selected_pair() const noexcept override;
 
+    /** @override plugins::IICETransport
+     *
+     *  Does the live path cross a TURN relay?
+     *
+     *  This is asked of the *path*, not of the pair's labels.  The pair
+     *  can name two "host" ends while the bytes still cross a relay
+     *  allocation -- that is exactly what happens when the peer sends
+     *  its checks through its relay and the agent has not yet learned
+     *  the peer's candidate list, so the relay's address becomes a
+     *  peer-reflexive candidate and outranks the relay pair.
+     *
+     *  libjuice answers from the entry that actually carries the
+     *  traffic, so this agrees with where the media goes. */
+    bool selected_path_is_relayed() const noexcept override;
+
     /** Trigger a fresh gathering round. open() calls this automatically. */
     plugins::Status gather_candidates() noexcept;
 

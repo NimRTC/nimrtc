@@ -76,10 +76,175 @@ if(NOT DEFINED NIMRTC_CERT_DST)
         "NimRTCStageCerts.cmake: NIMRTC_CERT_DST is required")
 endif()
 
+# The pair's file names.  This has to be set **before** the check-only
+# block below, which iterates over it -- an empty list there would make
+# the loop body never run, and the probe would report "already staged"
+# for every destination, including one that holds nothing at all.
 set(_nimrtc_cert_names server-ecc.pem ecc-key.pem)
+
+# Check-only mode: report whether the destination already holds the
+# current pair, and exit.  It stages nothing and takes no lock, so it
+# is safe to call while another process holds the publication lock --
+# which is exactly what the lock-wait loop below needs.  Exit code 0
+# means "already staged", non-zero means "not staged".
+if(NIMRTC_STAGE_CHECK_ONLY)
+    set(_nimrtc_check_dir "${NIMRTC_CERT_DST}")
+    if(IS_SYMLINK "${NIMRTC_CERT_DST}")
+        file(READ_SYMLINK "${NIMRTC_CERT_DST}" _nimrtc_check_target)
+        if(IS_ABSOLUTE "${_nimrtc_check_target}")
+            set(_nimrtc_check_dir "${_nimrtc_check_target}")
+        else()
+            get_filename_component(_nimrtc_check_parent "${NIMRTC_CERT_DST}" DIRECTORY)
+            set(_nimrtc_check_dir "${_nimrtc_check_parent}/${_nimrtc_check_target}")
+        endif()
+    endif()
+    foreach(_name IN LISTS _nimrtc_cert_names)
+        if(NOT EXISTS "${NIMRTC_CERT_SRC}/${_name}" OR
+           NOT EXISTS "${_nimrtc_check_dir}/${_name}")
+            message(FATAL_ERROR
+                "NimRTCStageCerts.cmake: ${NIMRTC_CERT_DST} does not hold "
+                "the current pair.")
+        endif()
+        # `file(SHA256)` hard-errors on a missing file (it has no
+        # RESULT_VARIABLE), and a concurrent publication can reclaim the
+        # generation directory mid-read.  `cmake -E sha256sum` exits
+        # non-zero instead, so the digest is read through it.
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E sha256sum
+                    "${NIMRTC_CERT_SRC}/${_name}"
+            OUTPUT_VARIABLE _nimrtc_check_src
+            RESULT_VARIABLE _nimrtc_check_src_rc
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E sha256sum
+                    "${_nimrtc_check_dir}/${_name}"
+            OUTPUT_VARIABLE _nimrtc_check_live
+            RESULT_VARIABLE _nimrtc_check_live_rc
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        # Only the digest is compared: `cmake -E sha256sum` prints
+        # "<digest>  <path>", and the paths are never the same.
+        string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_check_src_hash
+               "${_nimrtc_check_src}")
+        string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_check_live_hash
+               "${_nimrtc_check_live}")
+        if(NOT _nimrtc_check_src_rc EQUAL 0 OR
+           NOT _nimrtc_check_live_rc EQUAL 0 OR
+           NOT _nimrtc_check_src_hash STREQUAL _nimrtc_check_live_hash OR
+           NOT _nimrtc_check_src_hash)
+            message(FATAL_ERROR
+                "NimRTCStageCerts.cmake: ${NIMRTC_CERT_DST} does not hold "
+                "the current pair.")
+        endif()
+    endforeach()
+    message(STATUS
+        "NimRTCStageCerts.cmake: ${NIMRTC_CERT_DST} holds the current pair.")
+    return()
+endif()
 
 get_filename_component(_nimrtc_dst_parent "${NIMRTC_CERT_DST}" DIRECTORY)
 file(MAKE_DIRECTORY "${_nimrtc_dst_parent}")
+
+# ---------------------------------------------------------------------------
+# Fast path: is the destination already the pair we are about to stage?
+#
+# The test tree stages the **same** wolfssl pair into the **same**
+# destination directory from ~26 POST_BUILD rules (and every module test
+# tree does the same), so a build runs this script ~100+ times.  Every one
+# of those runs publishes the *same* bytes, so all but the first are
+# no-ops -- but the current shape does not know that: every run copies,
+# then queues on the publication lock, and publishes again.
+#
+# That queue is the tail of the build.  The lock is held for the whole
+# publication, so the last run waits for every run ahead of it; with the
+# full test tree on a loaded CI runner the tail exceeds the lock's
+# 120-second timeout and the build dies with "could not acquire the
+# pair lock" -- a failure that names the lock, not the certificate.
+# That is the `windows / fast` failure on 2026-12-02.
+#
+# So: compare the destination with the source *before* taking the lock.
+# If they already match byte for byte, the pair is published and there
+# is nothing to do.  The check is a plain file read, so it is safe to
+# run without the lock -- and a concurrent reader is unaffected, because
+# the destination is only ever replaced atomically.
+#
+# The comparison has to follow the destination when it is a symlink to
+# a generation directory: the pair lives *there*, not in the link's
+# parent.
+# ---------------------------------------------------------------------------
+set(_nimrtc_live_dir "${NIMRTC_CERT_DST}")
+if(IS_SYMLINK "${NIMRTC_CERT_DST}")
+    file(READ_SYMLINK "${NIMRTC_CERT_DST}" _nimrtc_live_target)
+    if(IS_ABSOLUTE "${_nimrtc_live_target}")
+        set(_nimrtc_live_dir "${_nimrtc_live_target}")
+    else()
+        set(_nimrtc_live_dir "${_nimrtc_dst_parent}/${_nimrtc_live_target}")
+    endif()
+endif()
+
+set(_nimrtc_already_staged TRUE)
+foreach(_name IN LISTS _nimrtc_cert_names)
+    set(_nimrtc_src "${NIMRTC_CERT_SRC}/${_name}")
+    set(_nimrtc_live "${_nimrtc_live_dir}/${_name}")
+    if(NOT EXISTS "${_nimrtc_src}")
+        # The source is missing: fall through to the main path, which
+        # reports it by name.  Skipping the check here must not turn a
+        # missing certificate into a silent success.
+        set(_nimrtc_already_staged FALSE)
+        break()
+    endif()
+    if(NOT EXISTS "${_nimrtc_live}")
+        set(_nimrtc_already_staged FALSE)
+        break()
+    endif()
+    # The destination can be replaced by a concurrent publication
+    # between the existence check and the read -- the generation
+    # directory it points at is reclaimed the moment the next link goes
+    # live.  A file that vanished mid-check means "not staged", not
+    # "the build is broken", so the read must not be fatal.
+    #
+    # `file(SHA256)` cannot express that: it hard-errors on a missing
+    # file (there is no RESULT_VARIABLE).  `cmake -E sha256sum` does
+    # neither -- it prints the digest and exits non-zero when the file
+    # is gone -- so the digest is read through an `execute_process`.
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E sha256sum "${_nimrtc_src}"
+        OUTPUT_VARIABLE _nimrtc_src_digest
+        RESULT_VARIABLE _nimrtc_src_rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E sha256sum "${_nimrtc_live}"
+        OUTPUT_VARIABLE _nimrtc_live_digest
+        RESULT_VARIABLE _nimrtc_live_rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    # `cmake -E sha256sum` prints "<digest>  <path>", so the output is
+    # split on whitespace and only the first field -- the digest -- is
+    # compared.  Comparing the whole line would compare the *paths* as
+    # well, and the source and the live copy never share a path.
+    string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_src_hash
+           "${_nimrtc_src_digest}")
+    string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_live_hash
+           "${_nimrtc_live_digest}")
+    if(NOT _nimrtc_src_rc EQUAL 0 OR NOT _nimrtc_live_rc EQUAL 0 OR
+       NOT _nimrtc_src_hash STREQUAL _nimrtc_live_hash OR
+       NOT _nimrtc_src_hash)
+        set(_nimrtc_already_staged FALSE)
+        break()
+    endif()
+endforeach()
+
+if(_nimrtc_already_staged)
+    # The pair is already published and current.  Say so and stop: no
+    # copy, no lock, no publication -- so this run cannot delay the
+    # runs behind it.
+    message(STATUS
+        "NimRTCStageCerts.cmake: ${NIMRTC_CERT_DST} already holds the "
+        "current pair; nothing to stage.")
+    return()
+endif()
 
 # A per-invocation tag.  `string(RANDOM)` is seeded per `cmake` process,
 # so two concurrent invocations do not pick the same tag.
@@ -122,24 +287,86 @@ endforeach()
 # only the final link replacement needs to be exclusive.  GUARD PROCESS
 # keeps the lock for the life of this `cmake -P` process, so a
 # FATAL_ERROR below releases it too.
+#
+# The wait has to cover the **queue**, not one publication: every test
+# target in the tree stages the same pair into the same directory, so
+# the runs line up.  The old 120-second single shot was shorter than
+# that queue on a loaded CI runner, and the build died with "could not
+# acquire the pair lock" -- naming the lock instead of the cause.
+#
+# So the lock is taken with a short timeout and *retried*, for as long
+# as the queue can plausibly be.  A run that cannot get the lock in
+# time does not fail the build outright: it re-checks whether the pair
+# has meanwhile been published by the run ahead of it, and only fails
+# if the destination is still stale.
 set(_nimrtc_pair_lock "${_nimrtc_dst_parent}/.certs-pair.lock")
-file(LOCK "${_nimrtc_pair_lock}" GUARD PROCESS TIMEOUT 120
-     RESULT_VARIABLE _nimrtc_lock_rc)
+set(_nimrtc_lock_deadline 600)
+set(_nimrtc_lock_waited 0)
+set(_nimrtc_lock_rc "")
+while(_nimrtc_lock_waited LESS _nimrtc_lock_deadline)
+    file(LOCK "${_nimrtc_pair_lock}" GUARD PROCESS TIMEOUT 30
+         RESULT_VARIABLE _nimrtc_lock_rc)
+    if(_nimrtc_lock_rc STREQUAL "0")
+        break()
+    endif()
+    # Someone else is publishing.  If what they publish is what we
+    # would have published, the wait is over -- the pair is current.
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}"
+            "-DNIMRTC_CERT_SRC=${NIMRTC_CERT_SRC}"
+            "-DNIMRTC_CERT_DST=${NIMRTC_CERT_DST}"
+            "-DNIMRTC_STAGE_CHECK_ONLY=1"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/NimRTCStageCerts.cmake"
+        RESULT_VARIABLE _nimrtc_probe_rc
+        OUTPUT_QUIET
+        ERROR_QUIET)
+    if(_nimrtc_probe_rc EQUAL 0)
+        message(STATUS
+            "NimRTCStageCerts.cmake: ${NIMRTC_CERT_DST} was published by "
+            "another run while this one waited for the lock.")
+        return()
+    endif()
+    math(EXPR _nimrtc_lock_waited "${_nimrtc_lock_waited} + 30")
+endwhile()
+
 if(NOT _nimrtc_lock_rc STREQUAL "0")
     file(REMOVE_RECURSE "${_nimrtc_gen_dir}")
     message(FATAL_ERROR
         "NimRTCStageCerts.cmake: could not acquire the pair lock "
-        "${_nimrtc_pair_lock} (${_nimrtc_lock_rc})")
+        "${_nimrtc_pair_lock} within ${_nimrtc_lock_deadline}s "
+        "(${_nimrtc_lock_rc})")
 endif()
 
 # Try the atomic pair publication first.  The link target is **relative**
 # (just the generation directory's name): on Windows, replacing a
 # symlink whose target is an absolute path is refused with "access
 # denied", while a relative target can be renamed over atomically.
-file(RELATIVE_PATH _nimrtc_gen_name "${_nimrtc_dst_parent}" "${_nimrtc_gen_dir}")
-file(CREATE_LINK "${_nimrtc_gen_name}"
-     "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}"
-     SYMBOLIC RESULT _nimrtc_link_rc)
+#
+# Windows is excluded from this path entirely.  There, renaming one
+# **directory symlink** over another is refused as well, and the
+# fallbacks that get around it -- remove the old link and link again,
+# or move the destination aside -- leave a window in which the
+# destination is *absent*.  A reader looking at it in that window sees
+# the pair missing, which is exactly what this helper exists to
+# prevent.
+#
+# So on Windows the pair is published one file at a time, each rename
+# atomic, into a stable real directory.  A reader sees the old file or
+# the new one, never a missing one.  The cost is that the pair can be
+# torn if the source rotates mid-staging -- the documented limitation
+# of the per-file path.
+#
+# POSIX keeps the stronger guarantee: one rename publishes the whole
+# pair, so a reader sees the complete old pair or the complete new one.
+if(WIN32)
+    set(_nimrtc_link_rc "unsupported on Windows")
+    set(_nimrtc_use_per_file TRUE)
+else()
+    file(RELATIVE_PATH _nimrtc_gen_name "${_nimrtc_dst_parent}" "${_nimrtc_gen_dir}")
+    file(CREATE_LINK "${_nimrtc_gen_name}"
+         "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}"
+         SYMBOLIC RESULT _nimrtc_link_rc)
+endif()
 
 if(_nimrtc_link_rc STREQUAL "0")
     # Remember the previous generation so it can be removed after the
@@ -162,25 +389,18 @@ if(_nimrtc_link_rc STREQUAL "0")
             file(REMOVE "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}")
         endif()
     elseif(EXISTS "${NIMRTC_CERT_DST}")
-        # Legacy real directory from an earlier build.  Move it aside
-        # first so the final rename can put the link in place.  The old
-        # directory is removed once the new link is live.
-        file(RENAME "${NIMRTC_CERT_DST}"
-             "${_nimrtc_dst_parent}/.certs-legacy-${_nimrtc_cert_tag}"
-             RESULT _nimrtc_legacy_rc)
-        if(NOT _nimrtc_legacy_rc STREQUAL "0")
-            file(REMOVE_RECURSE "${_nimrtc_gen_dir}")
-            file(REMOVE "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}")
-            message(FATAL_ERROR
-                "NimRTCStageCerts.cmake: could not move the legacy "
-                "directory ${NIMRTC_CERT_DST} aside (${_nimrtc_legacy_rc})")
-        endif()
-        file(RENAME "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}"
-             "${NIMRTC_CERT_DST}" RESULT _nimrtc_publish_rc)
-        if(_nimrtc_publish_rc STREQUAL "0")
-            file(REMOVE_RECURSE
-                 "${_nimrtc_dst_parent}/.certs-legacy-${_nimrtc_cert_tag}")
-        endif()
+        # The destination is a **real directory** -- a tree from an
+        # earlier build, or a tree that has not published a link yet.
+        # It must not be moved aside to make room for the link: that
+        # renames the destination out of the way, so a reader looking at
+        # it during the swap sees it *gone*.  That is the window this
+        # helper exists to close.
+        #
+        # So the pair is renamed straight into the directory, one file
+        # at a time, each rename atomic.  A reader sees the old file or
+        # the new one, never a missing one.
+        set(_nimrtc_use_per_file TRUE)
+        file(REMOVE "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}")
     else()
 
         file(RENAME "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}"
@@ -219,10 +439,36 @@ if(_nimrtc_use_per_file OR NOT _nimrtc_link_rc STREQUAL "0")
         "(symlink unavailable or could not be replaced). A concurrent "
         "reader cannot see a missing or half-written file, but could "
         "see a mixed cert/key pair if the source rotates while staging.")
-    file(MAKE_DIRECTORY "${NIMRTC_CERT_DST}")
+    # Where do the files go?
+    #
+    # * The destination is a **symlink** to a generation directory: the
+    #   pair lives in that directory, and the files are renamed into it
+    #   **through** the link.  The link itself is never removed, so a
+    #   reader holding the destination never finds it gone.
+    # * The destination is a **real directory**: the files are renamed
+    #   straight into it.
+    # * The destination does not exist yet: it is created.
+    #
+    # `file(MAKE_DIRECTORY)` is not used on the symlink case: it
+    # refuses to touch a path that is a symlink to a directory ("File
+    # exists"), and that refusal would turn the fallback into a hard
+    # error on the very path it exists to serve.
+    set(_nimrtc_write_dir "${NIMRTC_CERT_DST}")
+    if(IS_SYMLINK "${NIMRTC_CERT_DST}")
+        file(READ_SYMLINK "${NIMRTC_CERT_DST}" _nimrtc_write_target)
+        if(IS_ABSOLUTE "${_nimrtc_write_target}")
+            set(_nimrtc_write_dir "${_nimrtc_write_target}")
+        else()
+            set(_nimrtc_write_dir
+                "${_nimrtc_dst_parent}/${_nimrtc_write_target}")
+        endif()
+    elseif(NOT EXISTS "${NIMRTC_CERT_DST}")
+        file(MAKE_DIRECTORY "${NIMRTC_CERT_DST}")
+    endif()
+
     foreach(_name IN LISTS _nimrtc_cert_names)
         set(_gen "${_nimrtc_gen_dir}/${_name}")
-        set(_dst "${NIMRTC_CERT_DST}/${_name}")
+        set(_dst "${_nimrtc_write_dir}/${_name}")
         execute_process(
             COMMAND "${CMAKE_COMMAND}" -E rename "${_gen}" "${_dst}"
             RESULT_VARIABLE _nimrtc_rename_rc

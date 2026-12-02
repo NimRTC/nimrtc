@@ -27,6 +27,60 @@ if(NOT DEFINED NIMRTC_STAGE_DST)
         "NimRTCStageFile.cmake: NIMRTC_STAGE_DST is required")
 endif()
 
+# ---------------------------------------------------------------------------
+# Fast path: is the destination already the file we are about to stage?
+#
+# The same shape as NimRTCStageCerts.cmake's fast path, and for the same
+# reason: many targets stage the *same* msquic.dll, and every one of
+# those runs used to queue on the publication lock and publish again.
+# The run at the back of the queue waited for every run ahead of it,
+# and a single 120-second shot at the lock was shorter than that queue
+# on a loaded CI runner -- so the build died with "could not acquire
+# the lock", naming the lock instead of the cause.
+#
+# So: if the destination already holds this exact file, there is nothing
+# to stage.  The check is a content comparison done before the lock, so
+# it is safe to run without it; the destination is only ever replaced
+# atomically, so a concurrent reader is unaffected.
+#
+# `cmake -E sha256sum` prints "<digest>  <path>", so only the digest --
+# the first field -- is compared.  The paths are never the same.
+# ---------------------------------------------------------------------------
+set(_nimrtc_live "${NIMRTC_STAGE_DST}")
+if(IS_SYMLINK "${NIMRTC_STAGE_DST}")
+    file(READ_SYMLINK "${NIMRTC_STAGE_DST}" _nimrtc_live_target)
+    if(IS_ABSOLUTE "${_nimrtc_live_target}")
+        set(_nimrtc_live "${_nimrtc_live_target}")
+    else()
+        get_filename_component(_nimrtc_live_parent "${NIMRTC_STAGE_DST}" DIRECTORY)
+        set(_nimrtc_live "${_nimrtc_live_parent}/${_nimrtc_live_target}")
+    endif()
+endif()
+
+if(EXISTS "${_nimrtc_live}")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E sha256sum "${NIMRTC_STAGE_SRC}"
+        OUTPUT_VARIABLE _nimrtc_src_digest
+        RESULT_VARIABLE _nimrtc_src_rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E sha256sum "${_nimrtc_live}"
+        OUTPUT_VARIABLE _nimrtc_live_digest
+        RESULT_VARIABLE _nimrtc_live_rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_src_hash "${_nimrtc_src_digest}")
+    string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_live_hash "${_nimrtc_live_digest}")
+    if(_nimrtc_src_rc EQUAL 0 AND _nimrtc_live_rc EQUAL 0 AND
+       _nimrtc_src_hash AND _nimrtc_src_hash STREQUAL _nimrtc_live_hash)
+        message(STATUS
+            "NimRTCStageFile.cmake: ${NIMRTC_STAGE_DST} already holds the "
+            "current file; nothing to stage.")
+        return()
+    endif()
+endif()
+
 get_filename_component(_nimrtc_file_name "${NIMRTC_STAGE_DST}" NAME)
 get_filename_component(_nimrtc_dst_parent "${NIMRTC_STAGE_DST}" DIRECTORY)
 file(MAKE_DIRECTORY "${_nimrtc_dst_parent}")
@@ -53,20 +107,77 @@ if(NOT _nimrtc_copy_rc EQUAL 0)
 endif()
 
 set(_nimrtc_lock "${_nimrtc_dst_parent}/.stage-${_nimrtc_file_name}.lock")
-file(LOCK "${_nimrtc_lock}" GUARD PROCESS TIMEOUT 120
-     RESULT_VARIABLE _nimrtc_lock_rc)
+# The wait has to cover the **queue**, not one publication: many
+# targets stage the same file, so the runs line up behind the lock.
+# The old single 120-second shot was shorter than that queue on a
+# loaded CI runner, and the build died with "could not acquire the
+# lock" -- naming the lock instead of the cause.  So the lock is
+# retried for as long as the queue can plausibly be.
+set(_nimrtc_lock_deadline 600)
+set(_nimrtc_lock_waited 0)
+set(_nimrtc_lock_rc "")
+while(_nimrtc_lock_waited LESS _nimrtc_lock_deadline)
+    file(LOCK "${_nimrtc_lock}" GUARD PROCESS TIMEOUT 30
+         RESULT_VARIABLE _nimrtc_lock_rc)
+    if(_nimrtc_lock_rc STREQUAL "0")
+        break()
+    endif()
+    # Someone else is publishing.  If what they published is what we
+    # would have published, the wait is over.
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E sha256sum "${NIMRTC_STAGE_SRC}"
+        OUTPUT_VARIABLE _nimrtc_probe_src
+        RESULT_VARIABLE _nimrtc_probe_src_rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E sha256sum "${NIMRTC_STAGE_DST}"
+        OUTPUT_VARIABLE _nimrtc_probe_live
+        RESULT_VARIABLE _nimrtc_probe_live_rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_probe_src_hash
+           "${_nimrtc_probe_src}")
+    string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_probe_live_hash
+           "${_nimrtc_probe_live}")
+    if(_nimrtc_probe_src_rc EQUAL 0 AND _nimrtc_probe_live_rc EQUAL 0 AND
+       _nimrtc_probe_src_hash AND
+       _nimrtc_probe_src_hash STREQUAL _nimrtc_probe_live_hash)
+        message(STATUS
+            "NimRTCStageFile.cmake: ${NIMRTC_STAGE_DST} was published by "
+            "another run while this one waited for the lock.")
+        file(REMOVE "${_nimrtc_scratch}")
+        return()
+    endif()
+    math(EXPR _nimrtc_lock_waited "${_nimrtc_lock_waited} + 30")
+endwhile()
+
 if(NOT _nimrtc_lock_rc STREQUAL "0")
     file(REMOVE "${_nimrtc_scratch}")
     message(FATAL_ERROR
-        "NimRTCStageFile.cmake: could not acquire ${_nimrtc_lock} "
-        "(${_nimrtc_lock_rc})")
+        "NimRTCStageFile.cmake: could not acquire ${_nimrtc_lock} within "
+        "${_nimrtc_lock_deadline}s (${_nimrtc_lock_rc})")
 endif()
 
 get_filename_component(_nimrtc_scratch_name "${_nimrtc_scratch}" NAME)
 set(_nimrtc_link
     "${_nimrtc_dst_parent}/.stage-link-${_nimrtc_file_name}-${_nimrtc_stage_tag}")
-file(CREATE_LINK "${_nimrtc_scratch_name}" "${_nimrtc_link}"
-     SYMBOLIC RESULT _nimrtc_link_rc)
+
+# The symlink path is a POSIX-only refinement here.  On Windows a
+# symlink over an existing file cannot be replaced atomically: the
+# rename is refused, and the workaround -- remove the old link, then
+# link again -- leaves a window in which the destination does not
+# exist.  A reader that opens the file in that window sees it missing.
+#
+# The single-file fallback below already publishes with one atomic
+# rename, which is exactly the guarantee a single file needs.  So
+# Windows goes straight there.
+if(WIN32)
+    set(_nimrtc_link_rc "unsupported on Windows")
+else()
+    file(CREATE_LINK "${_nimrtc_scratch_name}" "${_nimrtc_link}"
+         SYMBOLIC RESULT _nimrtc_link_rc)
+endif()
 
 if(_nimrtc_link_rc STREQUAL "0")
     set(_nimrtc_old_scratch "")
@@ -121,9 +232,17 @@ if(_nimrtc_link_rc STREQUAL "0")
 else()
     # Single-file case: one atomic rename is sufficient.  Readers are
     # never exposed to a torn or partial file here.
-    message(WARNING
-        "NimRTCStageFile.cmake: symbolic links are unavailable "
-        "(${_nimrtc_link_rc}); falling back to a single atomic rename.")
+    if(WIN32)
+        message(STATUS
+            "NimRTCStageFile.cmake: publishing with a single atomic "
+            "rename (this platform cannot replace a symlink "
+            "atomically).")
+    else()
+        message(WARNING
+            "NimRTCStageFile.cmake: symbolic links are unavailable "
+            "(${_nimrtc_link_rc}); falling back to a single atomic "
+            "rename.")
+    endif()
     execute_process(
         COMMAND "${CMAKE_COMMAND}" -E rename "${_nimrtc_scratch}" "${NIMRTC_STAGE_DST}"
         RESULT_VARIABLE _nimrtc_rename_rc

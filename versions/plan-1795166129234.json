@@ -609,10 +609,11 @@
         }
       ],
       "integrationTestDir": "tests/acceptance/v6/",
-      "status": "integrated",
+      "status": "delivered",
       "baseCommit": "8da3f739fe2fab473f58f2b078d43d2eb41c5b07",
       "adopted": true,
-      "adoptedAt": "2026-11-30T04:43:59.949Z"
+      "adoptedAt": "2026-11-30T04:43:59.949Z",
+      "tag": "plan-1795166129234/v6"
     }
   ],
   "status": "confirmed",

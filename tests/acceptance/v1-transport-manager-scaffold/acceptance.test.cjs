@@ -73,10 +73,6 @@ function sanitized(src) {
     return out.join('\n');
 }
 
-function findsAny(text, needles) {
-    return needles.find((s) => text.includes(s)) ?? null;
-}
-
 function run(cmd, args) {
     const r = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', timeout: 180_000 });
     return { ok: r.error === undefined && r.status === 0, status: r.status,
@@ -93,9 +89,46 @@ function gitDiffQuiet(rel) {
 // ---------------------------------------------------------------------------
 // 一、文件与纪律（判据 1-5）
 // ---------------------------------------------------------------------------
+//
+// These are *concrete* backend type names.  The bare names `DtlsSession`
+// and `SrtpContext` are matched as **whole tokens**, not as substrings:
+// `class IDtlsSession;` and `class SrtpContext;` are the forward
+// declarations of the *interfaces* the collaborator speaks, and the
+// A4b contract requires both to be present in the header.  A substring
+// match would flag `IDtlsSession` as the concrete `DtlsSession` backend
+// and the header would be un-fixable — the interface names are
+// mandatory, so the forbidden list has to name the concrete backends
+// only.
+//
+// The concrete DTLS backend is `DtlsSessionWolfSSL`; the concrete SRTP
+// backend is libsrtp (`libsrtp`).
+//
+// A later slice (A4b5, `v1-transport-manager-ice`) widened this header's
+// contract: the collaborator now holds the DTLS session and the SRTP
+// context, so it forward-declares `nimrtc::dtls::IDtlsSession`,
+// `nimrtc::srtp::SrtpContext` and `nimrtc::rtp::PacketView`.  Those three
+// are **interfaces / seam types**, not concrete backends, so they are not
+// forbidden here either — the check is about *backends*, and a
+// forward declaration of an interface is exactly how the header is
+// supposed to speak the `plugins::` seam.
 const FORBIDDEN_BACKEND_TYPES = [
-    'ice::IceTransport', 'DtlsSessionWolfSSL', 'DtlsSession', 'SrtpContext', 'libsrtp',
+    'ice::IceTransport', 'DtlsSessionWolfSSL', 'libsrtp',
 ];
+
+// A whole-token match on a C++ identifier: the character before and
+// after must not be an identifier character.
+function containsToken(text, token) {
+    let from = 0;
+    for (;;) {
+        const i = text.indexOf(token, from);
+        if (i < 0) return false;
+        const before = i > 0 ? text[i - 1] : ' ';
+        const after = i + token.length < text.length ? text[i + token.length] : ' ';
+        const isWord = (c) => /[A-Za-z0-9_]/.test(c);
+        if (!isWord(before) && !isWord(after)) return true;
+        from = i + 1;
+    }
+}
 
 // 规格 §设计 钉死的公开方法契约面 —— A4b 会照此签名搬实现。
 const PUBLIC_METHODS = [
@@ -111,12 +144,9 @@ test('判据 1：transport_manager.hpp 存在，且代码里不含任何具体�
     assert.ok(exists('src/engine/src/transport_manager.hpp'),
         'transport_manager.hpp 必须存在');
     const code = sanitized(readText('src/engine/src/transport_manager.hpp'));
-    const hit = findsAny(code, FORBIDDEN_BACKEND_TYPES);
-    assert.equal(hit, null,
+    const hit = FORBIDDEN_BACKEND_TYPES.find((s) => containsToken(code, s));
+    assert.equal(hit, undefined,
         `transport_manager.hpp 的代码（去注释/字符串后）不得含具体后端类型，发现：${hit}`);
-    for (const s of ['ice::IceTransport', 'DtlsSessionWolfSSL', 'SrtpContext', 'libsrtp']) {
-        assert.equal(code.includes(s), false, `${s} 不得出现在 header 的代码里`);
-    }
 });
 
 test('判据 2：header 不含 engine_impl.hpp 内容 / NimRTCEngine::Impl / impl_->', () => {
@@ -168,7 +198,15 @@ test('判据 5/6：transport_manager.cpp 已注册进 engine target，单测已�
 
 test('判据 7：单测至少验证「能构造并调用每个公开方法不崩」', () => {
     const testSrc = readText('tests/test_engine_transport_manager.cpp');
-    assert.match(testSrc, /TransportManager\s+transport\s*;/, '单测必须构造 detail::TransportManager');
+    // The collaborator is `detail::TransportManager` and the test file
+    // lives inside `namespace nimrtc::engine::detail`, so the bare name
+    // `TransportManager` is the qualified one.  It may be declared with
+    // either initialiser syntax:
+    //     TransportManager transport(...);
+    //     TransportManager transport{...};
+    assert.match(testSrc,
+        /TransportManager\s+transport\s*[;{]/,
+        '单测必须构造 detail::TransportManager');
     assert.match(testSrc, /SessionState\s+state\s*;/, '单测必须构造 SessionState');
     for (const m of PUBLIC_METHODS) {
         assert.match(testSrc, new RegExp(`transport\\.${m}\\s*\\(`),

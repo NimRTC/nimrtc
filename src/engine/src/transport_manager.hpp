@@ -322,7 +322,7 @@ public:
             fail_call_state,
         std::function<void(std::span<const std::uint8_t>)> on_control_bytes) noexcept;
     void maybe_install_srtp_keys(SessionState& state,
-                                 std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
+                                 std::shared_ptr<plugins::IVideoEncoder>& video_codec,
                                  bool is_open_state) noexcept;
     std::uint32_t feed_srtp_inbound(const std::uint8_t* srtp_packet,
                                     std::size_t len) noexcept;

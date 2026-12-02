@@ -131,6 +131,9 @@ A1 与 A2 都改 `src/engine/src/engine_media.cpp` —— **写集重叠**，所
 - **不做**公共头变更 —— `src/engine/include/nimrtc/engine/engine.hpp`
   **一个字都不改**（本片的协作类是**私有的**，与 A3 的 `RtcpProcessor` 一样）。
   若实施中发现必须改公共头，**停下**，写 ADR。
+  **例外（ADR-083）**：审计发现 1 Mbps 硬编码探针无法表达高码率请求，
+  故授权且仅授权 `EngineConfig::video_bitrate_bps` 一个带默认值的字段；
+  判据 14（补）逐行核对 diff，任何其他公共头改动仍为越界。
 - **不做**引入新依赖 —— `RtcpProcessor` 的先例表明协作类不需要多一个依赖。
 
 ## 范围

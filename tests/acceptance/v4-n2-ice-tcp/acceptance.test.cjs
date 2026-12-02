@@ -170,7 +170,12 @@ test('写集边界：规格在树上（用状态读，不绑基点）', () => {
 });
 
 test('写集边界：改动没有跑出写集（用历史读）', () => {
-  const allowed = ["^src/modules/ice/","^src/modules/sdp/src/(parser|munger)\\\\.cpp$"].map((s) => new RegExp(s, 'i'));
+  // The regex is written as a *string* (not a literal), so the escape is
+  // consumed by the string parser exactly once: `\\.` is the regex `\.`,
+  // a literal dot.  Writing `\\\\.` here would make the regex expect a
+  // literal *backslash* before the dot, so the slice's own
+  // `parser.cpp` / `munger.cpp` would be reported as out-of-write-set.
+  const allowed = ["^src/modules/ice/","^src/modules/sdp/src/(parser|munger)\\.cpp$"].map((s) => new RegExp(s, 'i'));
   const violating = [...changedFiles()].filter((f) => {
     if (f.startsWith('src/')) return !allowed.some((re) => re.test(f));
     if (f.startsWith('tests/acceptance/')) return f.split('/')[2] !== ID;

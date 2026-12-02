@@ -67,16 +67,39 @@ plugins::VideoSinkConfig VideoPipeline::resolve_sink_config() const noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// The sequence — the split of `init_video_plugins()`
+// The sequence 鈥?the split of `init_video_plugins()`
 // ---------------------------------------------------------------------------
 
 std::uint32_t VideoPipeline::init() noexcept {
-    // PHASE 1 — create all plugins (order: sink, source, receiver, sender,
+    // PHASE 1 鈥?create all plugins (order: sink, source, receiver, sender,
     // codec).  The 5-step factory dance for each plugin is consolidated
     // into pal::make_plugin() (PAL Slice 1.5); see make_plugin.hpp.
-    // PHASE 2 — wire pipeline callbacks (down below the make_plugin
+    // PHASE 2 鈥?wire pipeline callbacks (down below the make_plugin
     // blocks).  Splitting the function into two phases ensures that by
     // the time any callback fires, every plugin slot is already filled.
+
+    // The latch is cleared HERE, at the entry, and not only in
+    // `shutdown()`.
+    //
+    // `fail()` is a **sticky** latch: it records the first fatal error
+    // and nothing else clears it.  That is right within one `init()`
+    // (the first failure wins and the rest of the sequence is skipped),
+    // but it was wrong across `init()` calls: the engine's `open()` may
+    // be retried after a failed attempt 鈥?`open()` leaves `state_` at
+    // `kConstructed` when it fails, so the retry is allowed 鈥?and the
+    // stale code from the previous attempt was then read as if it were
+    // this attempt's verdict.
+    //
+    // The symptom was a permanently unopenable instance: the second
+    // `open()` rebuilt the capture device (the `shutdown()` in the
+    // failing path had reset the slot, so `init_capture_device()`'s
+    // `!*capture_` guard let it through) and *then* returned the stale
+    // code 鈥?leaking the device it had just opened, because the early
+    // return is not a `fail()` path and so does not run `shutdown()`.
+    //
+    // Clearing the latch here makes each `init()` attempt independent:
+    // a failed attempt leaves nothing behind for the next one.
+    fatal_rc_ = 0;
 
     init_quality_and_feedback();
 
@@ -620,7 +643,13 @@ void VideoPipeline::init_codec() noexcept {
     // The values the capability check (B1) compares against.  They are
     // captured before the config object is moved into the factory,
     // because after the move the config is in a moved-from state.
-    const std::uint32_t want_bitrate_bps = 1'000'000;
+    //
+    // `video_bitrate_bps` (ADR-083) is both the B1 probe and the value
+    // handed to the encoder plugin.  0 keeps the legacy 1 Mbps default,
+    // so hosts that never set the field see unchanged behaviour.
+    const std::uint32_t want_bitrate_bps =
+        config_->video_bitrate_bps != 0 ? config_->video_bitrate_bps
+                                        : 1'000'000;
     const plugins::VideoPixelFormat want_pixel_format =
         plugins::VideoPixelFormat::kI420;
 
@@ -1689,6 +1718,12 @@ plugins::Status VideoPipeline::encode_and_send_frame(
     plugins::EncodedVideoFrame encoded{};
     bool encoded_ok = false;
 
+    // Plan J1: the zero-copy path's own encode cost.  It is measured at
+    // the call site below and recorded with the rest of the stage budget
+    // once the branch is known.  Zero means "the zero-copy path did not
+    // run" (the CPU path measured its own cost instead).
+    std::uint64_t zero_copy_encode_ns = 0;
+
     // ---- The GPU zero-copy path ------------------------------------------
     //
     // A frame whose picture lives in GPU memory can go straight to the
@@ -1722,8 +1757,18 @@ plugins::Status VideoPipeline::encode_and_send_frame(
                                        frame.height,
                                        frame.format);
 
+            // Plan J1: the encode stage's own cost, measured on this path
+            // too.  The CPU path brackets its own `encode()` call; the
+            // zero-copy path must bracket its own, or the hardware path
+            // would look artificially free in the stage budget (the
+            // comment below used to claim exactly that measurement while
+            // recording a hardcoded 0).
+            const auto zc_enc_start = std::chrono::steady_clock::now();
             const plugins::Status zc_rc =
                 (*encoder_)->encode_zero_copy(gpu, encoded);
+            zero_copy_encode_ns = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - zc_enc_start).count());
             if (zc_rc == plugins::kOk) {
                 encoded_ok = true;
                 ++state_->video_zero_copy_frames;
@@ -1871,11 +1916,15 @@ plugins::Status VideoPipeline::encode_and_send_frame(
         }
     } else {
         // The zero-copy path: the codec consumed a native GPU handle, so
-        // there was no staging copy — but the *encode* still costs time,
+        // there was no staging copy 鈥?but the *encode* still costs time,
         // and the budget is about the whole stage.  Measure it here too,
         // or the hardware path would look artificially free.
-        state_->stage_timings.record(Stage::kEncode, 0);
-        // Plan C3: no format work happened at all on this path — the
+        //
+        // The measurement was taken at the `encode_zero_copy()` call site
+        // above; it is recorded here because this is where the path is
+        // known to be the zero-copy one.
+        state_->stage_timings.record(Stage::kEncode, zero_copy_encode_ns);
+        // Plan C3: no format work happened at all on this path 鈥?the
         // picture reached the encoder as the native surface the device
         // produced.
         ++state_->video_format_zero_copy;

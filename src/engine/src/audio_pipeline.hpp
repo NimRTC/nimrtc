@@ -279,6 +279,46 @@ public:
     void init_audio_modules() noexcept;
 
     /**
+     * @brief Tear the audio plane down.
+     *
+     * The counterpart of `init_audio_modules()`, and the audio side's
+     * answer to `VideoPipeline::shutdown()`.
+     *
+     * ## Why it exists
+     *
+     * The video plane has always had a `shutdown()`: it closes every
+     * plugin it opened and clears the per-session strings, so a
+     * re-`open()` starts from a clean slate.  The audio plane had **no**
+     * counterpart — the engine's `close()` released the audio plugins
+     * one by one, from the engine's own members, and the audio
+     * collaborator was left holding its slots.
+     *
+     * Two things went wrong because of that:
+     *
+     *   1. The **concrete 3A fallback** (`audio3a::NullAudio3A`) is
+     *      created by `init_audio_modules()` and owned by *this*
+     *      collaborator, but the engine holds a second reference to it
+     *      (`Impl::audio3a_concrete`, type-erased as
+     *      `std::shared_ptr<void>`).  The engine's `close()` reset that
+     *      second reference, which dropped the engine's handle but left
+     *      the collaborator's — so the object **outlived the session
+     *      that created it**: after `close()`, the fallback was still
+     *      alive and still `init()`-ed.
+     *   2. The audio plugins the collaborator opened were closed by the
+     *      engine, not by the collaborator, so the two halves of the
+     *      teardown lived in different places and could drift.
+     *
+     * This method is the single owner of the audio plane's teardown:
+     * it closes the plugins the collaborator opened and releases the
+     * concrete fallback, so the next `init_audio_modules()` starts
+     * from a clean slate.
+     *
+     * It is idempotent: closing twice is harmless (the slots are
+     * cleared on the first pass).
+     */
+    void shutdown() noexcept;
+
+    /**
      * @brief Feed one block of captured PCM onto the outbound audio path.
      *
      * The whole capture → 3A → accumulate → encode → RTP → SRTP →

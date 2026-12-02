@@ -1842,7 +1842,7 @@ int TransportManager::drain_dtls(
 }
 
 void TransportManager::maybe_install_srtp_keys(
-    SessionState& state, std::shared_ptr<plugins::IVideoEncoder>& video_encoder,
+    SessionState& state, std::shared_ptr<plugins::IVideoEncoder>& video_codec,
     bool is_open_state) noexcept {
     // Idempotency: only install once per DTLS connection.
     if (security_state().srtp_installed) {
@@ -2022,8 +2022,8 @@ void TransportManager::maybe_install_srtp_keys(
     //
     // `force_keyframe()` is the same door an inbound PLI uses, so the
     // encoder's own policy (the key-frame storm limiter) still applies.
-    if (video_encoder) {
-        (void)video_encoder->force_keyframe();
+    if (video_codec) {
+        (void)video_codec->force_keyframe();
         log.info("engine[dtls→srtp]: armed the video encoder for an IDR — "
                  "the first frame on the wire will carry the parameter sets");
     }

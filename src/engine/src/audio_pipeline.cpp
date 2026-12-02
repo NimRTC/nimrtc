@@ -1167,4 +1167,81 @@ void AudioPipeline::append_audio_stream_stats(
     }
 }
 
+// ---------------------------------------------------------------------------
+// The teardown
+// ---------------------------------------------------------------------------
+
+void AudioPipeline::shutdown() noexcept {
+    // The audio plane's counterpart of `VideoPipeline::shutdown()`.
+    //
+    // The pattern is the same one the video plane uses: close every
+    // plugin this collaborator opened, then clear the slots, so a
+    // re-`init_audio_modules()` starts from a clean slate.
+    //
+    // The slots are **borrowed** pointers to the engine's own
+    // `unique_ptr`s — closing through them writes the engine's members
+    // back (that is the whole point of the borrow), so the engine's
+    // `close()` and this method converge on the same state.
+    auto close_all = [](auto& p) {
+        if (p) p->close();
+        p.reset();
+    };
+
+    if (audio3a_)      close_all(*audio3a_);
+    if (codec_)        close_all(*codec_);
+    if (audio_receiver_) close_all(*audio_receiver_);
+    if (bwe_)          close_all(*bwe_);
+    if (scheduler_)    close_all(*scheduler_);
+
+    // The **concrete 3A fallback** is released here, and this is the
+    // point of the method.
+    //
+    // The fallback is created by `init_audio_modules()` and owned by
+    // *this* collaborator.  The engine holds a second reference to the
+    // same object (`Impl::audio3a_concrete`, type-erased as
+    // `std::shared_ptr<void>`) — the engine's `close()` reset that
+    // second reference, which dropped the engine's handle but left
+    // this one.
+    //
+    // So the object **outlived the session that created it**: after
+    // `close()`, the fallback was still alive, still `init()`-ed, and
+    // still reachable from the collaborator.  A `NullAudio3A` holds no
+    // OS resources, so nothing leaked visibly — but the object was
+    // still a *live* piece of session state when the session was over,
+    // and it is exactly the kind of state that later grows a lifetime
+    // of its own (a real 3A backend would own an APM instance and a
+    // filter chain).
+    //
+    // The next `init_audio_modules()` installs a fresh fallback either
+    // way — the guard there is on the `audio3a_` slot, not on
+    // `concrete_3a_` — so the defect was the *lifetime*, not a stale
+    // object being reused.
+    //
+    // Releasing it here makes the fallback a per-session object, like
+    // every other plugin on this plane.
+    concrete_3a_.reset();
+
+    // The ICE transport must not keep dangling pointers into the
+    // plugins this plane just closed.
+    //
+    // The detachment is guarded by `*ice_t_ != nullptr`: the engine
+    // clears `ice_t_` **before** it calls this method (the transport is
+    // closed by `impl_->session.close()` first), so by the time the
+    // audio plane is torn down there is no transport to detach from.
+    // The live detachment happens earlier, in the engine's
+    // `shutdown_bwe_scheduler()`, while the transport is still alive.
+    //
+    // The guard is kept for the case where the audio plane is torn down
+    // on its own (the unit test drives the collaborator directly), and
+    // it is what makes the method safe to call from either side.
+    if (ice_t_ != nullptr && *ice_t_ != nullptr) {
+        (*ice_t_)->set_bwe(nullptr);
+        (*ice_t_)->set_scheduler(nullptr);
+    }
+
+    // The per-session state that belongs to the audio plane: a
+    // re-`open()` must not report the previous session's numbers.
+    state_.audio_rx_disabled = false;
+}
+
 }  // namespace nimrtc::engine::detail

@@ -32,6 +32,14 @@ A4 拆分序列的第 4 片。A4a（骨架）→ A4b1（门面）→ A4b2（会�
 `impl_` 侧：`xr`（`detail::XrState`）、`feedback`（`detail::FeedbackState`）、
 `video_state`（`detail::VideoState`）。
 
+> **A3 之后的修订（2026-11-30 起生效）**：本节所说的 `xr`（`detail::XrState`）
+> **已经不存在** —— A3（`v1-rtcp-processor-collaborator`，PR #201）把 XR / TMMBR
+> 状态整体搬进了 RTCP 平面协作者 `RtcpProcessor`，`src/engine/src/engine_xr_state.hpp`
+> 被删除。本片的节奏逻辑只需要 `XrState` 里的**一个**字段
+> （`peer_tmmbr_limit_bps`），所以这个接缝在 A3 之后收窄成了一个**纯标量**
+> `std::uint32_t peer_tmmbr_limit_bps`。下文凡出现 `detail::XrState& xr`，
+> 一律按这个标量理解。详见 §实施发现。
+
 **裁决（owner 已定）**：`xr` / `video_state` **不搬**，留在 `Impl`。
 但初稿说的「通过 A4b1 的访问器模式加可写引用访问器」是**错的**——
 `TransportManager` 的 pimpl 只持有 `dtls` / `srtp` / `session` / `security` / `feedback`
@@ -41,6 +49,7 @@ A4 拆分序列的第 4 片。A4a（骨架）→ A4b1（门面）→ A4b2（会�
 
 - `xr` / `video_state` 里的相关部分**按参数传入**，
   **不改** `TransportManager` 的注入构造（A4b1 已冻结五个引用）。
+  （A3 之后 `xr` 的那一个字段是一个**纯标量** `peer_tmmbr_limit_bps`。）
 - 但**不是**把整个 `detail::VideoState&` 传进去 ——
   `VideoState` 经 `src/engine/src/video_stats_bridge.hpp` 牵出 `NIMRTC_HAS_VIDEO_STATS` 条件编译，
   两个 TU 布局不同（ADR-080 的 ODR 病灶）。
@@ -88,7 +97,8 @@ A4 拆分序列的第 4 片。A4a（骨架）→ A4b1（门面）→ A4b2（会�
 只读参考：
 
 - 只读 `src/engine/src/engine_transport.cpp` —— **搬移来源**（只看这 3 个函数体）
-- 只读 `src/engine/src/engine_xr_state.hpp` —— `detail::XrState`（无条件编译）
+- 只读 `src/engine/src/rtcp_processor.hpp` —— **A3 之后** XR / TMMBR 状态的 owner
+  （`RtcpProcessor::peer_tmmbr_limit_bps()`；原 `engine_xr_state.hpp` 已被 A3 删除）
 - 只读 `src/engine/src/engine_video_state.hpp` —— `detail::VideoState` 的字段来源（**只读字段，不整类型传参**）
 - 只读 `src/engine/src/engine_feedback_state.hpp` —— `detail::FeedbackState`
 - 只读 `src/engine/src/video_stream_set.hpp` —— `detail::VideoStreamSet`（无条件编译）
@@ -115,9 +125,11 @@ A4 拆分序列的第 4 片。A4a（骨架）→ A4b1（门面）→ A4b2（会�
 
 ```cpp
 // src/engine/src/engine_transport.cpp（搬后）
+// A3 之后：peer TMMBR 限速从 RTCP 平面协作者读出（标量），不再是 impl_->xr。
 void NimRTCEngine::update_pacing_rates() noexcept {
     impl_->transport_manager.update_pacing_rates(
-        config_, scheduler_, bwe_, audio_bitrate_current_bps_, impl_->xr);
+        config_, scheduler_, bwe_, audio_bitrate_current_bps_,
+        impl_->rtcp.peer_tmmbr_limit_bps());
 }
 
 void NimRTCEngine::feed_video_measured_bitrate() noexcept {
@@ -130,7 +142,7 @@ void NimRTCEngine::feed_video_measured_bitrate() noexcept {
 
 void NimRTCEngine::compute_video_stream_shares(std::uint32_t estimate) noexcept {
     impl_->transport_manager.compute_video_stream_shares(
-        estimate, config_, video_codec_, impl_->xr,
+        estimate, config_, video_codec_, impl_->rtcp.peer_tmmbr_limit_bps(),
         impl_->video_state.video_streams);
 }
 ```
@@ -141,16 +153,18 @@ void NimRTCEngine::compute_video_stream_shares(std::uint32_t estimate) noexcept 
 // src/engine/src/transport_manager.hpp
 // 需要 include 上面「只读参考」里列出的插件接口头
 // （bwe / scheduler / video_codec / video_bitrate_controller）
-// 与 src/engine/src/engine_xr_state.hpp、src/engine/src/video_stream_set.hpp、
+// 与 src/engine/src/video_stream_set.hpp、
 // src/engine/src/engine_rate_window.hpp
-// —— 插件接口是纯接口；这三个 state 头**都没有条件编译**。
+// —— 插件接口是纯接口；这两个 state 头**都没有条件编译**。
 
+// A3 之后：XR / TMMBR 状态在 RtcpProcessor 里，本接缝只收它需要的
+// 那**一个**字段（纯标量），不再跨 TU 传整个状态对象。
 void update_pacing_rates(
     const EngineConfig& config,
     std::unique_ptr<plugins::IScheduler>& scheduler,
     std::unique_ptr<plugins::IBwe>& bwe,
     int audio_bitrate_current_bps,
-    detail::XrState& xr) noexcept;
+    std::uint32_t peer_tmmbr_limit_bps) noexcept;
 
 void feed_video_measured_bitrate(
     std::unique_ptr<plugins::IVideoBitrateController>& controller,
@@ -162,7 +176,7 @@ void compute_video_stream_shares(
     std::uint32_t estimate,
     const EngineConfig& config,
     std::unique_ptr<plugins::IVideoCodec>& video_codec,
-    detail::XrState& xr,
+    std::uint32_t peer_tmmbr_limit_bps,
     detail::VideoStreamSet& video_streams) noexcept;
 ```
 
@@ -273,4 +287,62 @@ int resolve_audio_bitrate_ceiling(const EngineConfig& config) noexcept;
 
 ## 实施发现
 
-（实施结束时填写）
+### 一、依赖事实的修正
+
+初稿称「这 3 个函数用到的 `impl_` 字段只有 `xr` / `feedback` / `video_state`」——
+**不完整**。实测它们还用了 `NimRTCEngine` 的**成员**（不在 `Impl` 里）：
+`config_` / `scheduler_` / `bwe_` / `audio_bitrate_current_bps_` /
+`video_bitrate_controller_` / `video_codec_` / `resolve_audio_bitrate_ceiling()`。
+
+**裁决**：引擎成员**一律按参数传入**（与 A4b2 / A4b3 一致），
+**不加**可写引用访问器 —— A4b1 已冻结 `TransportManager` 的五个注入引用
+（`dtls` / `srtp` / `session` / `security` / `feedback`），加 `xr` / `video_state`
+就要改那条已冻结的构造契约。
+
+### 二、ADR-080 的收窄方案（`VideoState` → 无条件编译的字段）
+
+`detail::VideoState` 经 `src/engine/src/video_stats_bridge.hpp` 牵出
+`NIMRTC_HAS_VIDEO_STATS` 条件编译 → 两个 TU 布局不同 → 跨 TU 传 `VideoState&`
+是 ODR 违规（ADR-080 的病灶）。所以本片的 `TransportManager` 契约面**不** include
+`engine_video_state.hpp`，改收**收窄后的字段**：
+`detail::VideoStreamSet&` + `video_bytes_sent` + `detail::RateWindow&`
+（这三个类型已逐个核查**无条件编译**，含传递依赖）。
+配套地，`src/engine/CMakeLists.txt` 的 `NIMRTC_HAS_VIDEO_STATS=1` 由 `PRIVATE`
+改 `PUBLIC`（兜底）。
+
+### 三、`resolve_audio_bitrate_ceiling()` 抽成自由函数
+
+原实现在 `src/engine/src/engine_media.cpp`（引擎私有方法）。本片把它抽成
+自由函数 `src/engine/src/engine_audio_bitrate_ceiling.{hpp,cpp}`，
+由引擎侧与 `TransportManager` 侧**共用单一实现**，杜绝两边漂移。
+
+### 四、A3 取代了 `detail::XrState&` 这个接缝（2026-11-30）
+
+本片的初稿把 peer TMMBR 限速的接缝写成 `detail::XrState& xr`。
+**A3**（`v1-rtcp-processor-collaborator`，PR #201，2026-11-30）把 XR / TMMBR
+状态整体搬进了 RTCP 平面协作者 `RtcpProcessor`，并**删除**了
+`src/engine/src/engine_xr_state.hpp`。实测本片的节奏逻辑**只需要** `XrState`
+里的**一个**字段（`peer_tmmbr_limit_bps` —— 原 commit `0ab0124b` 的
+`transport_manager.cpp` 里对 `xr.` 的唯一一处访问）。
+
+所以 A3 之后这个接缝收窄成**纯标量**：
+
+```cpp
+void update_pacing_rates(..., std::uint32_t peer_tmmbr_limit_bps) noexcept;
+void compute_video_stream_shares(..., std::uint32_t peer_tmmbr_limit_bps,
+                                 detail::VideoStreamSet& video_streams) noexcept;
+```
+
+引擎侧转发桩相应地从 `impl_->rtcp.peer_tmmbr_limit_bps()` 取值。
+
+**为什么不把 `XrState` 恢复成一个独立 owner**：那会把同一个协议的 XR / TMMBR
+状态劈成两个 owner —— 正是 A3 要消除的缺陷；而 A3 的验收套件
+（`tests/acceptance/v1-rtcp-processor-collaborator`，**在 CI 里跑**）判据 6
+断言 `src/engine/src/engine_xr_state.hpp` **不存在**。
+本片的验收断言因此跟着实现走（`NARROWED_PARAMS` 认标量，不认 `XrState&`）。
+
+### 五、调试代码残留的清理
+
+首轮实现留下的 `[dbg-tm]` / `[dbg]` 标记与 `fprintf` 探针（`transport_manager.cpp`
+9 处 + 测试文件 5 处）已全部清掉 —— 调试代码进版本库就是噪声，而且每次跑都往
+stderr 喷探针。

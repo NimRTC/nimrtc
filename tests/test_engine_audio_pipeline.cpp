@@ -1354,4 +1354,82 @@ TEST_F(AudioPipelineTest, AppendStatsPublishesTheInboundSourceCounters) {
     EXPECT_EQ(s.bytes_received, 100u);
 }
 
+// ============================================================================
+// 6. The teardown
+// ============================================================================
+
+TEST_F(AudioPipelineTest, ShutdownReleasesTheConcrete3aFallback) {
+    pipe_.init_audio_modules();
+
+    ASSERT_NE(pipe_.concrete_3a_handle().get(), nullptr)
+        << "with no 3A plugin the concrete fallback is installed";
+
+    pipe_.shutdown();
+
+    EXPECT_EQ(pipe_.concrete_3a_handle().get(), nullptr)
+        << "the concrete 3A fallback must be released with the session";
+}
+
+TEST_F(AudioPipelineTest, ShutdownClosesTheAudioPlugins) {
+    config_.audio_decoder_name = "fake_decoder";
+    config_.audio_receiver_name = "fake_rx";
+    pipe_.init_audio_modules();
+
+    ASSERT_NE(codec_.get(), nullptr);
+    ASSERT_NE(audio_receiver_.get(), nullptr);
+
+    pipe_.shutdown();
+
+    EXPECT_EQ(codec_.get(), nullptr)
+        << "the codec the plane opened must be closed and released";
+    EXPECT_EQ(audio_receiver_.get(), nullptr)
+        << "the receive pipeline the plane opened must be closed and released";
+}
+
+TEST_F(AudioPipelineTest, ShutdownIsIdempotent) {
+    // The receive pipeline stays off: this test is about the teardown,
+    // and an unregistered decoder would report at init() time.
+    config_.audio_decoder_name = "";
+    config_.audio_receiver_name = "";
+    pipe_.init_audio_modules();
+    ASSERT_TRUE(errors_.empty());
+
+    pipe_.shutdown();
+    // A second teardown must be harmless: the engine's `close()` and the
+    // destructor may both run it.
+    pipe_.shutdown();
+
+    EXPECT_EQ(pipe_.concrete_3a_handle().get(), nullptr);
+    EXPECT_TRUE(errors_.empty())
+        << "a repeated teardown must not report anything";
+}
+
+TEST_F(AudioPipelineTest, AReinitAfterShutdownInstallsAFreshFallback) {
+    // The point of releasing the fallback: the object must not outlive
+    // the session that created it.
+    //
+    // The old code reset only the *engine's* second handle
+    // (`Impl::audio3a_concrete`), so the collaborator kept its reference
+    // and the object stayed alive across the teardown.
+    pipe_.init_audio_modules();
+    ASSERT_NE(pipe_.concrete_3a_handle().get(), nullptr);
+
+    pipe_.shutdown();
+    // The session is over: nothing of it may still be alive.
+    EXPECT_EQ(pipe_.concrete_3a_handle().get(), nullptr)
+        << "the fallback must not outlive the session that created it";
+
+    // The next session has a fallback of its own.
+    //
+    // The identity of the two objects is deliberately **not** asserted
+    // by address: the first one is released before the second one is
+    // created, so the allocator is free to hand the very same address
+    // to the second allocation.  Comparing addresses would then fail
+    // (or pass) by accident of the allocator's mood.  What matters is
+    // that the second session has a live fallback of its own.
+    pipe_.init_audio_modules();
+    EXPECT_NE(pipe_.concrete_3a_handle().get(), nullptr)
+        << "the second session must have a fallback of its own";
+}
+
 }  // namespace

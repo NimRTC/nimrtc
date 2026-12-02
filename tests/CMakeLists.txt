@@ -3162,6 +3162,31 @@ target_link_libraries(test_r1_redundancy PRIVATE nimrtc::redundancy)
 nimrtc_add_engine_test(test_r1_redundancy_engine test_r1_redundancy_engine.cpp)
 target_link_libraries(test_r1_redundancy_engine PRIVATE nimrtc::redundancy)
 
+# ---------------------------------------------------------------------------
+# v1.4 R2 (FEC slice) — the sender's budget (acceptance #5) plus the
+# engine's FEC counters (acceptance #4 / #6).
+#
+# test_r2_fec_budget pins the budget deterministically at
+# `detail::FecState` — the cumulative cap (a group whose repair would push
+# the total repair bytes over `fec_overhead_percent` of the protected media
+# is dropped whole, 宁可不发) and the pacer clamp (repairs suspend while
+# the media alone saturates the scheduler's video pacing window, and the
+# actual overhead gauge decays to 0).  It also drives the shell-strategy
+# engine: recovery of a dropped media packet counts in `fec_recovered()`
+# (acceptance #4 — FEC, not RTX), and FEC is off by default (acceptance #6).
+#
+# The test drives the engine's implementation header directly, so the
+# engine's src/ directory is on its include path (the R4 negotiation test
+# sets the same precedent), and links nimrtc::fec (Q1-a): calling
+# `nimrtc::fec::register_default_plugins()` in SetUpTestSuite forces
+# fec_codec.o into the binary, so the static registrars run and the seam
+# resolves the schemes.
+# ---------------------------------------------------------------------------
+nimrtc_add_engine_test(test_r2_fec_budget test_r2_fec_budget.cpp)
+target_include_directories(test_r2_fec_budget PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+target_link_libraries(test_r2_fec_budget PRIVATE nimrtc::fec)
+
 # R3 (the layering model): the encoding-list model and its identity.
 # `test_r3_layering_model` drives a three-encoding stream and asserts
 # three distinct SSRCs on the wire plus per-encoding statistics;

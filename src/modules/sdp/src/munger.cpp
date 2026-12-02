@@ -266,6 +266,46 @@ std::string emit_media_attrs(std::string& out, const MediaDescription& m) {
         out += "\r\n";
     }
 
+    // a=rid / a=simulcast (RFC 8853 §4 / §5)
+    //
+    // RFC 8853 §6 ordering: every `a=rid:` line must come before the
+    // `a=simulcast:` line, and both must come before any `a=ssrc:` line.
+    // The generic extra_attrs block below carries the a=ssrc lines for the
+    // callers that need them, so emitting this pair here keeps the whole
+    // simulcast block ahead of ssrc.
+    for (const auto& r : m.rids) {
+        out += "a=rid:";
+        out += r.id;
+        out += ' ';
+        out += r.direction;
+        if (!r.restrictions.empty()) {
+            out += ' ';
+            out += r.restrictions;
+        }
+        out += "\r\n";
+    }
+    if (m.simulcast.has_value()) {
+        out += "a=simulcast:";
+        bool first_direction = true;
+        if (!m.simulcast->send_rids.empty()) {
+            out += "send ";
+            for (std::size_t i = 0; i < m.simulcast->send_rids.size(); ++i) {
+                if (i) out += ',';
+                out += m.simulcast->send_rids[i];
+            }
+            first_direction = false;
+        }
+        if (!m.simulcast->recv_rids.empty()) {
+            if (!first_direction) out += ' ';
+            out += "recv ";
+            for (std::size_t i = 0; i < m.simulcast->recv_rids.size(); ++i) {
+                if (i) out += ',';
+                out += m.simulcast->recv_rids[i];
+            }
+        }
+        out += "\r\n";
+    }
+
     // Generic extra attrs (in original order)
     for (auto& [k, v] : m.extra_attrs) {
         out += 'a';

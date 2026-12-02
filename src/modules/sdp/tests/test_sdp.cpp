@@ -612,6 +612,182 @@ TEST(SdpMunger, EmitsAudioSsrcLine) {
 }
 
 // -----------------------------------------------------------------------------
+// a=rid / a=simulcast (RFC 8853) — parse → munger → parse round-trip
+// -----------------------------------------------------------------------------
+namespace {
+
+/// A minimal video m-line with one payload type — the base every simulcast
+/// test in this file builds on.
+MediaDescription simulcast_video_media() {
+    MediaDescription m;
+    m.type = MediaType::Video;
+    m.port = 9;
+    m.protocol = "UDP/TLS/RTP/SAVPF";
+    m.formats = {"96"};
+    m.direction = Direction::SendRecv;
+    m.mid = "1";
+    m.connection_address = "0.0.0.0";
+    m.rtpmap.emplace("96", MediaDescription::RtpMap{"VP8", 90000, 1});
+    return m;
+}
+
+} // namespace
+
+/// The offer shape of RFC 8853 §4 / §5: one a=rid per send encoding plus a
+/// single a=simulcast:send line whose list names them in priority order.
+TEST(SdpRidSimulcast, OfferShapeRoundTrips) {
+    MediaDescription m = simulcast_video_media();
+    m.rids.push_back({"f", "send", ""});
+    m.rids.push_back({"h", "send", ""});
+    m.rids.push_back({"q", "send", ""});
+    m.simulcast = MediaDescription::Simulcast{{"f", "h", "q"}, {}};
+
+    SessionDescription sdp;
+    sdp.media.push_back(std::move(m));
+
+    Munger munger;
+    auto r = munger.to_sdp(sdp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const std::string emitted = r.value();
+    // Every rid gets its own line, then one simulcast line naming the list.
+    EXPECT_NE(emitted.find("a=rid:f send\r\n"), std::string::npos);
+    EXPECT_NE(emitted.find("a=rid:h send\r\n"), std::string::npos);
+    EXPECT_NE(emitted.find("a=rid:q send\r\n"), std::string::npos);
+    EXPECT_NE(emitted.find("a=simulcast:send f,h,q\r\n"), std::string::npos);
+
+    Parser p;
+    auto r2 = p.parse(emitted);
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& parsed = r2.value().media[0];
+    ASSERT_EQ(parsed.rids.size(), 3u);
+    EXPECT_EQ(parsed.rids[0].id, "f");
+    EXPECT_EQ(parsed.rids[0].direction, "send");
+    EXPECT_EQ(parsed.rids[1].id, "h");
+    EXPECT_EQ(parsed.rids[1].direction, "send");
+    EXPECT_EQ(parsed.rids[2].id, "q");
+    EXPECT_EQ(parsed.rids[2].direction, "send");
+    ASSERT_TRUE(parsed.simulcast.has_value());
+    ASSERT_EQ(parsed.simulcast->send_rids.size(), 3u);
+    EXPECT_EQ(parsed.simulcast->send_rids[0], "f");
+    EXPECT_EQ(parsed.simulcast->send_rids[1], "h");
+    EXPECT_EQ(parsed.simulcast->send_rids[2], "q");
+    EXPECT_TRUE(parsed.simulcast->recv_rids.empty());
+}
+
+/// The answer shape of RFC 8853 §5: one a=rid:<id> recv plus a single
+/// a=simulcast:recv line naming the requested layer.
+TEST(SdpRidSimulcast, AnswerShapeRoundTrips) {
+    MediaDescription m = simulcast_video_media();
+    m.rids.push_back({"h", "recv", ""});
+    m.simulcast = MediaDescription::Simulcast{{}, {"h"}};
+
+    SessionDescription sdp;
+    sdp.media.push_back(std::move(m));
+
+    Munger munger;
+    auto r = munger.to_sdp(sdp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const std::string emitted = r.value();
+    EXPECT_NE(emitted.find("a=rid:h recv\r\n"), std::string::npos);
+    EXPECT_NE(emitted.find("a=simulcast:recv h\r\n"), std::string::npos);
+
+    Parser p;
+    auto r2 = p.parse(emitted);
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& parsed = r2.value().media[0];
+    ASSERT_EQ(parsed.rids.size(), 1u);
+    EXPECT_EQ(parsed.rids[0].id, "h");
+    EXPECT_EQ(parsed.rids[0].direction, "recv");
+    ASSERT_TRUE(parsed.simulcast.has_value());
+    EXPECT_TRUE(parsed.simulcast->send_rids.empty());
+    ASSERT_EQ(parsed.simulcast->recv_rids.size(), 1u);
+    EXPECT_EQ(parsed.simulcast->recv_rids[0], "h");
+}
+
+/// An offer can carry both directions (send for the encodings it offers,
+/// recv for the layer it asks the peer to send).
+TEST(SdpRidSimulcast, BothDirectionsRoundTrip) {
+    MediaDescription m = simulcast_video_media();
+    m.rids.push_back({"f", "send", ""});
+    m.rids.push_back({"h", "send", ""});
+    m.rids.push_back({"q", "send", ""});
+    m.rids.push_back({"h", "recv", ""});
+    m.simulcast = MediaDescription::Simulcast{{"f", "h", "q"}, {"h"}};
+
+    SessionDescription sdp;
+    sdp.media.push_back(std::move(m));
+
+    Munger munger;
+    auto r = munger.to_sdp(sdp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const std::string emitted = r.value();
+    EXPECT_NE(emitted.find("a=simulcast:send f,h,q recv h\r\n"),
+              std::string::npos);
+
+    Parser p;
+    auto r2 = p.parse(emitted);
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& parsed = r2.value().media[0];
+    ASSERT_TRUE(parsed.simulcast.has_value());
+    ASSERT_EQ(parsed.simulcast->send_rids.size(), 3u);
+    EXPECT_EQ(parsed.simulcast->send_rids[0], "f");
+    ASSERT_EQ(parsed.simulcast->recv_rids.size(), 1u);
+    EXPECT_EQ(parsed.simulcast->recv_rids[0], "h");
+}
+
+/// RFC 8853 §6 ordering: every a=rid line, then a=simulcast, then a=ssrc.
+/// The engine's a=ssrc lines ride in extra_attrs, so the munger must emit
+/// the simulcast pair ahead of that block.
+TEST(SdpRidSimulcast, RidBeforeSimulcastBeforeSsrc) {
+    MediaDescription m = simulcast_video_media();
+    m.rids.push_back({"h", "send", ""});
+    m.rids.push_back({"q", "send", ""});
+    m.simulcast = MediaDescription::Simulcast{{"h", "q"}, {}};
+    // The engine's own ssrc emission lands here (see engine_signaling.cpp).
+    m.extra_attrs.emplace_back("ssrc", "1234567 cname:nimrtc-video");
+
+    SessionDescription sdp;
+    sdp.media.push_back(std::move(m));
+
+    Munger munger;
+    auto r = munger.to_sdp(sdp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const std::string emitted = r.value();
+    const auto rid_pos = emitted.find("a=rid:h send");
+    const auto simulcast_pos = emitted.find("a=simulcast:send h,q");
+    const auto ssrc_pos = emitted.find("a=ssrc:1234567 cname:nimrtc-video");
+    ASSERT_NE(rid_pos, std::string::npos);
+    ASSERT_NE(simulcast_pos, std::string::npos);
+    ASSERT_NE(ssrc_pos, std::string::npos);
+    EXPECT_LT(rid_pos, simulcast_pos);
+    EXPECT_LT(simulcast_pos, ssrc_pos);
+}
+
+/// Trailing restrictions on an a=rid line survive a round-trip verbatim.
+TEST(SdpRidSimulcast, RestrictionsRoundTripVerbatim) {
+    MediaDescription m = simulcast_video_media();
+    m.rids.push_back({"h", "send", "pt=97;max-width=320"});
+
+    SessionDescription sdp;
+    sdp.media.push_back(std::move(m));
+
+    Munger munger;
+    auto r = munger.to_sdp(sdp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    EXPECT_NE(r.value().find("a=rid:h send pt=97;max-width=320\r\n"),
+              std::string::npos);
+
+    Parser p;
+    auto r2 = p.parse(r.value());
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& parsed = r2.value().media[0];
+    ASSERT_EQ(parsed.rids.size(), 1u);
+    EXPECT_EQ(parsed.rids[0].id, "h");
+    EXPECT_EQ(parsed.rids[0].direction, "send");
+    EXPECT_EQ(parsed.rids[0].restrictions, "pt=97;max-width=320");
+}
+
+// -----------------------------------------------------------------------------
 // Debug: parse a real Chrome offer SDP (test_chrome_opus.html with recvonly
 // audio transceiver).  This test prints diagnostic info so we can see whether
 // the parser extracts media-level ICE creds, candidates, DTLS fingerprint, etc.

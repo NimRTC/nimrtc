@@ -54,6 +54,7 @@
 #include "video_codec_config.hpp"
 #include "video_negotiation.hpp"
 #include "video_render_path.hpp"
+#include "video_simulcast_negotiation.hpp"
 #include "video_stats_bridge.hpp"
 #include "video_stream_set.hpp"
 
@@ -689,6 +690,19 @@ struct VideoState {
     // the inbound routing use, so a host that never touches the
     // multi-stream API sees exactly the behaviour it saw before.
     VideoStreamSet video_streams;
+
+    // ---- The simulcast negotiation (r4-simulcast-negotiation) -----------
+    //
+    // The offer-side rid list, the answerer's requested rid, the
+    // receiver's BWE-driven selected rid and the sender's full-rate set.
+    // See `video_simulcast_negotiation.hpp` for the shape and for the
+    // layer-selection rule.  Lives here (not in `VideoEncoding`, which is
+    // not writable in this slice) because it is per-engine state.
+
+    /** The simulcast negotiation state, empty until
+     *  `ensure_simulcast_negotiation()` runs (lazily, on the first
+     *  send / tick that needs it). */
+    detail::VideoSimulcastNegotiation simulcast;
 
     // ---- The receive / presentation plane (remote-desktop plan E5-E9) ---
     //

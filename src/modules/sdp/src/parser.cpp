@@ -634,6 +634,54 @@ core::Result<SessionDescription> Parser::parse(std::string_view sdp_text) const 
                     // Note: positional session.msids[] is filled at media
                     // finalisation time (when we hit the next 'm=' line).
                 }
+            } else if (av.starts_with("rid:")) {
+                // RFC 8853 §4 — a=rid:<id> <send|recv> [<restrictions>...]
+                // The attribute names one simulcast encoding.  `restrictions`
+                // holds the trailing parameters ("pt=97", "max-width=320", …)
+                // verbatim so the line can round-trip without loss.
+                if (cur_media) {
+                    auto body = drop_prefix(av, 4);  // skip "rid:" (4 chars)
+                    auto [id_part, rest] = split_at(body, ' ');
+                    MediaDescription::RtpRestriction r;
+                    r.id = std::string(trim(id_part));
+                    auto [dir_part, params] = split_at(rest, ' ');
+                    r.direction = std::string(trim(dir_part));
+                    r.restrictions = std::string(trim(params));
+                    cur_media->rids.push_back(std::move(r));
+                }
+            } else if (av.starts_with("simulcast:")) {
+                // RFC 8853 §5 — a=simulcast:<send|recv> <rid-list>
+                // [<send|recv> <rid-list>].  Space-separated tokens; a
+                // token is either a direction keyword ("send"/"recv") or a
+                // comma-separated rid list.  List order is the priority
+                // order (high to low).
+                if (cur_media) {
+                    if (!cur_media->simulcast.has_value()) {
+                        cur_media->simulcast = MediaDescription::Simulcast{};
+                    }
+                    auto rest = drop_prefix(av, 10);  // skip "simulcast:" (10 chars)
+                    std::vector<std::string>* target = nullptr;
+                    while (!trim(rest).empty()) {
+                        auto token = next_token(rest);  // advances rest
+                        if (token.empty()) break;
+                        if (token == "send" || token == "recv") {
+                            target = (token == "recv")
+                                ? &cur_media->simulcast->recv_rids
+                                : &cur_media->simulcast->send_rids;
+                            continue;
+                        }
+                        if (target == nullptr) continue;
+                        // A comma-separated rid list (may carry ';' params).
+                        while (!token.empty()) {
+                            auto comma = token.find(',');
+                            auto rid = (comma == std::string_view::npos)
+                                ? token : token.substr(0, comma);
+                            target->emplace_back(std::string(trim(rid)));
+                            token = (comma == std::string_view::npos)
+                                ? std::string_view{} : token.substr(comma + 1);
+                        }
+                    }
+                }
             } else {
                 // Generic: store as extra attr
                 auto eq = av.find(' ');

@@ -241,6 +241,30 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   总和等于流级计数）。R4（simulcast 协商与层切换）/ R5（编码器拆分）/
   R6（SVC 接收）都建在本片之上。
 
+- **simulcast 协商与层切换（r4-simulcast-negotiation，R4）。** 在 R3 的
+  编码列表之上把 RFC 8853 的 simulcast 机制接通。SDP 模型新增
+  `MediaDescription::rids`（`RtpRestriction`，每条 `a=rid:<id> send/recv`）
+  与 `MediaDescription::simulcast`（`Simulcast`，`send` / `recv` 各一个
+  rid 列表），parser / munger 按 RFC 8829 §5 的顺序写（`rid` →
+  `simulcast` → `ssrc`），`simulcast:send` 的列表顺序 = 优先级顺序。
+  引擎侧新增私有协作者 `video_simulcast_negotiation.hpp`：协商状态
+  （`offer_rids` / `requested_rid` / `selected_rid` / `enabled_rids` /
+  层带 / 迟滞带 / 抽帧计数器）与纯函数（`derive_simulcast_bands` /
+  `decide_simulcast_switch` / `offer_rid_list` / `answer_rid_list` /
+  `send_rate_percent_of`）。**发送端**：被请求的层全速率，未被请求的层
+  以半速率继续发（每 2 帧抽 1 帧 —— 停发与死流无法区分，收端要能不等
+  重协商就切层）；**接收端**：BWE 估计值越过当前层带（±迟滞带）就上下
+  移一层，一次一步、不重协商、不冻结。公共表面全部 additive
+  （ADR-015）：`EngineConfig::simulcast_enabled`（默认关）/
+  `simulcast_max_layer`（空 = 最高层）/ `simulcast_hysteresis_bps`
+  （默认 0），`VideoStreamStats::active_rid` /
+  `active_encoding_id`，`VideoEncodingStats::is_active` /
+  `send_rate_percent`。**不新增公共头**（新符号落在 `engine.hpp` 与
+  已入 manifest 的 `sdp/session_description.hpp`，计数 203 不变）；
+  默认配置下行为与统计逐字节不变（identity 测试冻结 golden）。
+  引擎自身的 offer/answer 路径本片不动（signalling 平面不在写集），
+  `a=rid` / `a=simulcast` 的写读由 SDP 模块承担。
+
 ### Fixed
 
 - **The DTLS certificate staging rule was a race, and the macOS leg went

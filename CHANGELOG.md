@@ -536,15 +536,26 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   accepted the workflow and every dispatch returned **HTTP 422** with
   zero jobs.  The next commit restored the line, but nothing local
   would have failed — that is what the linter is for.
-- **The plan's `v6` version address was declared but never cut.**
-  `versions/plan-1795166129234.json` recorded
-  `"tag": "plan-1795166129234/v6"` as soon as the branch was marked
-  `delivered`, but no such ref existed — so the record pointed at a
-  tag that was not there.  It is now cut at `a672607a`, the
-  `version/v6` tip that was shipped into the trunk (PR #207, merge
-  commit `26d4f933`), which is what the convention means: a **version
-  address** (ADR-110), recording *which commit was shipped* — not a
-  release tag.
+- **All three of the plan's version addresses were declared but never cut.**
+  `versions/plan-1795166129234.json` recorded a `"tag"` as soon as a
+  branch was marked `delivered`, but no such ref existed — so the
+  records pointed at tags that were not there.  All three are now cut,
+  annotated and SSH-signed, at the branch tip that was shipped, which
+  is what a **version address** (ADR-110) means: it records *which
+  commit was shipped*, not a release tag.
+
+  | address | points at | shipped by |
+  |---|---|---|
+  | `plan-1795166129234/v3` | `a2bb408c` | `3365b29b`, 2026-11-25 |
+  | `plan-1795166129234/v5` | `598c46e9` | `9eb1b72c`, 2026-11-28 |
+  | `plan-1795166129234/v6` | `a672607a` | `26d4f933`, 2026-12-01 |
+
+  The v5 address carried a second defect: the release-status page named
+  `331f10b4` for it, which is the target of the bare `v5` **release** tag
+  and sits on a divergent line — it is not reachable from `main`.  The
+  address has the same shape as the v3 and v6 ones (the merge's second
+  parent, i.e. the branch tip that was actually shipped), which for v5
+  is `598c46e9`.
 - **The CHANGELOG's two numbering schemes are now written down.**
   The file's `## [x.y.z]` headings are **releases**; the `v1`…`v6`
   numbers in `version/vN` branch names and in slice ids are **plan

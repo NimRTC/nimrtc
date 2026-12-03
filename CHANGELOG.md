@@ -5,6 +5,29 @@ All notable changes to NimRTC are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## The two numbering schemes
+
+This file uses **one** numbering scheme: the release line
+(`v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.3.1`, `v1.4.0`).  A
+`## [x.y.z]` heading is a **release**.
+
+The tree also carries a **second** numbering scheme, and mixing the two
+up is a source of confusion, so the mapping is written down here:
+
+| Scheme | Where it appears | What it is |
+|---|---|---|
+| **Release** — `v1.0.0` … `v1.4.0` | this file's `## [x.y.z]` headings, the git tags `v1.0.0` … `v1.3.1`, `CMakeLists.txt`'s `PROJECT_VERSION` | what a user installs.  SemVer.  The `v1.4.0` tag is **held** (owner decision, 2026-11-26) — see `docs/plan/release-status-v1.4.md` |
+| **Plan version** — `v1` … `v6` | the zelto plan `plan-1795166129234` (`versions/plan-1795166129234.json`), the branches `version/v1` … `version/v6`, the version addresses `plan-1795166129234/v3` … `/v6`, and the slice ids' `v1-`/`v2-`… prefixes | the **waves** one release line is cut from.  `version/v1` is *not* release `v1.0.0`, and `v6` is *not* release `v6.0.0` — there is no release `v2` and there never will be |
+
+**The rule.**  A number in this file's headings is always a release.  A
+number in a *slice id* (`v1-audio-p2`, `v2-ice`, `v5-writeset-acceptance`)
+or in a `version/vN` branch name is always a plan version.  The two
+never meet: the whole `v1`…`v6` plan range lands in the **one**
+`v1.4.0` release, and the `v1.4.0` release contains *all* of it.
+
+`docs/plan/release-status-v1.4.md` is the record of the current line's
+progress; `docs/plan/v1.4-plan.md` is the plan itself.
+
 ## [Unreleased]
 
 > Work that lands after `v1.3.1`.  The next release is **`v1.4.0`**
@@ -425,6 +448,112 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   vacuously green on a clean checkout.  They now read the same
   three-source change set and each has a self-test proving an
   out-of-bounds path turns it red.
+- **The last vacuously-green write-set gate: `v1-gm-srtp-backend`'s
+  criterion 4.**  It read `git diff --name-only HEAD -- <seam header>`
+  and returned early when the result was empty — which is *always* the
+  case on a clean CI checkout.  The criterion therefore never looked at
+  what the slice did, and it declared "the virtual signatures did not
+  change" without having checked.  It now reads the same three-source
+  change set, asserts that the set really contains the seam header (an
+  empty set is a failure, not a pass), and compares the virtual-function
+  signature set against the tree as it was before the slice's first
+  commit.  The self-test proves the check can go red: a added virtual
+  declaration and a removed line must both be caught.
+  > The slice **does** add `kSm4Gcm` to that header — an enum member,
+  > which is non-breaking on an `UNSTABLE` seam.  The criterion is
+  > therefore about the *virtual signatures*, not about the file being
+  > untouched; the previous form could not tell the two apart.
+- **Seventy source files carried GBK mojibake, and nothing noticed.**
+  A tool opened the UTF-8 sources with a Chinese code page (GBK) and
+  saved them back.  The damage is silent: an em dash became `— `, a
+  section sign became a CJK ideograph, and the file still **compiles**.
+  70 instances sat across six files — `src/engine/src/video_pipeline.cpp`,
+  `src/modules/video_pipeline/src/video_pipeline.cpp`,
+  `src/modules/video_sink/src/d3d11_renderer.cpp`,
+  `tests/test_engine_capture_device.cpp`,
+  `tests/test_engine_video_rate_control_wiring.cpp`,
+  `docs/plan/v1.3-plan.md` and `CHANGELOG.md`.
+
+  All of them are repaired.  `tools/fix_gbk_mojibake.py` does the work
+  and is now also the **detector**: CI runs it with `--check`, so the
+  next occurrence is caught on the pull request rather than found by
+  someone reading a comment.  The tool also reports U+FFFD (REPLACEMENT
+  CHARACTER) — the marker of bytes a decoder could not represent — and
+  says so plainly instead of pretending to repair it, because the lost
+  bytes cannot come back.
+
+  > A **second** damage shape turned up while the detector was being
+  > wired up: characters whose bytes were lost **outright** — a
+  > multi-byte character cut in half, leaving only U+FFFD.  21
+  > instances across 7 files, none of them recoverable from the git
+  > history (the damage is original to the commits that introduced
+  > those files).  These are repaired by
+  > `tools/fix_lost_characters.py`, whose repair table is written out
+  > by hand — one entry per lost character, each with the sentence it
+  > belongs to as the justification — and which **refuses** to touch a
+  > file that does not hold the exact damaged text it was written for.
+  > The tool works on bytes rather than on decoded text, because one
+  > of the damaged files (`tests/test_engine_video_params.cpp`) was not
+  > valid UTF-8 at all: its section sign had lost its leading byte.
+- **The audio accumulator's drain no longer reads past the end of the
+  buffer on a burst — and the bug has a regression test.**
+  The drain loop advanced its cursor by `frame_samples * channels`
+  floats while the accumulator holds `channels` floats per frame, so
+  the **second** frame of a burst was read from an offset past the end
+  of the buffer.  This is what crashed the device machine with an
+  access violation the moment the hardware microphone was pumped
+  (2026-12-01, Gate B item 1).
+
+  Every existing test fed the pipeline **one** frame at a time, and
+  with a single frame the offset is 0 — so the arithmetic was right by
+  accident and the bug survived the suite.  The regression test now
+  feeds **one call carrying several whole frames** (four frames, each
+  filled with a distinct value) and asserts on the **samples each
+  frame was encoded from**, not on the packet count: the old code
+  produced the right count too.  A second case covers a burst with a
+  trailing partial frame.  Both fail against the old offset formula
+  and pass against the new one.
+- **The CI matrix's `docs` job was running the write-set acceptance
+  suites, and the merge gate could not see them.**
+  The `docs` job ran six acceptance suites and needed the **full git
+  history** to find the slice commits the write-set criteria read
+  (`findSliceCommits()`) — under a job named `docs / markdown links`
+  with a 15-minute timeout.  The suites now have their own
+  `acceptance-gates / write-set suites` job, which keeps
+  `fetch-depth: 0`; `docs` keeps a shallow clone and pays for the
+  history only where it is needed.  The merge-gate mirror
+  (`.github/rulesets/protect-main.json`) lists the new check, and
+  `tools/check_ci_ruleset.py` compares the two.
+
+  > The full clone is **not** being reduced.  A shallow clone makes
+  > `collectSliceChanges()` return an empty set, and an empty set
+  > satisfies every "nothing changed" criterion — the criteria would go
+  > green while measuring nothing.
+- **The workflow files are linted.**
+  `actionlint` (pinned to 1.7.7) now checks every workflow in
+  `.github/workflows/`.  On 2026-12-02 a commit removed the `runs-on:`
+  line from the `docs` job; the file still parsed as YAML, so GitHub
+  accepted the workflow and every dispatch returned **HTTP 422** with
+  zero jobs.  The next commit restored the line, but nothing local
+  would have failed — that is what the linter is for.
+- **The plan's `v6` version address was declared but never cut.**
+  `versions/plan-1795166129234.json` recorded
+  `"tag": "plan-1795166129234/v6"` as soon as the branch was marked
+  `delivered`, but no such ref existed — so the record pointed at a
+  tag that was not there.  It is now cut at `a672607a`, the
+  `version/v6` tip that was shipped into the trunk (PR #207, merge
+  commit `26d4f933`), which is what the convention means: a **version
+  address** (ADR-110), recording *which commit was shipped* — not a
+  release tag.
+- **The CHANGELOG's two numbering schemes are now written down.**
+  The file's `## [x.y.z]` headings are **releases**; the `v1`…`v6`
+  numbers in `version/vN` branch names and in slice ids are **plan
+  versions** — the waves one release line is cut from.  The two never
+  meet: the whole `v1`…`v6` range lands in the one `v1.4.0` release,
+  and there is no release `v2` and there never will be.  The mapping
+  is now a table at the top of the file, with the rule stated: a
+  number in a heading is a release, a number in a slice id or a branch
+  name is a plan version.
 - **DTLS certificate pair publication is atomic for readers.**  The
   staging helper used to rename the two files of the pair separately,
   so a reader could observe a new certificate with the old key.  It
@@ -687,6 +816,43 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no server-reflexive candidate and N4's `ice_failure_reason` says so.
 
 ### Changed
+
+- **The staged DTLS cert directory is now a symlink on POSIX (a
+  behaviour change for anything that walks the tree).**
+  `cmake/NimRTCStageCerts.cmake` publishes the wolfssl cert/key pair by
+  staging it into a fresh generation directory and replacing **one**
+  relative symlink in a single atomic rename — that is what makes the
+  pair visible to a concurrent reader as a whole rather than as two
+  files that may not match.
+
+  The visible consequence: on POSIX, the path `certs/` is a **symlink
+  to a directory**, not a real directory, and the real directory it
+  points at is named `.certs-gen-<tag>` next to it.
+
+  > **If your tooling depends on `certs/` being a real directory, it
+  > needs to resolve the link first.**  A recursive copy that does not
+  > follow symlinks (`cp -r` without `-L`, `tar` without `-h`) will
+  > either skip the pair or copy the link instead of the files.
+  > Windows keeps a real directory — the symlink path is not used
+  > there (see the per-file limitation below).
+
+- **Known limitation, Windows only: the cert pair can be seen torn.**
+  Windows cannot rename one directory symlink over another, so the
+  helper publishes the pair **one file at a time**, each rename atomic,
+  into a stable real directory.  A concurrent reader therefore never
+  sees a *missing* or *half-written* file — it sees the old file or the
+  new one — but if the **source** rotates while the staging is in
+  flight, a reader can observe a **mixed** pair (the new certificate
+  with the old key, or the other way round).
+
+  This is a deliberate trade: the alternative — removing the old link
+  and linking again — leaves the destination *absent* for a moment,
+  which is the defect the helper exists to prevent.  POSIX does not
+  have this limitation: one rename publishes the whole pair.
+
+  The helper warns when it takes the per-file path, so a build log
+  shows it.  This is a limitation, not a bug — do not "fix" it by
+  reintroducing the missing-file window.
 
 - **The RTCP plane now has one named owner (v1.4 plan A3, ADR-025
   Decision 4).**
@@ -2695,7 +2861,7 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An H.265 mid-stream parameter-set change is asserted on the hardware
   decoder (v1.3 plan item `Q1b`).**
   Q1 proved the H.264 mechanism on the software decoder.  Q1b is the
-  H.265 counterpart, and it is asserted where H.265 actually runs here 鈥?  on **NVDEC**, against a stream produced by **NVENC**:
+  H.265 counterpart, and it is asserted where H.265 actually runs here —   on **NVDEC**, against a stream produced by **NVENC**:
 
   - `src/modules/nvcodec/src/hevc_pts.{hpp,cpp}` is a new private helper
     that parses `profile_tier_level` and the SPS geometry fields
@@ -2713,9 +2879,9 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     and asserts the **first** decode call after the switch returns `kOk`
     with a 640脳480 picture, the decoder's SPS hash equal to the
     encoder's, and the receiver's key-frame-request counter still at
-    zero 鈥?i.e. no PLI on the wire.
+    zero — i.e. no PLI on the wire.
   -   `HwPtsSwitch.ParameterSetChangeAtTheSameGeometryIsNoticed` covers
-  MAIN 鈫?MAIN10 at the same size, the case a width/height comparison
+  MAIN → MAIN10 at the same size, the case a width/height comparison
   cannot see.
 
   The private parser reads `general_reserved_zero_44bits` (a 44-bit
@@ -3421,7 +3587,7 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   receiver's declared framing, not re-framed unconditionally.**
   `ReceiverConfig::h264_annex_b` now decides the single-NAL path: with
   the flag **off** (the default) the packet is handed to the decoder
-  byte for byte, which is the RFC 6184 搂5.1 shape 鈥?a bare NAL unit
+  byte for byte, which is the RFC 6184 搂5.1 shape — a bare NAL unit
   arrives as `NaluFormat::kRaw`.  With the flag **on**, a bare unit gets
   an Annex-B start code and a unit that already carries one is forwarded
   as-is, so a frame assembled from a bare SPS + PPS + slice is still a

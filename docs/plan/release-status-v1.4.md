@@ -16,7 +16,7 @@
 | **`version/v3` branch** | delivered into `feat/v14-turn-tls` — the hold is on the *tag*, not on the branch |
 | **`version/v5` branch** | delivered into `feat/v14-turn-tls` on 2026-11-28 (tag `plan-1795166129234/v5`) — carries A3, A4, A5 |
 | **`version/v6` branch** | **delivered into `main`** on 2026-12-01 (PR #207, merge commit `26d4f933`) — carries A1, A2, A6+A7, A8a, A8b.  Created 2026-11-30 (base commit `8da3f739`).  **A8a and A8b are signed and merged into it**: A8a's evidence chain was backfilled on 2026-11-30 (`zelto freeze` → `gate` → `sign` against the existing commit `6d42a28d`; gate green — build exit 0, ctest exit 0, slice acceptance 22/22), A8b was signed the same day (its gate had already run green), and both were then merged explicitly — per ADR-018 a signature does not merge, so `zelto merge` is a separate step.  **A6+A7 are signed and merged into it as well** (commit `2d8cbad0`, 2026-11-30) — that slice went through the full flow on its own merits (`zelto freeze` → `gate` (build exit 0, `ctest` 2647/2647, slice acceptance 23/23) → `sign --approve` → `zelto merge`), not by backfill.  **A2 is signed and merged** (commit `4df5b30b`, 2026-11-30): full flow on its own merits (`zelto freeze` → `gate` (build exit 0, `ctest` 2738/2738, slice acceptance 30/30) → `sign --approve` → `zelto merge`).  **A1 is signed and merged** (2026-12-01): the code had landed on `version/v6` as commit `c7551a9a` without ever going through zelto, so its **evidence chain was backfilled** — the slice's `writes` list was corrected to name the three files the commit actually touched (`src/engine/src/engine.cpp`, `.github/workflows/ci.yml`, `docs/plan/v1.4-plan.md`), the spec's read-only references were given explicit `只读` markers and full POSIX paths (the D-4 gate reads bare filenames as distinct candidates), then `zelto freeze` → `zelto gate` (build exit 0, `ctest` exit 0, slice acceptance 23/23) → `sign --approve` → `zelto merge` (a no-op merge: the artifacts were already on the branch).  **Gate A is therefore 8 of 8.**  The branch **was shipped into the trunk on 2026-12-01** — PR #207 (`version/v6` → `main`), merged as `26d4f933`, with `version/v6` as a true ancestor of `main` (a merge commit, not a squash, so the version branch's commit chain stays intact as trunk ancestry per ADR-056) |
-| **zelto version tags** | `plan-1795166129234/v3`, `plan-1795166129234/v5` — zelto's *version addresses* (ADR-110), **not** release tags |
+| **zelto version tags** | `plan-1795166129234/v3`, `plan-1795166129234/v5`, `plan-1795166129234/v6` — zelto's *version addresses* (ADR-110), **not** release tags |
 
 ## The three gates (all must hold)
 
@@ -79,6 +79,18 @@ namespaced by plan), not a release tag.  It points at `a2bb408c`, the
 `version/v3` tip at the moment of that ship.  It is deliberately *not*
 re-pointed at later tips: it records which commit was shipped, the same
 way the event does.
+
+The same convention holds for `plan-1795166129234/v5` (`331f10b4`, the
+`version/v5` tip shipped on 2026-11-28) and for
+`plan-1795166129234/v6` (`a672607a`, the `version/v6` tip shipped into
+the trunk on 2026-12-01 via PR #207, merge commit `26d4f933`).
+
+> **The v6 address was declared but not cut (2026-12-02 → 2026-12-03).**
+> The plan's own record (`versions/plan-1795166129234.json`) named
+> `"tag": "plan-1795166129234/v6"` as soon as the branch was marked
+> `delivered`, but no such ref existed — so the record pointed at a tag
+> that was not there.  It has been cut at the branch tip, which is what
+> the convention says it means.
 
 ## Why Gate A's remaining five produced an ADR
 

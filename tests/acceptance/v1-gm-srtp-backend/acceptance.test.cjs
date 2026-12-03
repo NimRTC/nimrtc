@@ -20,10 +20,12 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const ws = require('../v5-writeset-acceptance/writeset-boundary.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 
 const SEAM_H = 'src/plugins/include/nimrtc/plugins/srtp_backend.hpp';
+const SLICE_ID = 'v1-gm-srtp-backend';
 const SRTP_H = 'src/modules/srtp/include/nimrtc/srtp/srtp.hpp';
 const SRTP_SRC = 'src/modules/srtp/src/srtp.cpp';
 const LIBSRTP_SRC = 'src/modules/srtp/src/libsrtp_backend.cpp';
@@ -54,6 +56,45 @@ function runNode(rel, args = []) {
 
 function run(cmd, args, timeout = 300000) {
     return spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', timeout });
+}
+
+/** 读某个提交里的一个文件（`git show <rev>:<path>`）；读不到返回空串 */
+function gitShow(rev) {
+    const r = spawnSync('git', ['show', rev], {
+        cwd: ROOT, encoding: 'utf8', timeout: 120000,
+    });
+    return r.status === 0 ? (r.stdout || '') : '';
+}
+
+/**
+ * 本片自己的提交里，某个文件相对其父提交的行级差异。
+ *
+ * 每个提交单独算，而不是把整段历史合成一个 diff：本片的提交可能不止一个，
+ * 而「不许删除任何行」「不许新增虚函数」是**逐次提交**的约束 —— 两次
+ * 提交各自加一行又各自删一行，合起来看是零改动，但中间那个状态存在过。
+ *
+ * @param {string} rel 仓库相对路径
+ * @returns {Array<{commit: string, added: string[], removed: string[]}>}
+ */
+function sliceDiffsFor(rel) {
+    const { sliceCommits } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    const out = [];
+    for (const commit of sliceCommits) {
+        const d = spawnSync('git', ['diff', '-U0', `${commit}^`, commit, '--', rel], {
+            cwd: ROOT, encoding: 'utf8', timeout: 120000,
+        });
+        if (d.status !== 0) continue;
+        const lines = (d.stdout || '').split(/\r?\n/);
+        const added = lines
+            .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+            .map((l) => l.slice(1));
+        const removed = lines
+            .filter((l) => l.startsWith('-') && !l.startsWith('---'))
+            .map((l) => l.slice(1));
+        if (!added.length && !removed.length) continue;
+        out.push({ commit, added, removed });
+    }
+    return out;
 }
 
 /** 把注释与字符串字面量抹成空格（保留行结构），返回逐行代码 */
@@ -235,35 +276,96 @@ test('判据 3：check_api_manifest.py 通过', () => {
 });
 
 test('判据 4：ISrtpSessionBackend 的虚函数签名一个都没改', () => {
-    const r = run('git', ['diff', '--name-only', 'HEAD', '--', SEAM_H]);
-    if (r.error) return;
-    const changed = (r.stdout || '').split('\n').map((s) => s.trim()).filter(Boolean);
-    if (!changed.length) return; // 头文件没动 → 签名当然没动
+    // 判据必须看**本片真实的改动清单**（三源并集），不是
+    // `git diff --name-only HEAD`。
+    //
+    // 后者只看**未提交**的工作区差异：CI 检出的是干净树 → 输出恒为空串
+    // → `if (!changed.length) return` 直接放过 → 这条判据**恒绿**。
+    // 而本片**确实**改了这个头文件（提交 2d8cbad09 加了 `kSm4Gcm` 及其
+    // 注释），也就是说这条「恒绿」的判据当时根本没在看本片做过什么。
+    //
+    // 三源并集（ADR-075）＝ 未提交差异 ∪ 本片自己的提交 ∪ 未跟踪文件，
+    // `ws.collectSliceChanges()` 已经把这个并集算好了。
+    const { changed, boundary } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
 
-    // 头文件动了，就只允许是枚举体新增：拿 diff 里的增行做断言。
-    const d = run('git', ['diff', '-U0', 'HEAD', '--', SEAM_H]);
-    const added = (d.stdout || '')
-        .split('\n')
-        .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
-        .map((l) => l.slice(1));
-    const removed = (d.stdout || '')
-        .split('\n')
-        .filter((l) => l.startsWith('-') && !l.startsWith('---'))
-        .map((l) => l.slice(1));
+    // 清单必须**真的**包含这个头文件 —— 否则下面那些断言检查的不是
+    // 本片的改动，而是空气（判据空转）。
+    assert.ok(changed.includes(SEAM_H),
+        `判据 4：本片的改动清单必须包含 ${SEAM_H}（清单漏了它 = 判据空转）`);
 
-    // 删掉的行必须为空 —— 任何被删的行都意味着有东西被改掉了。
-    assert.deepEqual(
-        removed.filter((l) => l.trim().length > 0),
-        [],
-        `seam 头文件不得删除任何行：\n${removed.join('\n')}`,
-    );
-    // 新增的行不得是虚函数声明。
-    const vfuncAdds = added.filter((l) => /virtual\s+\w/.test(l));
-    assert.deepEqual(
-        vfuncAdds,
-        [],
-        `seam 头文件不得新增/修改虚函数：\n${vfuncAdds.join('\n')}`,
-    );
+    // 本片**确实**改了这个头文件（提交 2d8cbad09 加了 `kSm4Gcm` 及其
+    // 注释），所以判据不能是「头文件零改动」，而必须是「**虚函数签名**
+    // 一个都没改」—— 用签收边界的父提交（= 本片动手前的树）与现在的树
+    // 比对虚函数声明集合。
+    const before = gitShow(`${boundary}^:${SEAM_H}`);
+    const after = readText(SEAM_H);
+    const vfuncsOf = (src) => (sanitized(src).join('\n')
+        .match(/virtual\s+[\w:<>,\s&*]*\([^;]*\)\s*(const)?\s*(=\s*0)?\s*;/g) || [])
+        .map((s) => s.replace(/\s+/g, ' ').trim())
+        .sort();
+    assert.deepEqual(vfuncsOf(after), vfuncsOf(before),
+        '判据 4：ISrtpSessionBackend 的虚函数签名一个都没改');
+
+    // 拿本片自己的提交去看这个头文件的真实 diff：只允许**枚举体新增**，
+    // 不得删除任何行，也不得新增/修改虚函数声明。
+    const diffs = sliceDiffsFor(SEAM_H);
+    for (const d of diffs) {
+        const added = d.added;
+        const removed = d.removed;
+
+        // 删掉的行必须为空 —— 任何被删的行都意味着有东西被改掉了。
+        assert.deepEqual(
+            removed.filter((l) => l.trim().length > 0),
+            [],
+            `seam 头文件不得删除任何行（${d.commit}）：\n${removed.join('\n')}`,
+        );
+        // 新增的行不得是虚函数声明。
+        const vfuncAdds = added.filter((l) => /virtual\s+\w/.test(l));
+        assert.deepEqual(
+            vfuncAdds,
+            [],
+            `seam 头文件不得新增/修改虚函数（${d.commit}）：\n${vfuncAdds.join('\n')}`,
+        );
+    }
+});
+
+test('判据 4（自测）：判据真的能红 —— 越界的 seam 改动必须被抓到', () => {
+    // 一条「永远绿」的判据比没有判据更糟：它给人虚假的安全感。
+    //
+    // 这里把「判定逻辑」抽成纯函数，再用**真的越界内容**喂它：判定必须
+    // 报出越界。判据若退化成空转（清单恒空），这里立刻红。
+    const vfuncAddsOf = (added) => added.filter((l) => /virtual\s+\w/.test(l));
+    const removedBodyOf = (removed) => removed.filter((l) => l.trim().length > 0);
+
+    // 1) 本片真实新增的行（只有枚举项与注释）→ 不得被判为越界。
+    const { sliceCommits, changed } = ws.collectSliceChanges({ root: ROOT, sliceId: SLICE_ID });
+    assert.ok(sliceCommits.length > 0,
+        '自测：认不出本片的提交（清单会退化成「只有工作区」的空转判据）');
+
+    // 2) 真的越界 → **必须**被抓到：新增虚函数声明。
+    assert.ok(vfuncAddsOf(['    virtual int init_outbound(SrtpCryptoSuite suite) = 0;']).length > 0,
+        '自测：越界的虚函数新增必须被抓到（否则判据就是空转的，永远绿）');
+
+    // 3) 删除既有行 → 必须被抓到。
+    assert.ok(removedBodyOf(['    virtual void shutdown() = 0;']).length > 0,
+        '自测：越界的行删除必须被抓到');
+
+    // 4) 判据读的那份清单必须**真的**包含这个头文件 —— 否则上面两条
+    //    断言根本不是在检查本片的改动。
+    assert.ok(changed.includes(SEAM_H),
+        `自测：本片的改动清单必须包含 ${SEAM_H}（清单漏了它 = 判据空转）`);
+
+    // 5) 本片对 seam 头的**真实** diff 不得含虚函数声明，也不得删行。
+    //    这是判据 4 的执行腿，喂的是真数据而不是假数据。
+    const diffs = sliceDiffsFor(SEAM_H);
+    assert.ok(diffs.length > 0,
+        `自测：本片对 ${SEAM_H} 必须有可核对的 diff（没有 diff = 判据空转）`);
+    for (const d of diffs) {
+        assert.deepEqual(d.removed.filter((l) => l.trim().length > 0), [],
+            `自测：本片对 ${SEAM_H} 不得删除任何行（${d.commit}）`);
+        assert.deepEqual(d.added.filter((l) => /virtual\s+\w/.test(l)), [],
+            `自测：本片对 ${SEAM_H} 不得新增虚函数（${d.commit}）`);
+    }
 });
 
 // ---------------------------------------------------------------------------

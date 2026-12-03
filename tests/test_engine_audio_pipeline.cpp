@@ -135,6 +135,15 @@ struct CodecRecord {
     bool fail_encode = false;
     /** The payload the fake encoder writes for every accepted frame. */
     std::vector<std::uint8_t> payload = {0xAA, 0xBB, 0xCC};
+    /**
+     * Every frame handed to `encode()`, copied verbatim.
+     *
+     * The burst-drain test needs this: the out-of-bounds defect was an
+     * **offset** error, so the wrong samples reached the encoder — and
+     * the wrong samples are the only observable symptom.  A fake that
+     * only counted the calls could not see it.
+     */
+    std::vector<std::vector<float>> encoded_frames;
 };
 
 /** What the audio-receiver plugin fake observed. */
@@ -218,11 +227,16 @@ public:
     np::Status open() noexcept override { return np::kOk; }
     void close() noexcept override {}
 
-    std::size_t encode(const float*, std::size_t, std::uint8_t* out,
+    std::size_t encode(const float* pcm, std::size_t n, std::uint8_t* out,
                        std::size_t capacity) noexcept override {
         ++rec_->encode_calls;
         if (rec_->fail_encode) return 0;
         if (capacity < rec_->payload.size()) return 0;
+        // Copy the frame before writing the payload: the burst-drain
+        // test compares the samples each frame was encoded from, and
+        // the fake's own buffer would otherwise be the thing under
+        // test.
+        rec_->encoded_frames.emplace_back(pcm, pcm + n);
         std::memcpy(out, rec_->payload.data(), rec_->payload.size());
         return rec_->payload.size();
     }
@@ -919,6 +933,108 @@ TEST_F(AudioPipelineTest, SendAccumulatesAPartialFrame) {
         << "1000 samples carry exactly one whole 20 ms frame";
     EXPECT_EQ(state_.audio_accum_frames, 40u)
         << "the 40-sample residual stays in the accumulator";
+}
+
+TEST_F(AudioPipelineTest, SendDrainsABurstOfFramesFromTheRightOffsets) {
+    // The regression test for the out-of-bounds read in the drain loop.
+    //
+    // ── What the defect was ──────────────────────────────────────────
+    //
+    // The drain loop steps through the accumulator one frame at a time.
+    // The old code advanced the cursor by `frame_samples * channels`
+    // floats while the accumulator holds `channels` floats per frame —
+    // so the second frame of a burst was read from an offset **past**
+    // the end of the buffer, and the third from further still.
+    //
+    // ── Why no existing test could see it ────────────────────────────
+    //
+    // Every existing case fed the pipeline **one** frame at a time (or
+    // a partial frame that never completed).  With a single frame the
+    // cursor is 0 and the offset is 0, so the arithmetic is right *by
+    // accident*; the first multiplication only starts to overshoot on
+    // the second frame of the same drain.  A one-frame test therefore
+    // passes with either formula, and the bug survives it.
+    //
+    // The shape that locks the bug is exactly the shape the old code
+    // got wrong: **one call, several whole frames** — which is what a
+    // real capture pump delivers.
+    //
+    // ── What is asserted ─────────────────────────────────────────────
+    //
+    // Not the packet count (the old code produced the right count too)
+    // but the **samples each frame was encoded from**.  Each frame is
+    // filled with a distinct value, so a mis-offset read lands on the
+    // wrong value and cannot be mistaken for the right one.
+    BindSendPath();
+
+    constexpr std::size_t kFrames = 4;
+    constexpr std::size_t kFrameSamples = 960;  // 20 ms at 48 kHz, mono
+    std::vector<float> pcm(kFrames * kFrameSamples, 0.0f);
+    for (std::size_t f = 0; f < kFrames; ++f) {
+        const float marker = static_cast<float>(f + 1);
+        for (std::size_t i = 0; i < kFrameSamples; ++i) {
+            pcm[f * kFrameSamples + i] = marker;
+        }
+    }
+
+    EXPECT_EQ(pipe_.send_audio(pcm.data(), pcm.size()), 0u);
+
+    // Every whole frame became exactly one packet.
+    EXPECT_EQ(fake_ice_.sent().size(), kFrames);
+    EXPECT_EQ(state_.audio_frames_sent, kFrames);
+    EXPECT_EQ(state_.audio_accum_frames, 0u)
+        << "the whole burst drained; no residual stays behind";
+
+    // And each frame was encoded from **its own** samples.
+    ASSERT_EQ(codec_rec_.encoded_frames.size(), kFrames)
+        << "the codec must have seen exactly one call per frame";
+    for (std::size_t f = 0; f < kFrames; ++f) {
+        const auto& encoded = codec_rec_.encoded_frames[f];
+        ASSERT_EQ(encoded.size(), kFrameSamples)
+            << "frame " << f << " was encoded with the wrong length";
+        const float expected = static_cast<float>(f + 1);
+        for (std::size_t i = 0; i < kFrameSamples; ++i) {
+            ASSERT_EQ(encoded[i], expected)
+                << "frame " << f << " was encoded from the wrong offset "
+                << "(sample " << i << "): the drain cursor stepped by the "
+                << "wrong unit";
+        }
+    }
+}
+
+TEST_F(AudioPipelineTest, SendDrainsABurstWithAResidualFrameAndKeepsTheOrder) {
+    // The same defect, with a partial frame at the end: the residual
+    // must stay behind **and** the frames before it must be encoded
+    // from their own offsets.
+    //
+    // This is the shape a capture pump really produces — a chunk that
+    // straddles the frame boundary.
+    BindSendPath();
+
+    constexpr std::size_t kFrameSamples = 960;
+    constexpr std::size_t kFrames = 3;
+    constexpr std::size_t kResidual = 137;
+    std::vector<float> pcm(kFrames * kFrameSamples + kResidual, 0.0f);
+    for (std::size_t f = 0; f < kFrames; ++f) {
+        const float marker = static_cast<float>(f + 1);
+        for (std::size_t i = 0; i < kFrameSamples; ++i) {
+            pcm[f * kFrameSamples + i] = marker;
+        }
+    }
+
+    EXPECT_EQ(pipe_.send_audio(pcm.data(), pcm.size()), 0u);
+
+    EXPECT_EQ(fake_ice_.sent().size(), kFrames);
+    EXPECT_EQ(state_.audio_accum_frames, kResidual)
+        << "the partial frame stays behind for the next call";
+    ASSERT_EQ(codec_rec_.encoded_frames.size(), kFrames);
+    for (std::size_t f = 0; f < kFrames; ++f) {
+        const float expected = static_cast<float>(f + 1);
+        for (std::size_t i = 0; i < kFrameSamples; ++i) {
+            ASSERT_EQ(codec_rec_.encoded_frames[f][i], expected)
+                << "frame " << f << " was encoded from the wrong offset";
+        }
+    }
 }
 
 TEST_F(AudioPipelineTest, SendChunkedCaptureYieldsOnePacketPerFrame) {

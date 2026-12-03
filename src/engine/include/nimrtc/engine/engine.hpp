@@ -77,6 +77,7 @@
 #ifndef NIMRTC_ENGINE_ENGINE_HPP
 #define NIMRTC_ENGINE_ENGINE_HPP
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -3185,9 +3186,17 @@ public:
      *  @return true when the hangup was performed. */
     NIMRTC_API_STABLE bool     hangup(std::string_view reason) noexcept;
 
-    /** True iff the engine is in the kOpen state. Cheap inline check;
-     *  usable from any thread (reads an atomic state_). */
-    NIMRTC_API_STABLE bool     is_open() const noexcept { return state_ == State::kOpen; }
+    /** True iff the engine is in the kOpen state.  Cheap inline check;
+     *  **usable from any thread** -- this is the one member that is
+     *  genuinely thread-safe: it reads an atomic flag, not the engine's
+     *  session state.
+     *
+     *  Note that "thread-safe" here is a statement about *this call*, not
+     *  a licence to drive the engine from another thread: the media plane
+     *  (`send_audio()`, `send_video()`, `start_video()`, …) is still
+     *  single-threaded, and the flag is only a cheap guard against
+     *  calling into a closed engine. */
+    NIMRTC_API_STABLE bool     is_open() const noexcept { return state_.load(std::memory_order_acquire) == State::kOpen; }
 
     /** Optional early setup: creates the ICE transport (and all other modules)
      *  WITHOUT starting ICE candidate gathering.  Callers can then call
@@ -6325,7 +6334,20 @@ private:
     std::string                        resolved_dc_factory_id_;
 
     enum class State { kConstructed, kOpen, kClosed };
-    State state_ = State::kConstructed;
+
+    // The engine's lifecycle state.
+    //
+    // It is **atomic** because `is_open()` is documented as usable from any
+    // thread: the media plane's guards (`send_audio()`, `send_video()`,
+    // `start_video()`, `create_data_channel()`) all read it, and a host
+    // that runs those on a worker thread while the main thread closes the
+    // engine must not read a torn / stale value.  The plain `State` this
+    // replaced was a data race on every such read.
+    //
+    // The rest of the engine is **not** thread-safe -- only this flag and
+    // the statistics counters are.  See the class-level note on
+    // `NimRTCEngine`'s thread model.
+    std::atomic<State> state_{State::kConstructed};
 
     // Out-of-line helpers whose definitions live in engine.cpp and pull in
     // the concrete module headers.  Public API keeps the header free of

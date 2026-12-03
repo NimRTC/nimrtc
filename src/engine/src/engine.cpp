@@ -26,6 +26,7 @@
 // Behaviour unchanged; see engine_impl.hpp.
 #include "engine_impl.hpp"
 #include "engine_device_policy.hpp"
+#include "engine_fec_state.hpp"
 #include "video_pipeline.hpp"
 
 #include <mutex>
@@ -145,6 +146,11 @@ NimRTCEngine::~NimRTCEngine() {
     if (state_ == State::kOpen) {
         close();
     }
+    // `open()` allocates the FEC state before every later step that can
+    // fail.  A failed open leaves state_ != kOpen, so close() is a no-op
+    // and the destructor is the only place that can release it.
+    delete fec_;
+    fec_ = nullptr;
     delete impl_;
     impl_ = nullptr;
 }

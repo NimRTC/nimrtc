@@ -15,11 +15,44 @@
  * Shares engine_impl.hpp.
  */
 #include "engine_impl.hpp"
+#include <nimrtc/plugins/redundancy_codec.hpp>  // inbound RED demux (v1.4 R1)
+#include "engine_fec_state.hpp"  // FEC state (v1.4 R2 — FEC slice)
+
+#include <algorithm>
+#include <array>
 
 namespace nimrtc::engine {
 
 
 void NimRTCEngine::init_bwe_scheduler() noexcept {
+    // v1.4 R2 — FEC state.  Allocated at open, next to the scheduler the
+    // FEC drain observes.  The scheme is resolved through the seam: an
+    // explicit name wins; otherwise the whitelisted profiles fall back to
+    // the seam's default scheme.  The FEC payload type is derived from
+    // the session's dynamic payload types (video, the RTX retransmission
+    // type, audio, DTMF) — both ends compute it identically.
+    if (fec_ == nullptr) {
+        fec_ = new detail::FecState(config_.fec_overhead_percent);
+        const plugins::IRedundancyCodec* codec = nullptr;
+        if (!config_.fec_scheme_name.empty()) {
+            const plugins::IRedundancyCodecFactory* factory =
+                plugins::resolve_redundancy_codec(config_.fec_scheme_name);
+            codec = factory != nullptr ? factory->create() : nullptr;
+        } else if (fec_profile_enabled()) {
+            codec = plugins::resolve_default_fec_codec();
+        }
+        fec_->set_codec(codec);
+        const std::uint8_t video_pt =
+            config_.video_sender_tuning.payload_type;
+        const std::uint8_t rtx_pt =
+            config_.video_sender_tuning.rtx_payload_type != 0
+                ? config_.video_sender_tuning.rtx_payload_type
+                : static_cast<std::uint8_t>(video_pt + 1);
+        const std::array<std::uint8_t, 3> taken{
+            rtx_pt, config_.audio_codec.payload_type,
+            config_.dtmf_payload_type};
+        fec_->set_video_payload_type(video_pt, taken);
+    }
     impl_->transport_manager.init_bwe_scheduler(
         config_, on_error_, ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
 }
@@ -54,6 +87,8 @@ void NimRTCEngine::feed_bwe_from_net_feedback() noexcept {
 
 
 void NimRTCEngine::shutdown_bwe_scheduler() noexcept {
+    delete fec_;
+    fec_ = nullptr;
     impl_->transport_manager.shutdown_bwe_scheduler(
         ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
 }
@@ -362,6 +397,15 @@ int NimRTCEngine::tick() noexcept {
         }
     }
 
+    // ---- R4: the simulcast layer selection (r4-simulcast-negotiation) ----
+    //
+    // The receive-side decision runs on the same BWE estimate the rate
+    // controllers just read: the current selection's band crossed (with
+    // the hysteresis band) moves the selection one layer.  Switching is a
+    // *state* change — the rid whose SSRC is decoded — so it never
+    // touches the SDP and never waits for a renegotiation.
+    maybe_hint_simulcast_switch();
+
     // ---- Feed the video rate controllers their measured rate (E6) -------
     //
     // The second half of the rate-control loop.  The call above hands
@@ -405,8 +449,25 @@ int NimRTCEngine::tick() noexcept {
     // the drain is skipped entirely (the 24 h soak saw 26 627 refusals
     // from draining into a dead transport), and the callback keeps its
     // own guard for packets queued before the link died.
-    impl_->transport_manager.drain_scheduler(
-        impl_->session_state, ice_t_, scheduler_);
+    //
+    // v1.4 R2 (FEC): when FEC is active and SRTP is off, the engine drains
+    // the scheduler itself so it can observe the outbound video packets it
+    // protects (SRTP would put ciphertext in the scheduler — FEC protects
+    // plaintext media).  The manager's drain has no observation hook, so
+    // this is the one place the sender's budget can watch the media.
+    if (fec_ != nullptr && fec_->active() && !impl_->security.srtp_installed) {
+        const std::int64_t now_us = static_cast<std::int64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                core::SteadyClock::now().time_since_epoch()).count());
+        fec_->on_tick(now_us,
+                      scheduler_ != nullptr
+                          ? scheduler_->pacing_rate(plugins::PacedClass::kVideo)
+                          : 0);
+        drain_scheduler_fec();
+    } else {
+        impl_->transport_manager.drain_scheduler(
+            impl_->session_state, ice_t_, scheduler_);
+    }
 
     // ---- Drive the audio receive pipeline (v1.2.0, audio pipeline WP-7) --
     // Clock-driven (spec A-1 / A-3 / A-4): the tick makes the output
@@ -763,7 +824,7 @@ void NimRTCEngine::on_transport_recv(const plugins::BufferView& pkt) noexcept {
         [this] { return is_ice_connected(); },
         video_encoder_, state_ == State::kOpen,
         [this](plugins::BufferView rtcp) { handle_rtcp(rtcp); },
-        [this](const rtp::PacketView& packet) { handle_rtp(packet); },
+        [this](const rtp::PacketView& packet) { route_inbound_rtp(packet); },
         [this](NimRTCEngine::CallFailure failure, std::string_view reason) {
             fail_call_state(failure, reason);
         },
@@ -778,7 +839,7 @@ void NimRTCEngine::dispatch_media_inbound(plugins::BufferView view,
     impl_->transport_manager.dispatch_media_inbound(
         view, tried_srtp,
         [this](plugins::BufferView rtcp) { handle_rtcp(rtcp); },
-        [this](const rtp::PacketView& packet) { handle_rtp(packet); });
+        [this](const rtp::PacketView& packet) { route_inbound_rtp(packet); });
 }
 
 
@@ -787,7 +848,184 @@ void NimRTCEngine::feed_media_inbound(const std::uint8_t* pkt,
     impl_->transport_manager.feed_media_inbound(
         pkt, len, [this] { return is_open(); },
         [this](plugins::BufferView rtcp) { handle_rtcp(rtcp); },
-        [this](const rtp::PacketView& packet) { handle_rtp(packet); });
+        [this](const rtp::PacketView& packet) { route_inbound_rtp(packet); });
+}
+
+
+// ---------------------------------------------------------------------------
+// Inbound RED demux (v1.4 R1 — redundancy slice)
+//
+// A packet on the configured RED payload type is a *protected* audio
+// packet: its payload is RFC 2198 framing wrapping the primary block plus
+// redundant copies.  It is unwrapped through the `plugins::IRedundancyCodec`
+// resolved from the registry (Q1-a) and the restored primary block is
+// forwarded into the media path under the payload type it carried.  A
+// payload whose block framing does not parse is dropped whole — exactly
+// one packet, never the intact primary leaking out as a second media
+// packet.
+// ---------------------------------------------------------------------------
+
+void NimRTCEngine::route_inbound_rtp(const rtp::PacketView& pv) noexcept {
+    // v1.4 R2 — FEC demux.  A packet on the derived FEC payload type is a
+    // repair packet, never media: the buffered members of its SSRC are
+    // handed to the codec and, when exactly one is missing, the recovered
+    // media packet is rebuilt and forwarded into the media path.  FEC is
+    // gated on plaintext (it protects media bytes before SRTP), so under
+    // SRTP the demux is off and repair packets would be treated as media.
+    if (fec_ != nullptr && fec_->active() && !impl_->security.srtp_installed &&
+        pv.payload_type == fec_->fec_payload_type()) {
+        const auto recovered = fec_->on_repair_packet(pv.ssrc, pv.payload);
+        if (recovered.has_value()) {
+            rtp::PacketView forwarded = pv;
+            forwarded.ssrc         = pv.ssrc;
+            forwarded.seq          = recovered->seq;
+            forwarded.payload_type = recovered->payload_type;
+            forwarded.timestamp    = recovered->timestamp;
+            forwarded.marker       = recovered->marker;
+            forwarded.payload =
+                core::ByteSpan{recovered->payload.data(),
+                               recovered->payload.size()};
+            handle_rtp(forwarded);
+        }
+        return;  // the repair packet itself never enters the media path
+    }
+
+    // v1.4 R2 — the media packets the receiver buffers for recovery are
+    // the protected video stream (a bounded ring inside the FEC state).
+    // The packet is still routed as ordinary media below.
+    if (fec_ != nullptr && fec_->active() && !impl_->security.srtp_installed) {
+        fec_->on_media_packet(pv.raw);
+    }
+
+    // Redundancy off: every inbound payload type is ordinary media — the
+    // path is byte-identical to before the slice.
+    if (config_.redundancy_codec_name.empty() ||
+        config_.redundancy_payload_type == 0 ||
+        pv.payload_type != config_.redundancy_payload_type) {
+        handle_rtp(pv);
+        return;
+    }
+
+    const plugins::IRedundancyCodecFactory* factory =
+        plugins::resolve_redundancy_codec(config_.redundancy_codec_name);
+    // A configured name that no module registered (Q1-a: the host is
+    // responsible for linking the module object in) falls back to ordinary
+    // media handling: the packet is not RED as far as this engine knows.
+    if (factory == nullptr) {
+        handle_rtp(pv);
+        return;
+    }
+
+    const plugins::IRedundancyCodec* codec = factory->create();
+    const auto decoded = codec->decode(pv.payload);
+    if (!decoded.ok()) {
+        ++redundancy_drops_;
+        NIMRTC_LOG_WARN("red: dropped corrupt inbound RED packet (ssrc="
+                        << pv.ssrc << ", seq=" << pv.seq
+                        << ", payload_bytes=" << pv.payload.size() << "): "
+                        << decoded.error().message());
+        return;
+    }
+
+    rtp::PacketView forwarded = pv;
+    forwarded.payload_type = decoded.value().primary_payload_type;
+    forwarded.payload = decoded.value().primary_payload;
+    handle_rtp(forwarded);
+}
+
+
+std::uint64_t NimRTCEngine::redundancy_drops() const noexcept {
+    return redundancy_drops_;
+}
+
+
+// ---------------------------------------------------------------------------
+// FEC plane (v1.4 R2 — FEC slice)
+// ---------------------------------------------------------------------------
+
+std::uint64_t NimRTCEngine::fec_sent() const noexcept {
+    return fec_ != nullptr ? fec_->fec_sent() : 0;
+}
+
+
+std::uint64_t NimRTCEngine::fec_recovered() const noexcept {
+    return fec_ != nullptr ? fec_->fec_recovered() : 0;
+}
+
+
+std::uint64_t NimRTCEngine::fec_overhead_bps() const noexcept {
+    return fec_ != nullptr ? fec_->fec_overhead_bps() : 0;
+}
+
+
+bool NimRTCEngine::fec_profile_enabled() const noexcept {
+    const std::string& profile = config_.connectivity_profile;
+    for (const std::string& enabled : config_.fec_enabled_profiles) {
+        if (enabled == profile) return true;
+    }
+    return false;
+}
+
+
+void NimRTCEngine::drain_scheduler_fec() noexcept {
+    if (scheduler_ == nullptr) return;
+    if (impl_->session_state.ice_send_blocked.load(std::memory_order_acquire)) {
+        return;
+    }
+    scheduler_->drain_with(64, [this](plugins::Priority prio,
+                                      core::ByteSpan data) {
+        if (impl_->session_state.ice_send_blocked.load(
+                std::memory_order_acquire)) {
+            return false;
+        }
+        // The sender's budget observes the outbound video packets and
+        // takes the repair packet each completed group allows.
+        const bool is_video = prio == plugins::Priority::kVideoKeyframe ||
+                              prio == plugins::Priority::kVideo;
+        if (is_video) {
+            fec_->observe_media(data);
+            if (auto repair = fec_->maybe_take_repair()) {
+                send_fec_repair(repair->ssrc, repair->timestamp,
+                                repair->payload);
+            }
+        }
+        if (ice_t_ == nullptr) return false;
+        plugins::BufferView bv{data.data(), data.size()};
+        ice_t_->send(bv, {});
+        return true;
+    });
+}
+
+
+void NimRTCEngine::send_fec_repair(
+    std::uint32_t ssrc, std::uint32_t timestamp,
+    core::ByteSpan payload) noexcept {
+    if (ice_t_ == nullptr || fec_ == nullptr) return;
+    const std::uint8_t fec_pt = fec_->fec_payload_type();
+    if (fec_pt == 0) return;
+
+    // The repair RTP header (12 octets, V=2, no marker, no CSRC /
+    // extension / padding), stamped by hand: the packet builder is a
+    // concentrated symbol (ADR-025 Decision 4), so the one repair path
+    // lays out the fixed header directly.
+    std::vector<std::uint8_t> packet(12 + payload.size());
+    packet[0] = 0x80;
+    packet[1] = fec_pt;
+    const std::uint16_t seq = fec_->repair_rtp_seq();
+    packet[2] = static_cast<std::uint8_t>((seq >> 8) & 0xFF);
+    packet[3] = static_cast<std::uint8_t>(seq & 0xFF);
+    packet[4] = static_cast<std::uint8_t>((timestamp >> 24) & 0xFF);
+    packet[5] = static_cast<std::uint8_t>((timestamp >> 16) & 0xFF);
+    packet[6] = static_cast<std::uint8_t>((timestamp >> 8) & 0xFF);
+    packet[7] = static_cast<std::uint8_t>(timestamp & 0xFF);
+    packet[8]  = static_cast<std::uint8_t>((ssrc >> 24) & 0xFF);
+    packet[9]  = static_cast<std::uint8_t>((ssrc >> 16) & 0xFF);
+    packet[10] = static_cast<std::uint8_t>((ssrc >> 8) & 0xFF);
+    packet[11] = static_cast<std::uint8_t>(ssrc & 0xFF);
+    std::copy(payload.begin(), payload.end(), packet.begin() + 12);
+
+    plugins::BufferView bv{packet.data(), packet.size()};
+    ice_t_->send(bv, {});
 }
 
 

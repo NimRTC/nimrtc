@@ -412,37 +412,56 @@ test('判据 14：公共头的 NIMRTC_API 符号数量与基线一致', () => {
     // 本片**没有**新增、删除或改动任何公共签名 —— 协作者是引擎的
     // 私有实现。所以公共头里 `NIMRTC_API_*` 标记的行数必须与基线一致。
     //
-    // 基线取自本片的起点提交（`Refs-Slice` 提交之前的树）。取不到就
-    // 跳过这一腿（不是静默 PASS）：源侧判据已经覆盖了「公共 API
-    // 没被改」这件事。
-    const r = spawnSync('git', ['log', '--format=%H', '-n', '50'], {
+    // 比较的是「本片自己的提交之后」与「本片的基线」两端，而不是
+    // 当前 HEAD 与基线。
+    //
+    // 为什么必须比「本片自己的提交之后」：判据 14 断言的是**本片**
+    // 没动公共 API，别的切片动了不算它的账。而「当前 HEAD」里可能
+    // 已经有别的切片的新增 API —— R1/R3/R4/R2 叠在同一条分支上时，
+    // engine.hpp 的标记数从 222 涨到 229（那 7 个是 R1 +1、R3 +3、
+    // R2 +3 各自合法新增的），比 HEAD 就会把别人的账算到本片头上。
+    //
+    // 基线与「本片自己的提交」都用共享的
+    // `ws.findSliceCommits()` / `ws.sliceBoundaryCommit()` 解析 ——
+    // 它们按「合并 → 签收标题 → feat(<id>): 标题 → 最新 trailer
+    // 提交」的阶梯找边界，并排除汇总提交和 docs(...) 事务性提交。
+    //
+    // 为什么不能用「最近 50 条里正文含 slice id 的第一条」：那条规则
+    // 会挑到切片签收**之后**的事务性提交，基线落在整条版本线的
+    // **起点**，把别的切片合法新增的公共 API 也算成本片改的。
+    //
+    // 取不到就跳过这一腿（不是静默 PASS）：源侧判据已经覆盖了
+    // 「公共 API 没被改」这件事。
+    const own = ws.findSliceCommits({
+        root: ROOT, sliceId: SLICE_ID, headRef: 'HEAD',
+    });
+    if (!own.commits.length) return;
+
+    const boundary = ws.sliceBoundaryCommit(ROOT, SLICE_ID, 'HEAD');
+    if (!boundary) return;
+
+    const parent = spawnSync('git', ['rev-parse', `${boundary}^`], {
         cwd: ROOT, encoding: 'utf8', timeout: 60000,
     });
-    if (r.status !== 0) return;
+    if (parent.status !== 0) return;
+    const base = `${parent.stdout || ''}`.trim();
 
-    const commits = `${r.stdout || ''}`.split(/\r?\n/).filter(Boolean);
-    let base = null;
-    for (const c of commits) {
-        const show = spawnSync('git', ['show', '-s', '--format=%B', c], {
-            cwd: ROOT, encoding: 'utf8', timeout: 60000,
-        });
-        const body = show.stdout || '';
-        if (body.includes(`Refs-Slice: ${SLICE_ID}`) ||
-            body.includes(`feat(${SLICE_ID}): slice approved`)) {
-            base = `${c}^`;
-            break;
-        }
-    }
-    if (!base) return; // 还没有本片的提交 —— 跳过执行腿。
+    // 本片自己的最后一条提交：判据 14 要看的是「本片动手之后」的树，
+    // 而不是「所有切片都动手之后」的树。
+    const ownLast = own.commits[own.commits.length - 1];
 
-    const cur = readText('src/engine/include/nimrtc/engine/engine.hpp');
+    const cur = spawnSync('git', ['show',
+        `${ownLast}:src/engine/include/nimrtc/engine/engine.hpp`], {
+        cwd: ROOT, encoding: 'utf8', timeout: 60000,
+    });
+    if (cur.status !== 0) return;
     const old = spawnSync('git', ['show', `${base}:src/engine/include/nimrtc/engine/engine.hpp`], {
         cwd: ROOT, encoding: 'utf8', timeout: 60000,
     });
     if (old.status !== 0) return;
 
     const count = (s) => (s.match(/NIMRTC_API_(UN)?STABLE/g) || []).length;
-    assert.equal(count(cur), count(old.stdout),
+    assert.equal(count(cur.stdout), count(old.stdout),
         '判据 14：公共头的 NIMRTC_API_* 标记数必须与基线一致（公共签名没变）');
 });
 

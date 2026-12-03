@@ -13,6 +13,20 @@
 # R1 (v1.1): engine.cpp was a single ~4.5 kLOC TU; it is now five
 # responsibility-grouped TUs sharing private engine_impl.hpp.
 # Public header untouched (L4); behaviour unchanged.
+#
+# v1.4 R1 (redundancy slice, Q2-a): the RFC 2198 RED module is added here
+# rather than from src/modules/CMakeLists.txt — it is engine-mandatory
+# (not an NIMRTC_MODULE_* option), so its subdirectory is wired from the
+# engine, the sole consumer that needs it at composition time.  The
+# redundancy target must exist before nimrtc_engine's PRIVATE link below.
+add_subdirectory(../modules/redundancy ${CMAKE_CURRENT_BINARY_DIR}/redundancy)
+# v1.4 R2 (FEC slice, Q2-a): the RFC 5109 / RFC 8627 FEC payload-format
+# module is added here rather than from src/modules/CMakeLists.txt — it is
+# engine-mandatory (not an NIMRTC_MODULE_* option), so its subdirectory is
+# wired from the engine, the sole consumer that needs it at composition
+# time.  The fec target must exist before nimrtc_engine's PRIVATE link
+# below.
+add_subdirectory(../modules/fec ${CMAKE_CURRENT_BINARY_DIR}/fec)
 add_library(nimrtc_engine STATIC
     src/engine.cpp
     src/engine_transport.cpp
@@ -223,6 +237,26 @@ target_link_libraries(nimrtc_engine
         # a wire contract that is not replaceable (ADR-025 / the L4
         # exception in AGENTS.md), not a pluggable implementation.
         nimrtc::rtx
+        # v1.4 R1 (redundancy slice, Q2-a): the RFC 2198 RED *payload
+        # format* module.  The engine reaches the codec only through the
+        # `plugins::IRedundancyCodec` seam (registered under id "red" by
+        # the module's static initialiser, resolved per packet from the
+        # registry) — it never includes the module's header.  The PRIVATE
+        # link is what makes the library part of the engine's composition;
+        # Q1-a: whether the "red" registration *runs* depends on the
+        # module object being pulled in (hosts / tests that reference a
+        # `redundancy::` symbol get it; a production host that wants RED
+        # must ensure the module object is linked).
+        nimrtc::redundancy
+        # v1.4 R2 (FEC slice, Q2-a): the RFC 5109 / RFC 8627 FEC *payload
+        # format* module.  The engine reaches the codecs only through the
+        # `plugins::IRedundancyCodec` seam (registered by the module's static
+        # initialiser under the ids the seam's constants name, resolved at
+        # open) — it never includes the module's header.  The PRIVATE link is
+        # what makes the library part of the engine's composition; Q1-a:
+        # whether the scheme registrations *run* depends on the module object
+        # being pulled in, exactly like "red".
+        nimrtc::fec
         nimrtc::jb             # JitterBuffer (P1) — the *plugin* that the
                                # audio receive pipeline injects through the
                                # IJB seam (spec B-3); the engine itself no

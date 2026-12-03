@@ -154,8 +154,14 @@ PROBES: list[tuple[str, str, str, str, str]] = [
      "src/modules", r"modules/redundancy"),
 
     # -- R2: FEC ---------------------------------------------------------
-    ("R2", "there is no FEC scheme", "absent",
+    # R2 landed (`src/modules/fec/`): ULPFEC (RFC 5109) and FlexFEC
+    # (RFC 8627) behind the R1 seam.  The row now expects it.
+    ("R2", "there is no FEC scheme", "present",
      "src", "ulpfec|flexfec"),
+    # The SDP still emits NO FEC attributes, and that is deliberate:
+    # R2 negotiates the FEC payload type through the R1 seam rather
+    # than writing FEC attributes into the SDP.  This row asserts a
+    # property that still holds -- flipping it would make the table lie.
     ("R2", "the SDP emits no FEC attributes", "absent",
      "src/modules/sdp", "ulpfec|flexfec"),
 
@@ -172,15 +178,24 @@ PROBES: list[tuple[str, str, str, str, str]] = [
      "src/engine/src", "video_simulcast_negotiation"),
 
     # -- R5: the second split level --------------------------------------
-    ("R5", "there is no per-encoding share", "absent",
+    # R5 landed: `allocate_encoding_shares()` in engine_video_state.hpp
+    # splits a stream's share among its encodings (the same
+    # largest-remainder rule the session split uses).
+    ("R5", "there is no per-encoding share", "present",
      "src/engine/src", "encoding_share|per_encoding_share"),
 
     # -- R6: SVC receive --------------------------------------------------
-    ("R6", "there is no spatial-layer receive", "absent",
+    # R6 landed: `src/modules/vp9/{include,src}/.../svc.*` parses the
+    # VP9 payload descriptor and the Scalability Structure and computes
+    # the ancestor dependency closure.
+    ("R6", "there is no spatial-layer receive", "present",
      "src/modules/vp9", "spatial_layer|ss_structure|dependency_descriptor"),
 
     # -- R7: the measurement ---------------------------------------------
-    ("R7", "there is no committed loss artifact", "absent",
+    # R7 landed: `docs/benchmarks/v1.4x-loss-layers.md` -- the committed
+    # artifact with the three baselines side by side.  It carries the
+    # `rtx_only` / `fec_recovered` markers the plan's probe looks for.
+    ("R7", "there is no committed loss artifact", "present",
      "docs/benchmarks", "rtx_only|fec_recovered"),
 ]
 
@@ -358,6 +373,21 @@ def self_test() -> int:
             continue
         check(all(r[2] == "absent" for r in rows),
               "an open item's rows must not be flagged")
+    # The SDP row is *deliberately* still `absent`: R2 negotiates the FEC
+    # payload type through the R1 seam and writes NO FEC attribute into
+    # the SDP.  It asserts a property that still holds, not the mere
+    # existence of a thing -- so it is exempt from "closed => present".
+    #
+    # The exemption is a per-row declaration, not a wildcard: it names
+    # the one row it applies to, and it says WHY (the property).  A
+    # blanket exemption would turn the rule off; this keeps it on for
+    # every other row.
+    ABSENT_OK_WHEN_CLOSED = {
+        ("R2", "the SDP emits no FEC attributes"):
+            "R2 negotiates the FEC payload type through the R1 seam "
+            "and deliberately writes no FEC attribute into the SDP",
+    }
+
     # The clause, applied to the real plan: every item it marks CLOSED
     # must have a row here that expects "present".  R1, R3 and R4 are
     # CLOSED there (`version/v7`), so the clause now holds their rows
@@ -371,11 +401,27 @@ def self_test() -> int:
             check(bool(rows),
                   "the real plan declares %s CLOSED, but the checker has "
                   "no row for it" % item)
-            for _, _, expect, _, _ in rows:
-                check(expect == "present",
-                      "the real plan declares %s CLOSED, so every row "
-                      "must expect 'present'; a row that still expects "
-                      "'absent' is a permanent false alarm" % item)
+            for _, claim, expect, _, _ in rows:
+                if expect == "present":
+                    continue
+                exempt = ABSENT_OK_WHEN_CLOSED.get((item, claim))
+                if exempt is None:
+                    check(False,
+                          "the real plan declares %s CLOSED, so every row "
+                          "must expect 'present'; a row that still expects "
+                          "'absent' is a permanent false alarm" % item)
+                else:
+                    # An exemption must itself still be true: the property
+                    # it names has to hold in the tree, or the exemption
+                    # has rotted into a licence to lie.
+                    scope = [p for p in PROBES
+                             if p[0] == item and p[1] == claim][0][3]
+                    check(search(scope, [p for p in PROBES
+                                         if p[0] == item
+                                         and p[1] == claim][0][4]) == [],
+                          "the exemption for %s's %r row is no longer true: "
+                          "%s still matches under %s"
+                          % (item, claim, exempt, scope))
 
     if failures:
         print("FAIL -- the self-test caught a misclassification:")

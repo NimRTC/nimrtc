@@ -138,7 +138,8 @@ build_ulpfec_repair(std::span<const plugins::FecMediaPacket> group) noexcept {
         }
         mask = static_cast<std::uint16_t>(
             mask | (static_cast<std::uint16_t>(1u) << (15u - offset)));
-        if (m.payload.size() > protection_length) protection_length = m.payload.size();
+        if (m.payload.size() > protection_length)
+            protection_length = static_cast<std::uint32_t>(m.payload.size());
         if (offset >= highest_offset) {
             highest_offset = offset;
             highest_ts = m.timestamp;
@@ -196,12 +197,12 @@ recover_ulpfec(core::ByteSpan repair_payload,
                 std::to_string(repair_payload.size()) + " bytes)");
     }
     const std::uint16_t base = be16(repair_payload.subspan(2, 2));
-    const std::uint32_t ts_recovery =
-        (static_cast<std::uint32_t>(repair_payload[4]) << 24) |
-        (static_cast<std::uint32_t>(repair_payload[5]) << 16) |
-        (static_cast<std::uint32_t>(repair_payload[6]) << 8) |
-        static_cast<std::uint32_t>(repair_payload[7]);
-    const std::uint16_t length_recovery = be16(repair_payload.subspan(8, 2));
+    // The FEC header's TS Recovery and Length Recovery fields (bytes
+    // 4..9) are **not** read here: the recovered timestamp and length
+    // come out of the XOR of the header bytes with the received
+    // members' protected bit strings (recovery[4..7] / recovery[8..9]
+    // below), which is the value RFC 5109 §9.1 specifies.  Parsing them
+    // separately would only re-read the same bytes.
     const std::uint16_t protection_length = be16(repair_payload.subspan(10, 2));
     const std::uint16_t mask = be16(repair_payload.subspan(12, 2));
     const core::ByteSpan xor_payload = repair_payload.subspan(kUlpfecPayloadPrefixSize);

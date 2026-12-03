@@ -310,6 +310,7 @@ public:
      *          codec). */
     virtual core::Result<FecRepairPacket>
     encode_fec_repair(std::span<const FecMediaPacket> group) const noexcept {
+        (void)group;
         return core::Result<FecRepairPacket>::fail(
             core::ErrorCode::NotImplemented,
             "this redundancy codec does not implement FEC repair encoding");
@@ -336,6 +337,8 @@ public:
     virtual core::Result<FecRecoveredPacket>
     decode_fec_repair(core::ByteSpan repair_payload,
                       std::span<const FecMediaPacket> group) const noexcept {
+        (void)repair_payload;
+        (void)group;
         return core::Result<FecRecoveredPacket>::fail(
             core::ErrorCode::NotImplemented,
             "this redundancy codec does not implement FEC repair decoding");

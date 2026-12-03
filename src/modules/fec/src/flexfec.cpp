@@ -175,7 +175,8 @@ build_flexfec_repair(std::span<const plugins::FecMediaPacket> group) noexcept {
                 core::ErrorCode::InvalidArgument,
                 "flexfec: the group spans more than 15 sequence numbers");
         }
-        if (m.payload.size() > protection_length) protection_length = m.payload.size();
+        if (m.payload.size() > protection_length)
+            protection_length = static_cast<std::uint32_t>(m.payload.size());
         if (offset >= highest_offset) {
             highest_offset = offset;
             highest_ts = m.timestamp;
@@ -239,12 +240,12 @@ recover_flexfec(core::ByteSpan repair_payload,
             "flexfec: the repair packet is not a flexible-mask FEC packet "
             "(R/F bits set)");
     }
-    const std::uint16_t length_recovery = be16(repair_payload.subspan(2, 2));
-    const std::uint32_t ts_recovery =
-        (static_cast<std::uint32_t>(repair_payload[4]) << 24) |
-        (static_cast<std::uint32_t>(repair_payload[5]) << 16) |
-        (static_cast<std::uint32_t>(repair_payload[6]) << 8) |
-        static_cast<std::uint32_t>(repair_payload[7]);
+    // The FEC header's Length Recovery and TS Recovery fields (bytes
+    // 2..7) are **not** read here: the recovered length and timestamp
+    // come out of the XOR of the header bytes with the received
+    // members' protected bit strings (recovery[4..7] below), which is
+    // the value RFC 5109 §9.1 specifies.  Parsing them separately
+    // would only re-read the same bytes.
     const std::uint16_t base = be16(repair_payload.subspan(8, 2));
     const std::uint8_t k = repair_payload[10] >> 5;
     if (k != 0) {

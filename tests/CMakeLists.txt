@@ -810,9 +810,19 @@ function(nimrtc_add_engine_test name source)
     # real failures take too long to surface.
     set_tests_properties(${name} PROPERTIES TIMEOUT 90)
     if(COMMAND gtest_discover_tests)
+        # The macro links nimrtc::web_transport (via the unified
+        # kDefaultRegistrars[] table), and web_transport links the msquic
+        # SHARED library — so every engine-test executable imports
+        # msquic.dll and must have it co-located before it can run.  A
+        # build-time discovery probe would run *before* the POST_BUILD
+        # msquic copy below lands, so discovery defers to ctest-time
+        # (PRE_TEST): in a fresh build tree the exe is DLL-less until the
+        # copy completes, and the probe would fail with STATUS_DLL_NOT_FOUND
+        # (0xc0000135).  See cmake/NimRTCTest.cmake for the rationale.
         gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 90
-            DISCOVERY_TIMEOUT 60)
+            DISCOVERY_TIMEOUT 60
+            DISCOVERY_MODE PRE_TEST)
     endif()
     # Linking nimrtc::engine pulls in nimrtc::dtls (via the unified
     # kDefaultRegistrars[] table), and the wolfSSL backend resolves its
@@ -820,6 +830,9 @@ function(nimrtc_add_engine_test name source)
     # into the test output directories so any test that opens a real DTLS
     # session finds them.  See cmake/NimRTCTest.cmake for the rationale.
     nimrtc_copy_wolfssl_certs(${name})
+    # Stage msquic.dll next to the binary (see the discovery comment
+    # above): the POST_BUILD copy must precede the ctest-time discovery.
+    nimrtc_copy_msquic_dll(${name})
 endfunction()
 
 # ----------------------------------------------------------------------------
@@ -3207,6 +3220,41 @@ nimrtc_add_engine_test(test_r4_simulcast_negotiation
 target_include_directories(test_r4_simulcast_negotiation PRIVATE
     "${CMAKE_SOURCE_DIR}/src/engine/src")
 nimrtc_add_engine_test(test_r4_layer_selection test_r4_layer_selection.cpp)
+
+# R5 (the ladder split): a multi-encoding stream's share, divided among
+# its encodings by the *same* rule the session split uses
+# (specs/slices/r5-ladder-split.md).  The pure split is tested against
+# the shared `allocate_bandwidth` function — one rule, not two — plus the
+# sum / zero-weight / high→low order / resolution-floor criteria; the
+# engine-level case drives the stats wiring with the fake BWE.  The
+# split lives in the engine's private headers, so the engine's
+# implementation directory is on the include path, exactly as
+# `test_r4_simulcast_negotiation` does.
+nimrtc_add_engine_test(test_r5_ladder_split test_r5_ladder_split.cpp)
+target_include_directories(test_r5_ladder_split PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/engine/src"
+    # The engine's private headers pulled in through `engine_video_state.hpp`
+    # include two modules' public headers that the engine resolves via its
+    # own private links (`nimrtc::video_sdp_attributes` /
+    # `nimrtc::video_stats`) and `nimrtc_add_engine_test` does not link:
+    # `video_codec_config.hpp` → `nimrtc/video_sdp_attributes/*` and
+    # `video_stats_bridge.hpp` → `nimrtc/video_stats/*`.  Add their include
+    # dirs directly (the modules themselves are already linked).
+    "${CMAKE_SOURCE_DIR}/src/modules/video_sdp_attributes/include"
+    "${CMAKE_SOURCE_DIR}/src/modules/video_stats/include")
+
+# R6 (the SVC receive): a VP9 SS stream is decoded only up to the
+# requested spatial layer — ancestors must decode, higher layers are
+# pure waste — and up/down switching does not freeze
+# (specs/slices/r6-svc-receive-vp9.md).  `test_r6_svc_receive` pins the
+# per-layer decode accounting and the dependency closure (验收标准 1–2);
+# `test_r6_layer_switch` drives the runtime request knob up and down and
+# asserts the decode never resets, no keyframe request fires, and
+# `decoded_layer` follows the request (验收标准 3–4).  Both push VP9 RTP
+# into the engine's own receiver and read the engine's stats back — the
+# gating wrapper the engine installs is the one under test.
+nimrtc_add_engine_test(test_r6_svc_receive test_r6_svc_receive.cpp)
+nimrtc_add_engine_test(test_r6_layer_switch test_r6_layer_switch.cpp)
 
 # ---------------------------------------------------------------------------
 # Fuzz targets + corpus replay driver (P2 hardening, 2026-11-09).

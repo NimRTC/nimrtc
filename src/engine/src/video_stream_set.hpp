@@ -140,6 +140,27 @@ struct VideoEncoding {
      *  allocation; 0 = does not participate (plan R5 applies it). */
     std::uint32_t target_share = 0;
 
+    // ---- The bandwidth-split state (R5 — the second-level split) ------
+
+    /** The encoding's resolution floor: the lowest picture height, in
+     *  pixels, the split keeps this encoding above.  0 = no floor.
+     *
+     *  The floor is what the second-level split's collapse rule protects:
+     *  at least one encoding of a stream stays above its floor, so the
+     *  receiver always has a watchable rung. */
+    std::uint32_t resolution_floor = 0;
+
+    /** The share of the stream's bandwidth allocation this encoding was
+     *  given by the second-level split, in bits per second.
+     *
+     *  0 until the split has run for this encoding, or when the encoding
+     *  does not participate (a zero `target_share` takes nothing). */
+    std::uint32_t allocated_bps = 0;
+
+    /** The rung of the ladder this encoding's share affords: 0 = the top
+     *  rung, larger = further down (R5 fills it from the split). */
+    std::uint32_t ladder_level = 0;
+
     // ---- The encoding's own plugin instances ----------------------------
 
     /** The encoding's encoder (the outbound direction). */

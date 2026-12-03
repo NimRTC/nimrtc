@@ -1389,7 +1389,10 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  simulcast or restricted-id attributes (that is R4); `width` /
      *  `height` are the encoding's resolution; `target_share` is the
      *  encoding's relative share of the stream's bandwidth allocation
-     *  (0 = does not participate; R5 applies it). */
+     *  (0 = does not participate; R5 applies it); `encoding_resolution_floor`
+     *  is the lowest picture height the encoding's share keeps it above
+     *  (0 = no floor; R5's collapse rule guarantees at least one
+     *  encoding of a stream stays above its floor). */
     struct NIMRTC_API_STABLE VideoEncodingConfig {
         std::string stream_id;
         std::string encoding_id;
@@ -1397,6 +1400,7 @@ struct NIMRTC_API_STABLE EngineConfig {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::uint32_t target_share = 0;
+        std::uint32_t encoding_resolution_floor = 0;
     };
 
     /** The extra encodings of the session's streams (default: none).
@@ -1404,6 +1408,19 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  Empty = today's behaviour: every stream is a single-encoding
      *  stream, and `VideoStreamStats::encodings` stays empty. */
     std::vector<VideoEncodingConfig> video_encodings;
+
+    /** Whether a multi-encoding stream's share is split among its
+     *  encodings by the second-level rule (R5 — the ladder split).
+     *
+     *  Default `false` = today's behaviour: each encoding keeps the
+     *  parameters the rate controller's level dictates, and the
+     *  per-encoding `allocated_bps` / `ladder_level` statistics stay at
+     *  their defaults.  When `true`, a stream's share is divided among
+     *  its encodings by the very same rule the session split uses
+     *  (`allocate_bandwidth`, one level down), the encoding's own share
+     *  caps its encoder's bitrate, and the statistics report what each
+     *  encoding was allocated and which rung that affords. */
+    bool encoding_split_enabled = false;
 
     // ---- Video colour description (remote-desktop plan C5) ---------------
     //
@@ -2050,6 +2067,26 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  only a crossing by more than this band moves the selection.  The
      *  default 0 keeps the crossing rule as the spec states it. */
     std::uint32_t simulcast_hysteresis_bps = 0;
+
+    // ---- SVC receive (v1.4 R6 — VP9 SVC receive slice) ------------------
+    //
+    // The receive-side counterpart of the R4 selection: when a VP9
+    // spatial-layer stream (SS structure, RFC 9628 dependency
+    // descriptor) is received, decode only up to the requested layer —
+    // ancestors must decode (data dependency), higher layers must not
+    // (pure waste) — switch up/down without a reset, and report the
+    // actual decoded layer in the stats.
+    //
+    // Both off by default, so a host that never touches them sees exactly
+    // the today's behaviour: every spatial layer is decoded.
+    /** Whether the receive side decodes a VP9 SVC stream only up to the
+     *  requested spatial layer.  Off by default. */
+    bool svc_receive_enabled = false;
+
+    /** The highest spatial layer the receive side decodes (0 = base
+     *  only).  The per-stream runtime override
+     *  `set_video_receive_max_layer` supersedes this value. */
+    std::uint32_t svc_max_layer = 0;
 };
 // ---------------------------------------------------------------------------
 // Public callbacks
@@ -2219,6 +2256,19 @@ struct NIMRTC_API_STABLE VideoEncodingStats {
      *  a lower value for a layer the peer did not request (the reduced
      *  send rate of the spec's §发送端). */
     std::uint32_t send_rate_percent = 100;
+
+    /** The share of the stream's bandwidth allocation this encoding was
+     *  given by the second-level split (R5), in bits per second.
+     *
+     *  0 when the split is off (`encoding_split_enabled == false` —
+     *  today's behaviour), or when this encoding does not participate (a
+     *  zero `target_share` takes nothing). */
+    std::uint32_t allocated_bps = 0;
+
+    /** The rung of the ladder this encoding's share affords (R5):
+     *  0 = the top rung, larger = further down.  Filled by the same
+     *  split that fills `allocated_bps`. */
+    std::uint32_t ladder_level = 0;
 };
 
 /**
@@ -2310,6 +2360,21 @@ struct NIMRTC_API_STABLE VideoStreamStats {
     /** The encoding id of the layer this stream is receiving, matching
      *  `active_rid`.  Empty when `active_rid` is. */
     std::string active_encoding_id;
+
+    /** The spatial layer this stream actually decodes (R6 — SVC
+     *  receive), named like `active_rid`: "sp0", "sp1", ...
+     *
+     *  Empty ("" = no SVC receive) for every stream that does not run
+     *  the VP9 SVC receive path, and when `svc_receive_enabled` is off. */
+    std::string decoded_layer;
+
+    /** The decoded frames per spatial layer (R6 — SVC receive).
+     *
+     *  Index i counts the frames decoded at spatial layer i, so the
+     *  vector has one entry per spatial layer observed on the wire once
+     *  a frame with a layer-info octet was seen (0 .. highest SID).
+     *  Empty when SVC receive is off. */
+    std::vector<std::uint64_t> decoded_frames_per_spatial_layer;
 
     /** The per-encoding statistics of this stream (R3 — the layering
      *  model).
@@ -4079,6 +4144,31 @@ public:
     NIMRTC_API_STABLE
     plugins::Status set_video_sink(std::string_view stream_id,
                                    std::string_view sink_name) noexcept;
+
+    /**
+     * @brief Set the highest VP9 spatial layer the receive side decodes
+     *        for a stream (R6 — SVC receive).
+     *
+     *  When SVC receive is enabled, the receiver decodes only the frames
+     *  whose spatial layer is at or below this number — plus the lower
+     *  layers they depend on (the dependency closure).  Raising or
+     *  lowering the request takes effect on the next inbound frame and
+     *  never resets the decoder (no keyframe request).  The actual layer
+     *  is reported in `VideoStreamStats::decoded_layer`.
+     *
+     *  Calling this also arms the receive gate when `svc_receive_enabled`
+     *  is on; it is the runtime knob the switch tests drive.
+     *
+     *  @param stream_id  The stream's stable id ("default" for the
+     *                    default stream).
+     *  @param max_layer  The highest spatial layer to decode; 0 = base
+     *                    only.
+     *  @return `kOk` on success; `kErrInvalidParam` when the stream is
+     *          unknown; `kErrNotReady` when the engine is closed.
+     */
+    NIMRTC_API_STABLE
+    plugins::Status set_video_receive_max_layer(std::string_view stream_id,
+                                                std::uint32_t max_layer) noexcept;
 
     // ---- Ref-frame timeline map (v1.1 T1/T2, UNSTABLE) -------------------
     //
@@ -6620,6 +6710,20 @@ private:
     // the statistics counters are.  See the class-level note on
     // `NimRTCEngine`'s thread model.
     std::atomic<State> state_{State::kConstructed};
+
+    // The count of inbound packets dropped because their RED framing was
+    // corrupt (v1.4 R1 — redundancy slice).  Plain engine state: it lives
+    // here (not in Impl) because `redundancy_drops()` is a public accessor
+    // read from the engine thread.
+    std::uint64_t redundancy_drops_ = 0;
+
+    // The engine's FEC state (v1.4 R2 — FEC slice): the sender's budget
+    // and the receiver's group buffer, allocated when the engine opens
+    // (`init_bwe_scheduler`) and freed when it shuts down.  It lives here
+    // (not in Impl) because the FEC accessors read it from the engine
+    // thread, and the definition lives in `engine_fec_state.hpp` so this
+    // header stays free of the fec module's headers (Layout Invariant 4).
+    detail::FecState* fec_ = nullptr;
 
     // The count of inbound packets dropped because their RED framing was
     // corrupt (v1.4 R1 — redundancy slice).  Plain engine state: it lives

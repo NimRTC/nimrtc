@@ -205,6 +205,90 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `engine_transport_stats.cpp` 的 `DtlsSession`）。`engine_impl.hpp` 与
   公共头 `engine.hpp` 零改动。
 
+- **RFC 2198 RED 冗余缝 `plugins::IRedundancyCodec`（id `"red"`）与 SDP 写读
+  （r1-redundancy-seam，R1）。**
+  新增三个公共头（ADR-015 增量，200 → 203）：
+  `plugins/redundancy_codec.hpp`（`IRedundancyCodec` / `IRedundancyCodecFactory`
+  / `resolve_redundancy_codec()`，注册在 codec 槽，引擎只认缝不认 scheme 名；
+  `ICodecFactory::create(CodecConfig)` 返回 `nullptr`，实例只经借用的
+  `create()` 获取）、`modules/sdp/redundancy.hpp`（RED 的 rtpmap/fmtp 写出
+  与关联 payload type 解析）、`modules/redundancy/redundancy.hpp`
+  （RFC 2198 §3 块头的构建与解析）。引擎入站按关联 payload type 解复用：
+  RED 包经 `decode()` 还原主块后进入原有媒体路径，冗余块损坏只丢一个包；
+  **默认关闭**（`redundancy_codec_name` 空 + `redundancy_payload_type` 0），
+  好链路不付字节代价；FEC（ULPFEC/FlexFEC）是 R2，本片不做。
+
+- **ULPFEC（RFC 5109）与 FlexFEC（RFC 8627）双 FEC 方案，共用 R1 的
+  `plugins::IRedundancyCodec` 缝（r2-fec-ulpfec-flexfec，R2）。**
+  一个 `fec/` 模块注册两个 scheme id（`"ulpfec"` 先、`"flexfec"` 后，
+  R2-1），都实现 R1 的缝 —— `encode()`/`decode()`（RED 形状）答
+  `NotImplemented`，`encode_fec_repair()`/`decode_fec_repair()` 实现
+  每组一个保护包的 XOR 恢复。引擎**只**通过缝驱动 FEC，不 include
+  `fec/` 的头文件（Layout Invariant 4）；缝上新增 scheme-id 常量
+  `kXorMaskFecSchemeId` / `kFlexibleMaskFecSchemeId` 与默认方案解析
+  `resolve_default_fec_codec()`（ULPFEC 优先），引擎匹配方案只认常量。
+  新增一个公共头（ADR-015 增量，203 → 204）：
+  `modules/fec/fec.hpp`（两个方案的 wire-format 常量、`build_ulpfec_repair` /
+  `recover_ulpfec` / `build_flexfec_repair` / `recover_flexfec`、Q1-a 的
+  `register_default_plugins()`）。**发送端保护是一个预算**（R2-2）：
+  固定开销百分比（默认 20 %）、封顶、受 pacer 视频速率钳制；链路紧张时
+  **宁可不发**也不超预算（`detail::FecState`，`engine_fec_state.hpp`）。
+  **接收端按 (ssrc, group) 缓存**受保护媒体包，从 FEC 流恢复缺包，恢复
+  计入 `fec_recovered()` —— 不是 RTX 重传；FEC 包本身**不进媒体路径**。
+  FEC 载荷类型**无配置键、无 SDP 属性**（NimRTC↔NimRTC）：两端从会话的
+  动态 payload type（video / rtx / audio / dtmf）确定性推导（最低空闲 96）。
+  公共表面全部 additive：`EngineConfig::fec_scheme_name`（空 = FEC 关）、
+  `fec_overhead_percent`（默认 20）、`fec_enabled_profiles`（默认
+  conference / remote-desktop）、访问器 `fec_sent()` / `fec_recovered()` /
+  `fec_overhead_bps()`。**默认关**：空 scheme + 非白名单 profile 不保护。
+
+- **视频流携带 encoding 列表（r3-layering-model，R3）。** 把一个视频流从
+  「一个编码」升级为「一个编码列表」：新增私有类型 `detail::VideoEncoding`
+  （`id` / `rid`（RFC 8853 限制标识，**只存不写 SDP** —— `a=rid` / `a=simulcast`
+  是 R4 的事）/ **自有 `ssrc`**（R3-1，接收端 demux 是 SSRC-keyed）/ `payload_type` /
+  分辨率 / `target_share`（0 = 不参与））与 `VideoStream::encodings`。
+  **单编码路径 = 长度为 1 的列表**：既有的 `ssrc` / `payload_type` / `sender` /
+  `encoder` 字段保留为 `encodings[0]` 的镜像，既有调用点（`send_video`、
+  统计追加、`wire_stream_sender`）改读第 0 项 —— 与今天逐字节一致不是靠
+  特例分支，而是靠**只有一份状态**。多编码流里每个 encoding 是独立编码器
+  实例，独立打包、独立计数、带自己的 SSRC（wire_stream_sender 的参数化
+  只是「取哪个 encoding」）。公共表面全部 additive（ADR-015）：
+  新配置键 `EngineConfig::video_encodings`（默认空；一条 = 为某流增加一个
+  encoding，含 `stream_id` / `encoding_id` / `rid` / 分辨率 / 目标份额）、
+  新公共结构 `VideoEncodingStats`（`encoding_id` / `rid` / `ssrc` /
+  `payload_type` / `width` / `height` / bitrate / frames/packets/bytes/keyframes）、
+  `VideoStreamStats::encodings`（`std::vector<VideoEncodingStats>`，
+  空 = 今天的行为）、公开入口 `send_video_encoding(stream_id, encoding_id, frame)`。
+  本片**不新增公共头**（新符号都落在 `engine.hpp`，manifest 与分类基线
+  无变化）；默认配置下统计形状与 RTP 序列逐字节不变（identity 测试冻结
+  golden，模型测试验证三合成编码 → 三 SSRC 且 per-encoding 统计互不串味、
+  总和等于流级计数）。R4（simulcast 协商与层切换）/ R5（编码器拆分）/
+  R6（SVC 接收）都建在本片之上。
+
+- **simulcast 协商与层切换（r4-simulcast-negotiation，R4）。** 在 R3 的
+  编码列表之上把 RFC 8853 的 simulcast 机制接通。SDP 模型新增
+  `MediaDescription::rids`（`RtpRestriction`，每条 `a=rid:<id> send/recv`）
+  与 `MediaDescription::simulcast`（`Simulcast`，`send` / `recv` 各一个
+  rid 列表），parser / munger 按 RFC 8829 §5 的顺序写（`rid` →
+  `simulcast` → `ssrc`），`simulcast:send` 的列表顺序 = 优先级顺序。
+  引擎侧新增私有协作者 `video_simulcast_negotiation.hpp`：协商状态
+  （`offer_rids` / `requested_rid` / `selected_rid` / `enabled_rids` /
+  层带 / 迟滞带 / 抽帧计数器）与纯函数（`derive_simulcast_bands` /
+  `decide_simulcast_switch` / `offer_rid_list` / `answer_rid_list` /
+  `send_rate_percent_of`）。**发送端**：被请求的层全速率，未被请求的层
+  以半速率继续发（每 2 帧抽 1 帧 —— 停发与死流无法区分，收端要能不等
+  重协商就切层）；**接收端**：BWE 估计值越过当前层带（±迟滞带）就上下
+  移一层，一次一步、不重协商、不冻结。公共表面全部 additive
+  （ADR-015）：`EngineConfig::simulcast_enabled`（默认关）/
+  `simulcast_max_layer`（空 = 最高层）/ `simulcast_hysteresis_bps`
+  （默认 0），`VideoStreamStats::active_rid` /
+  `active_encoding_id`，`VideoEncodingStats::is_active` /
+  `send_rate_percent`。**不新增公共头**（新符号落在 `engine.hpp` 与
+  已入 manifest 的 `sdp/session_description.hpp`，计数 203 不变）；
+  默认配置下行为与统计逐字节不变（identity 测试冻结 golden）。
+  引擎自身的 offer/answer 路径本片不动（signalling 平面不在写集），
+  `a=rid` / `a=simulcast` 的写读由 SDP 模块承担。
+
 ### Fixed
 
 - **On Windows the cert pair was published through a window in which it

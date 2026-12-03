@@ -3136,6 +3136,79 @@ nimrtc_add_engine_test(test_engine_session test_engine_session.cpp)
 nimrtc_add_engine_test(test_engine_dtmf test_engine_dtmf.cpp)
 
 # ---------------------------------------------------------------------------
+# v1.4 R1 (redundancy slice) — the RFC 2198 RED payload format, the
+# `plugins::IRedundancyCodec` seam, and the SDP write/parse helpers.
+#
+# test_r1_redundancy      — the RED framing (block headers, timestamp-offset
+#                           arithmetic, the corrupt-block negative control),
+#                           the seam resolution through the registry, and the
+#                           SDP rtpmap/fmtp golden lines (acceptance #1).
+# test_r1_redundancy_engine — the engine round-trip: an inbound packet on the
+#                           RED payload type is unwrapped and its primary
+#                           block reaches the media path; a corrupt redundant
+#                           block drops exactly one packet
+#                           (redundancy_drops() == 1) — the slice's negative
+#                           control.
+#
+# Both link nimrtc::redundancy directly (Q1-a): referencing
+# `redundancy::build_payload` pulls the module's object in, which carries the
+# static initialiser that registers the codec under id "red" — so the engine
+# tests resolve the seam through the registry.
+# ---------------------------------------------------------------------------
+nimrtc_add_engine_test(test_r1_redundancy test_r1_redundancy.cpp)
+target_link_libraries(test_r1_redundancy PRIVATE nimrtc::redundancy)
+
+nimrtc_add_engine_test(test_r1_redundancy_engine test_r1_redundancy_engine.cpp)
+target_link_libraries(test_r1_redundancy_engine PRIVATE nimrtc::redundancy)
+
+# ---------------------------------------------------------------------------
+# v1.4 R2 (FEC slice) — the sender's budget (acceptance #5) plus the
+# engine's FEC counters (acceptance #4 / #6).
+#
+# test_r2_fec_budget pins the budget deterministically at
+# `detail::FecState` — the cumulative cap (a group whose repair would push
+# the total repair bytes over `fec_overhead_percent` of the protected media
+# is dropped whole, 宁可不发) and the pacer clamp (repairs suspend while
+# the media alone saturates the scheduler's video pacing window, and the
+# actual overhead gauge decays to 0).  It also drives the shell-strategy
+# engine: recovery of a dropped media packet counts in `fec_recovered()`
+# (acceptance #4 — FEC, not RTX), and FEC is off by default (acceptance #6).
+#
+# The test drives the engine's implementation header directly, so the
+# engine's src/ directory is on its include path (the R4 negotiation test
+# sets the same precedent), and links nimrtc::fec (Q1-a): calling
+# `nimrtc::fec::register_default_plugins()` in SetUpTestSuite forces
+# fec_codec.o into the binary, so the static registrars run and the seam
+# resolves the schemes.
+# ---------------------------------------------------------------------------
+nimrtc_add_engine_test(test_r2_fec_budget test_r2_fec_budget.cpp)
+target_include_directories(test_r2_fec_budget PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+target_link_libraries(test_r2_fec_budget PRIVATE nimrtc::fec)
+
+# R3 (the layering model): the encoding-list model and its identity.
+# `test_r3_layering_model` drives a three-encoding stream and asserts
+# three distinct SSRCs on the wire plus per-encoding statistics;
+# `test_r3_layering_identity` asserts the single-encoding path is
+# byte-for-byte what it was before (specs/slices/r3-layering-model.md).
+nimrtc_add_engine_test(test_r3_layering_model test_r3_layering_model.cpp)
+nimrtc_add_engine_test(test_r3_layering_identity test_r3_layering_identity.cpp)
+
+# R4 (the simulcast negotiation): the offer/answer shapes and the
+# receive-side layer selection (specs/slices/r4-simulcast-negotiation.md).
+# `test_r4_simulcast_negotiation` pins the RFC 8853 offer/answer shapes
+# plus the pure negotiation builders; it includes the slice's private
+# negotiation header, so the engine's implementation directory is on its
+# include path.  `test_r4_layer_selection` drives a two-layer stream
+# with the fake BWE and asserts the hysteresis rule, the no-renegotiation
+# / no-freeze switch, and the reduced send rate of unrequested layers.
+nimrtc_add_engine_test(test_r4_simulcast_negotiation
+                       test_r4_simulcast_negotiation.cpp)
+target_include_directories(test_r4_simulcast_negotiation PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+nimrtc_add_engine_test(test_r4_layer_selection test_r4_layer_selection.cpp)
+
+# ---------------------------------------------------------------------------
 # Fuzz targets + corpus replay driver (P2 hardening, 2026-11-09).
 #
 # The three `run_*()` entry points (SDP / RTP / video payload) live in

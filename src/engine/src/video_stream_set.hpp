@@ -103,26 +103,115 @@ using VideoStreamId = std::string;
  *  move to the multi-stream API without changing behaviour. */
 inline constexpr std::string_view kDefaultVideoStreamId = "default";
 
+/** One encoding of a stream's source (R3 — the layering model).
+ *
+ *  A stream carries a list of encodings, each with its own SSRC, payload
+ *  type, resolution and target share (R3-1: an encoding does **not**
+ *  share the stream's SSRC — the receiver's demux is SSRC-keyed, and a
+ *  shared SSRC could not be switched without renegotiation).
+ *
+ *  Each encoding owns its own encoder and packetizer, so a
+ *  multi-encoding stream emits one independent RTP sequence per encoding.
+ *  The single-encoding path of a stream *is* the list of length one —
+ *  `encodings[0]` — not a special-case branch: the counters below are
+ *  the only per-encoding state there is.
+ */
+struct VideoEncoding {
+    // ---- Identity -------------------------------------------------------
+
+    /** The stable encoding id ("default", "low", "high", ...). */
+    std::string id;
+
+    /** The RFC 8853 restricted-id ("f", "h", "q", ...).  Stored only:
+     *  R3 does not write the SDP restricted-id attribute (that is R4). */
+    std::string rid;
+
+    /** The encoding's own RTP SSRC. */
+    std::uint32_t ssrc = 0;
+
+    /** The encoding's own RTP payload type. */
+    std::uint8_t payload_type = 0;
+
+    /** The encoding's resolution. */
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+
+    /** The encoding's relative share of the stream's bandwidth
+     *  allocation; 0 = does not participate (plan R5 applies it). */
+    std::uint32_t target_share = 0;
+
+    // ---- The encoding's own plugin instances ----------------------------
+
+    /** The encoding's encoder (the outbound direction). */
+    std::shared_ptr<plugins::IVideoEncoder> encoder;
+
+    /** The encoding's RTP packetizer. */
+    std::unique_ptr<plugins::IVideoSender> sender;
+
+    // ---- The per-encoding counters --------------------------------------
+
+    /** Frames the host pushed through this encoding. */
+    std::uint64_t frames_sent = 0;
+
+    /** RTP packets this encoding emitted. */
+    std::uint64_t packets_sent = 0;
+
+    /** RTP bytes this encoding emitted (header + payload). */
+    std::uint64_t bytes_sent = 0;
+
+    /** Keyframes this encoding emitted. */
+    std::uint64_t keyframes_sent = 0;
+
+    /** Frames this encoding's encoder produced. */
+    std::uint64_t frames_encoded = 0;
+
+    // ---- The encoding's scratch buffers ---------------------------------
+
+    /** The reusable buffer the encoding's encoder writes into. */
+    std::vector<std::uint8_t> enc_buf;
+
+    /** The reusable buffer the encoding's RTP header is serialised into. */
+    std::vector<std::uint8_t> rtp_scratch;
+
+    /** The reusable buffer the encoding's outbound packet is built in
+     *  (the no-scheduler path). */
+    std::vector<std::uint8_t> pkt_scratch;
+
+    /** True when the next encoded frame of this encoding is a keyframe. */
+    bool keyframe_pending = false;
+};
+
 /** One video stream's own state.
  *
  *  Everything that used to be a *global* video plugin slot is a member
  *  here — per stream.  The default stream's plugin instances are not
  *  owned here (they live in the engine's own members, which the set
- *  borrows); every other stream owns its instances. */
+ *  borrows); every other stream owns its instances.
+ *
+ *  R3 (the layering model): the stream carries an **encoding list**
+ *  (`encodings`).  The single-encoding path is the list of length one —
+ *  the `ssrc` / `payload_type` / `sender` / `encoder` fields below are
+ *  *mirrors* of `encodings[0]` and are kept in sync when the primary
+ *  encoding is (re)created, so an existing call site that reads them sees
+ *  exactly the primary encoding.  The per-encoding counters and scratch
+ *  buffers live on the encodings; the stream-level counters aggregate. */
 struct VideoStream {
     // ---- Identity -------------------------------------------------------
 
     /** The stable stream id ("default", "screen", "camera", ...). */
     VideoStreamId id;
 
-    /** The RTP SSRC of the stream's (primary) encoding.
+    /** The RTP SSRC of the stream's primary encoding — a *mirror* of
+     *  `encodings[0].ssrc` (R3: the single-encoding path is the list of
+     *  one).
      *
      *  The SSRC is allocated when the stream is created and never
      *  changes for the lifetime of the stream: the peer identifies the
      *  stream on the wire by it. */
     std::uint32_t ssrc = 0;
 
-    /** The RTP payload type of the stream's encoding.
+    /** The RTP payload type of the stream's primary encoding — a
+     *  *mirror* of `encodings[0].payload_type`.
      *
      *  Allocated from the dynamic range so that two streams of the same
      *  codec family can coexist. */
@@ -147,7 +236,7 @@ struct VideoStream {
 
     // ---- The stream's own plugin instances -----------------------------
 
-    /** The stream's encoder (the outbound direction).
+    /** The stream's encoder — a *mirror* of `encodings[0].encoder`.
      *
      *  Held by `shared_ptr` for the same reason the engine's own two
      *  halves are: the **combined fallback**.  A host that registered
@@ -155,7 +244,9 @@ struct VideoStream {
      *  resolve, and the combined instance serves both directions —
      *  `IVideoCodec` derives from `IVideoEncoder` *and*
      *  `IVideoDecoder`, so the two handles below can share one control
-     *  block over one instance, and it is destroyed exactly once. */
+     *  block over one instance, and it is destroyed exactly once.  The
+     *  mirror shares the primary encoding's control block, so the two
+     *  are the *same* instance. */
     std::shared_ptr<plugins::IVideoEncoder> encoder;
 
     /** The stream's decoder (the inbound direction). */
@@ -169,8 +260,9 @@ struct VideoStream {
      *  borrows — the halves above own the state. */
     std::unique_ptr<plugins::VideoCodecView> codec_view;
 
-    /** The stream's RTP packetizer. */
-    std::unique_ptr<plugins::IVideoSender> sender;
+    /** The stream's primary RTP packetizer — a *raw* mirror of
+     *  `encodings[0].sender` (the encodings own their senders). */
+    plugins::IVideoSender* sender = nullptr;
 
     /** The stream's RTP depacketizer + jitter buffer. */
     std::unique_ptr<plugins::IVideoReceiver> receiver;
@@ -183,6 +275,16 @@ struct VideoStream {
 
     /** The stream's rate controller (the ladder). */
     std::unique_ptr<plugins::IVideoBitrateController> controller;
+
+    /** The stream's encoding list (R3 — the layering model).
+     *
+     *  The list always has at least one entry: `encodings[0]` is the
+     *  stream's **primary** encoding (the one the peer picks by
+     *  default), and the `ssrc` / `payload_type` / `sender` / `encoder`
+     *  mirrors above read it.  Extra encodings come from the
+     *  `EngineConfig::video_encodings` key and join the list when the
+     *  stream is created. */
+    std::vector<VideoEncoding> encodings;
 
     // ---- The stream's configurations ------------------------------------
 
@@ -200,9 +302,6 @@ struct VideoStream {
 
     /** True once a parameter set has been pushed to the stream's codec. */
     bool encoder_params_set = false;
-
-    /** True when the next encoded frame of this stream is a keyframe. */
-    bool keyframe_pending = false;
 
     // ---- The ladder ------------------------------------------------------
 
@@ -224,23 +323,28 @@ struct VideoStream {
     std::uint32_t weight = 1;
 
     // ---- The per-stream counters ----------------------------------------
+    //
+    // R3: the stream-level counters **aggregate** the encodings.  The
+    // single-encoding path is the list of length one, so for it the
+    // aggregate *is* `encodings[0]`'s own counter — there is no separate
+    // single-encoding state to drift.
 
-    /** Frames the host pushed through this stream. */
+    /** Frames the host pushed through this stream (sum over encodings). */
     std::uint64_t frames_sent = 0;
 
     /** Frames this stream received (assembled by its receiver). */
     std::uint64_t frames_received = 0;
 
-    /** RTP packets this stream emitted. */
+    /** RTP packets this stream emitted (sum over encodings). */
     std::uint64_t packets_sent = 0;
 
-    /** RTP bytes this stream emitted (header + payload). */
+    /** RTP bytes this stream emitted (sum over encodings). */
     std::uint64_t bytes_sent = 0;
 
-    /** Keyframes this stream emitted. */
+    /** Keyframes this stream emitted (sum over encodings). */
     std::uint64_t keyframes_sent = 0;
 
-    /** Frames this stream's encoder produced. */
+    /** Frames this stream's encoders produced (sum over encodings). */
     std::uint64_t frames_encoded = 0;
 
     /** The windowed outbound rate of this stream (v1.2 plan E6).
@@ -250,18 +354,6 @@ struct VideoStream {
      *  counter and its own controller, so each one is measured on its
      *  own.  The rule lives in `engine_rate_window.hpp`. */
     detail::RateWindow rate_window;
-
-    // ---- The stream's scratch buffers -----------------------------------
-
-    /** The reusable buffer the stream's encoder writes into. */
-    std::vector<std::uint8_t> enc_buf;
-
-    /** The reusable buffer the stream's RTP header is serialised into. */
-    std::vector<std::uint8_t> rtp_scratch;
-
-    /** The reusable buffer the stream's outbound packet is built in
-     *  (the no-scheduler path). */
-    std::vector<std::uint8_t> pkt_scratch;
 
     // ---- Bookkeeping -----------------------------------------------------
 
@@ -353,18 +445,26 @@ struct VideoStreamSet {
         return nullptr;
     }
 
-    /** True iff the given SSRC is already taken by a stream. */
+    /** True iff the given SSRC is already taken by a stream or by one
+     *  of its encodings. */
     [[nodiscard]] bool ssrc_in_use(std::uint32_t ssrc) const noexcept {
         for (const auto& s : streams) {
             if (s->ssrc == ssrc) return true;
+            for (const auto& enc : s->encodings) {
+                if (enc.ssrc == ssrc) return true;
+            }
         }
         return false;
     }
 
-    /** True iff the given payload type is already taken by a stream. */
+    /** True iff the given payload type is already taken by a stream or
+     *  by one of its encodings. */
     [[nodiscard]] bool payload_type_in_use(std::uint8_t payload_type) const noexcept {
         for (const auto& s : streams) {
             if (s->payload_type == payload_type) return true;
+            for (const auto& enc : s->encodings) {
+                if (enc.payload_type == payload_type) return true;
+            }
         }
         return false;
     }

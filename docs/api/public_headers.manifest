@@ -9,7 +9,7 @@
 #
 # Regenerate with: python scripts/check_api_manifest.py --write
 #
-# count: 199
+# count: 204
 
 src/core/include/nimrtc/core/api_version.hpp
 src/core/include/nimrtc/core/bytes.hpp
@@ -55,6 +55,7 @@ src/modules/dtls/include/nimrtc/dtls/dtls_session_iface.hpp
 src/modules/dtls/include/nimrtc/dtls/dtls_types.hpp
 src/modules/dtls/include/nimrtc/dtls/dtls_wolfssl_session.hpp
 src/modules/dtmf/include/nimrtc/dtmf/dtmf.hpp
+src/modules/fec/include/nimrtc/fec/fec.hpp
 src/modules/h264/include/nimrtc/h264/bitstream.hpp
 src/modules/h264/include/nimrtc/h264/codec_plugin.hpp
 src/modules/h264/include/nimrtc/h264/decoder.hpp
@@ -93,6 +94,7 @@ src/modules/rd_input_inject/include/nimrtc/rd_input_inject/input_injector.hpp
 src/modules/rd_input_inject/include/nimrtc/rd_input_inject/key_map.hpp
 src/modules/rd_qoe/include/nimrtc/rd_qoe/qoe_metrics.hpp
 src/modules/rd_session/include/nimrtc/rd_session/session_guard.hpp
+src/modules/redundancy/include/nimrtc/redundancy/redundancy.hpp
 src/modules/rtp/include/nimrtc/rtp/packet.hpp
 src/modules/rtp/include/nimrtc/rtp/rtcp.hpp
 src/modules/rtp/include/nimrtc/rtp/rtcp_tmmbr.hpp
@@ -106,6 +108,7 @@ src/modules/sctp/include/nimrtc/sctp/dcep.hpp
 src/modules/sctp/include/nimrtc/sctp/sctp_plugin.hpp
 src/modules/sctp/include/nimrtc/sctp/sctp_socket_factory.hpp
 src/modules/sctp/include/nimrtc/sctp/sctp_socket_iface.hpp
+src/modules/sdp/include/nimrtc/sdp/redundancy.hpp
 src/modules/sdp/include/nimrtc/sdp/sdp_plugin.hpp
 src/modules/sdp/include/nimrtc/sdp/session_description.hpp
 src/modules/session/include/nimrtc/session/session.hpp
@@ -195,6 +198,7 @@ src/plugins/include/nimrtc/plugins/ice_transport.hpp
 src/plugins/include/nimrtc/plugins/jb.hpp
 src/plugins/include/nimrtc/plugins/net_feedback.hpp
 src/plugins/include/nimrtc/plugins/qoe_collector.hpp
+src/plugins/include/nimrtc/plugins/redundancy_codec.hpp
 src/plugins/include/nimrtc/plugins/registry.hpp
 src/plugins/include/nimrtc/plugins/rtp.hpp
 src/plugins/include/nimrtc/plugins/scheduler.hpp

@@ -130,6 +130,33 @@ struct NIMRTC_API_STABLE MediaDescription {
     };
     std::vector<ExtMap> extmap;
 
+    // a=rid:<id> <send|recv> [<restrictions>...]  (RFC 8853 §4)
+    //
+    // The restricted-id attribute names one simulcast encoding of the
+    // m-line's source.  `direction` is "send" (the offerer's own
+    // encoding) or "recv" (the encoding the answerer wants to receive).
+    // `restrictions` holds any trailing parameters verbatim
+    // ("pt=97", "max-width=320", ...) so a restricted description can
+    // round-trip without loss.
+    struct RtpRestriction {
+        std::string id;
+        std::string direction;
+        std::string restrictions;
+    };
+    std::vector<RtpRestriction> rids;
+
+    // a=simulcast:<send|recv> <rid-list> [<send|recv> <rid-list>]
+    // (RFC 8853 §5)
+    //
+    // The simulcast attribute names the rid lists for the two
+    // directions.  A list's order is the *priority order* (high to
+    // low) — the first rid is the layer a receiver prefers.
+    struct Simulcast {
+        std::vector<std::string> send_rids;
+        std::vector<std::string> recv_rids;
+    };
+    std::optional<Simulcast> simulcast;
+
     // a=candidate:...   (typically only present in SDP answers received
     // from ICE-lite endpoints; we capture but do not generate).
     std::vector<std::string> candidates;

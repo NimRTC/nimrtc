@@ -266,6 +266,97 @@ void NimRTCEngine::maybe_send_tmmbr() noexcept {
 
 
 // ---------------------------------------------------------------------------
+// The simulcast layer selection (r4-simulcast-negotiation)
+// ---------------------------------------------------------------------------
+//
+// Two engine-private steps, both driven off the same BWE estimate the
+// TMMBR path reads:
+//
+//   1. `ensure_simulcast_negotiation()` — the lazy one-time init of the
+//      negotiation state, from `EngineConfig::video_encodings` and the
+//      stream the host added.  It runs on the first send / tick that
+//      needs it (the engine's own offer/answer cannot write the
+//      restricted-id attributes yet — the SDP module round-trips them,
+//      and the negotiation state is the engine's side of that contract).
+//
+//   2. `maybe_hint_simulcast_switch()` — the receive-side layer
+//      selection: the current selection's band crossed (with the
+//      hysteresis band) moves the selection one layer.  Switching is a
+//      *state* change — the rid whose SSRC is decoded — so it never
+//      touches the SDP and never waits for a renegotiation.
+//
+// The loopback coupling: the sender's full-rate set mirrors our own
+// selection (the rid our answer would request).  In a real two-party
+// session the answer's requested rid drives it; the single-engine tests
+// this slice ships agree by construction.
+
+void NimRTCEngine::ensure_simulcast_negotiation() noexcept {
+    if (impl_ == nullptr) return;
+    auto& n = impl_->video_state.simulcast;
+    if (!config_.simulcast_enabled || n.enabled) return;
+
+    // The simulcast stream is the one the host's extra encodings name.
+    // It must have been added before the first send / tick.
+    detail::VideoStream* stream = nullptr;
+    for (const auto& entry : config_.video_encodings) {
+        if (entry.rid.empty()) continue;
+        stream = impl_->video_state.video_streams.find(entry.stream_id);
+        if (stream != nullptr) break;
+    }
+    if (stream == nullptr) return;
+
+    n.enabled = true;
+    n.stream_id = stream->id;
+    n.hysteresis_bps = config_.simulcast_hysteresis_bps;
+
+    std::vector<detail::SimulcastLayerInput> inputs;
+    for (const auto& enc : stream->encodings) {
+        if (enc.rid.empty()) continue;
+        n.offer_rids.push_back(enc.rid);
+        inputs.push_back(
+            detail::SimulcastLayerInput{enc.rid, enc.width, enc.height});
+    }
+    n.bands = detail::derive_simulcast_bands(inputs, config_.video_fps);
+
+    // The initial selection: `simulcast_max_layer` names a rid; empty
+    // means the highest layer (the last band, by construction).
+    n.selected_rid = config_.simulcast_max_layer;
+    bool known = false;
+    for (const auto& b : n.bands) {
+        if (b.rid == n.selected_rid) { known = true; break; }
+    }
+    if (!known) {
+        n.selected_rid = n.bands.empty() ? std::string{}
+                                         : n.bands.back().rid;
+    }
+    n.requested_rid = n.selected_rid;
+    n.enabled_rids.assign(1, n.selected_rid);
+}
+
+void NimRTCEngine::maybe_hint_simulcast_switch() noexcept {
+    if (!config_.simulcast_enabled) return;
+    ensure_simulcast_negotiation();
+    auto& n = impl_->video_state.simulcast;
+    if (!n.enabled || n.bands.empty()) return;
+    if (!bwe_) return;
+    const std::uint32_t estimate = bwe_->estimate().target_bitrate_bps;
+    if (estimate == 0) return;
+
+    std::size_t current = 0;
+    for (std::size_t i = 0; i < n.bands.size(); ++i) {
+        if (n.bands[i].rid == n.selected_rid) { current = i; break; }
+    }
+    const std::size_t next = detail::decide_simulcast_switch(
+        n.bands, current, estimate, n.hysteresis_bps);
+    if (next == current) return;
+
+    n.selected_rid = n.bands[next].rid;
+    n.requested_rid = n.selected_rid;
+    n.enabled_rids.assign(1, n.selected_rid);
+}
+
+
+// ---------------------------------------------------------------------------
 // The TMMBN (RFC 5104 §4.2.2)
 // ---------------------------------------------------------------------------
 

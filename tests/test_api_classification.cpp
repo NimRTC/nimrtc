@@ -711,7 +711,37 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     // `ISrtpSessionBackend` seam without touching libsrtp:
     //   - srtp/sm4gcm_backend.hpp (Sm4GcmBackend + Sm4GcmBackendFactory,
     //     registered under the id "gmssl-sm4")
-    constexpr std::size_t kBaselineHeaderCount = 200;
+    //
+    // v1.4 R1 redundancy slice (specs/slices/r1-redundancy-seam.md) bump:
+    // +3 public headers (200 -> 203) for the RFC 2198 RED redundancy seam
+    // and its SDP helpers:
+    //   - plugins/redundancy_codec.hpp (IRedundancyCodec + factory +
+    //     resolve_redundancy_codec(), registered under id "red")
+    //   - modules/sdp/redundancy.hpp (the RED rtpmap/fmtp writers and the
+    //     payload-type association parser)
+    //   - modules/redundancy/redundancy.hpp (the RFC 2198 block framing --
+    //     build_payload / parse_payload)
+    //
+    // v1.4 R4 simulcast slice (specs/slices/r4-simulcast-negotiation.md):
+    // NO bump (203 stays 203) -- the R4 public surface is additive *fields*
+    // on already-listed headers, no new header files:
+    //   - EngineConfig: simulcast_enabled / simulcast_max_layer /
+    //     simulcast_hysteresis_bps
+    //   - VideoEncodingStats: is_active / send_rate_percent
+    //   - VideoStreamStats: active_rid / active_encoding_id
+    // The SDP module's a=rid / a=simulcast model lives on the already-listed
+    // sdp/session_description.hpp.
+    //
+    // v1.4 R2 FEC slice (specs/slices/r2-fec-ulpfec-flexfec.md) bump:
+    // +1 public header (203 -> 204) for the RFC 5109 / RFC 8627 FEC payload
+    // formats:
+    //   - modules/fec/fec.hpp (build_ulpfec_repair / recover_ulpfec /
+    //     build_flexfec_repair / recover_flexfec + the wire-format
+    //     constants + register_default_plugins(); the seam itself --
+    //     plugins/redundancy_codec.hpp -- was already listed by R1, and the
+    //     engine's FEC surface is additive fields / accessors on the
+    //     already-listed engine/engine.hpp)
+    constexpr std::size_t kBaselineHeaderCount = 204;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

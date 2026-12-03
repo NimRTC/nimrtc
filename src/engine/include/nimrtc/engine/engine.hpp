@@ -170,6 +170,16 @@ class NIMRTC_API_STABLE IVideoCodec;
 // public header includes no engine-internal header).
 namespace nimrtc::engine::detail {
 struct VideoStream;
+struct VideoEncoding;
+
+/** The engine's FEC state (v1.4 R2 — FEC slice).
+ *
+ *  The sender's budget and the receiver's group buffer, in one
+ *  engine-private state behind the `plugins::IRedundancyCodec` seam.
+ *  The definition lives in `src/engine/src/engine_fec_state.hpp`; the
+ *  public header only needs the name so that the engine can hold a
+ *  pointer to it (Layout Invariant 4 — no concrete module header). */
+struct FecState;
 
 /**
  * @brief Which door raised a receiver feedback report.
@@ -1354,6 +1364,46 @@ struct NIMRTC_API_STABLE EngineConfig {
      */
     std::map<std::string, std::uint32_t> video_stream_weights;
 
+    // ---- Video encoding list (R3 — the layering model) -------------------
+    //
+    // A stream carries an **encoding list** (`VideoStream` gains
+    // `std::vector<VideoEncoding>`), and each encoding has its own SSRC,
+    // payload type, resolution and target share.  The single-encoding
+    // path *is* the list of length one — the primary encoding — so an
+    // unconfigured session behaves byte-for-byte as before.
+    //
+    // The list is **declarative, not constructive**: an entry for a
+    // stream the session never creates is inert, not an error.  The
+    // entries below describe *additional* encodings beyond the primary
+    // one; they are applied when the named stream is created
+    // (`add_video_stream()`).  The `"default"` stream keeps its legacy
+    // single-encoding path and cannot take extra encodings.
+
+    /** One entry: "add one encoding to a stream".
+     *
+     *  The stream must exist by the time `add_video_stream()` creates
+     *  it; `encoding_id` is the encoding's stable id (an extra encoding
+     *  of a stream is never addressed by SSRC); `rid` is the RFC 8853
+     *  restricted-id and is *stored only* — R3 does not write the SDP
+     *  simulcast or restricted-id attributes (that is R4); `width` /
+     *  `height` are the encoding's resolution; `target_share` is the
+     *  encoding's relative share of the stream's bandwidth allocation
+     *  (0 = does not participate; R5 applies it). */
+    struct NIMRTC_API_STABLE VideoEncodingConfig {
+        std::string stream_id;
+        std::string encoding_id;
+        std::string rid;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t target_share = 0;
+    };
+
+    /** The extra encodings of the session's streams (default: none).
+     *
+     *  Empty = today's behaviour: every stream is a single-encoding
+     *  stream, and `VideoStreamStats::encodings` stays empty. */
+    std::vector<VideoEncodingConfig> video_encodings;
+
     // ---- Video colour description (remote-desktop plan C5) ---------------
     //
     // Screen content is normally full-range BT.709; camera content is
@@ -1926,6 +1976,79 @@ struct NIMRTC_API_STABLE EngineConfig {
     //
     // @see `EngineConfig::transport_strategy_name`.
     std::optional<int> transport_media_max_p99_ms;
+
+    // ---- RFC 2198 RED redundancy (v1.4 R1 — redundancy slice) -------------
+    //
+    // The redundancy is **off by default**: with an empty codec name (and
+    // thus a zero payload type) the engine treats every inbound payload
+    // type as ordinary media and the RTP / SDP paths stay byte-identical
+    // to today.  When enabled, inbound packets on `redundancy_payload_type`
+    // are unwrapped by the codec resolved through
+    // `plugins::resolve_redundancy_codec(redundancy_codec_name)` and the
+    // restored primary block is forwarded into the media path; a packet
+    // whose RED framing is corrupt is dropped whole — it costs exactly one
+    // packet (see `redundancy_drops()`).
+    //
+    // The codec is resolved per packet from the registry (Q1-a); there is
+    // no owned engine-side codec state.
+    //
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 R1.
+    std::string redundancy_codec_name;  // empty = redundancy off
+    std::uint8_t redundancy_payload_type = 0;  // 0 = redundancy off
+
+    // ---- FEC protection (v1.4 R2 — FEC slice) ------------------------------
+    //
+    // FEC protects a group of outbound video packets with a separate
+    // repair packet, recovered by the peer from the FEC stream.  It is
+    // **off by default**: with an empty scheme name the engine protects
+    // nothing.  It activates when `fec_scheme_name` names a scheme, or —
+    // when `connectivity_profile` is one of `fec_enabled_profiles` — with
+    // the seam's default scheme (the values the fec module registers are
+    // named by that module; the engine refers to a scheme only through
+    // the seam's constants, never by spelling the name itself).
+    //
+    // The sender's budget is a fixed overhead percentage of the protected
+    // media: the total repair bytes stay within `fec_overhead_percent` of
+    // the protected media bytes, and a repair is only taken while the
+    // media alone has not saturated the scheduler's video pacing rate —
+    // when the link is tight the sender prefers *not sending* the repair
+    // over exceeding the budget.  Both bounds are enforced in
+    // `detail::FecState`.
+    //
+    // The FEC payload type is derived deterministically from the session
+    // (no config key, no SDP attribute — NimRTC↔NimRTC only), so there is
+    // no `fec_payload_type` knob.
+    std::string fec_scheme_name;  // empty = FEC off
+    std::uint8_t fec_overhead_percent = 20;  // R2-2 fixed-overhead default
+    std::vector<std::string> fec_enabled_profiles = {"conference",
+                                                     "remote-desktop"};
+
+    // ---- Simulcast negotiation (v1.4 R4 — simulcast slice) ---------------
+    //
+    // The three knobs that switch the RFC 8853 simulcast machinery on.
+    // All off by default, so a host that never touches them sees exactly
+    // the single-encoding behaviour it saw before.
+    //
+    // When `simulcast_enabled` is on, the configured extra encodings
+    // with a non-empty `rid` form the simulcast ladder.  The receiver's
+    // BWE estimate drives which layer is decoded; the unselected layers
+    // are still sent, at a reduced rate, so the receiver can switch
+    // without waiting for a renegotiation.
+    /** Whether the session negotiates simulcast (RFC 8853).  Off by
+     *  default. */
+    bool simulcast_enabled = false;
+
+    /** The rid the receiver starts on.  Empty (the default) means the
+     *  highest layer.  A rid that names no configured layer falls back
+     *  to the highest layer too. */
+    std::string simulcast_max_layer;
+
+    /** The hysteresis band, in bps, around each layer's bitrate band.
+     *
+     *  The receive-side decision ignores an estimate inside a band —
+     *  only a crossing by more than this band moves the selection.  The
+     *  default 0 keeps the crossing rule as the spec states it. */
+    std::uint32_t simulcast_hysteresis_bps = 0;
 };
 // ---------------------------------------------------------------------------
 // Public callbacks
@@ -2034,6 +2157,70 @@ using NIMRTC_API_STABLE AudioFrameInfoCallback =
 // ---------------------------------------------------------------------------
 
 /**
+ * @brief One encoding's entry in a stream's statistics snapshot (R3 —
+ *        the layering model).
+ *
+ * A stream carries an encoding list, and each encoding reports its own
+ * identity and its own counts.  `VideoStreamStats::encodings` holds one
+ * entry per encoding; it is **empty for a single-encoding stream** —
+ * empty = today's behaviour — so the list only appears when a stream
+ * actually carries more than one encoding.
+ *
+ * The stream-level counts are the **sum** over the encodings, so a host
+ * can read either the aggregate or the per-encoding detail.
+ */
+struct NIMRTC_API_STABLE VideoEncodingStats {
+    /** The encoding's stable id ("default", "low", "high", ...). */
+    std::string encoding_id;
+
+    /** The RFC 8853 restricted-id ("" when none was configured). */
+    std::string rid;
+
+    /** The encoding's own RTP SSRC (R3-1). */
+    std::uint32_t ssrc = 0;
+
+    /** The encoding's own RTP payload type. */
+    std::uint8_t payload_type = 0;
+
+    /** The encoding's resolution. */
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+
+    /** The encoding's current outbound bitrate, in bits per second. */
+    std::uint32_t bitrate_bps = 0;
+
+    /** The frames the host pushed through this encoding. */
+    std::uint64_t frames_sent = 0;
+
+    /** The frames this encoding's encoder produced. */
+    std::uint64_t frames_encoded = 0;
+
+    /** The RTP packets this encoding emitted. */
+    std::uint64_t packets_sent = 0;
+
+    /** The RTP bytes this encoding emitted (header + payload). */
+    std::uint64_t bytes_sent = 0;
+
+    /** The keyframes this encoding emitted. */
+    std::uint64_t keyframes_sent = 0;
+
+    /** Whether this encoding is the receiver's currently selected layer
+     *  (R4 — simulcast).
+     *
+     *  False for every encoding when simulcast is off, and for the
+     *  primary encoding (rid "") of a simulcast stream. */
+    bool is_active = false;
+
+    /** The rate this encoding is being sent at, as a percentage of the
+     *  full rate (R4 — simulcast).
+     *
+     *  100 for the selected layer and for every non-simulcast encoding;
+     *  a lower value for a layer the peer did not request (the reduced
+     *  send rate of the spec's §发送端). */
+    std::uint32_t send_rate_percent = 100;
+};
+
+/**
  * @brief One video stream's entry in the statistics snapshot.
  *
  * The plan's H4 row asks that "the stats snapshot returns a **list** of
@@ -2112,6 +2299,25 @@ struct NIMRTC_API_STABLE VideoStreamStats {
 
     /** The keyframes this stream emitted. */
     std::uint64_t keyframes_sent = 0;
+
+    /** The rid of the layer this stream is receiving (R4 — simulcast).
+     *
+     *  Empty ("" = the single-encoding path) for every stream that is
+     *  not the simulcast stream, and when simulcast is off. */
+    std::string active_rid;
+
+    /** The encoding id of the layer this stream is receiving, matching
+     *  `active_rid`.  Empty when `active_rid` is. */
+    std::string active_encoding_id;
+
+    /** The per-encoding statistics of this stream (R3 — the layering
+     *  model).
+     *
+     *  Empty for a single-encoding stream (empty = today's behaviour).
+     *  When the stream carries more than one encoding, one entry per
+     *  encoding is present, and the stream-level counts above are the
+     *  sum over them. */
+    std::vector<VideoEncodingStats> encodings;
 };
 
 /**
@@ -3687,6 +3893,37 @@ public:
                                 const plugins::VideoSourceFrame& frame) noexcept;
 
     /**
+     * @brief Push one raw frame through a specific encoding of a stream.
+     *
+     *  R3 (the layering model): a stream carries an **encoding list**,
+     *  and each encoding is an independent encoder instance with its own
+     *  SSRC (R3-1).  The host provides each layer's frames directly —
+     *  R5 does the capture-side splitting — and this is how it addresses
+     *  a layer.  The frame is encoded by *that encoding's* encoder and
+     *  packetized by *that encoding's* sender, so it leaves the engine
+     *  with the encoding's own SSRC and payload type.
+     *
+     *  The **primary** encoding of a stream always has the id
+     *  `"default"`; `send_video(stream_id, frame)` is exactly
+     *  `send_video_encoding(stream_id, "default", frame)`, so a
+     *  single-encoding stream is byte-for-byte unchanged.  For the
+     *  `"default"` stream this method accepts only the primary id.
+     *
+     *  @param stream_id   The stream's stable id.  `"default"` is the
+     *                     legacy single-stream path.
+     *  @param encoding_id The encoding's stable id.
+     *  @param frame       Raw frame (must remain valid for the call).
+     *  @return `kOk` when the frame was encoded and pushed;
+     *          `kErrNotReady` when the engine is closed or the encoding
+     *          has no codec; `kErrInvalidParam` when the stream id or
+     *          the encoding id is unknown.
+     */
+    NIMRTC_API_UNSTABLE
+    plugins::Status send_video_encoding(std::string_view stream_id,
+                                        std::string_view encoding_id,
+                                        const plugins::VideoSourceFrame& frame) noexcept;
+
+    /**
      * @brief Create a new video stream.
      *
      *  The stream gets its own codec, sender, receiver and sink, each
@@ -4977,6 +5214,41 @@ public:
     /** The number of outbound RFC 3611 extended reports the engine
      *  sent (one per report, whatever the block count). */
     NIMRTC_API_UNSTABLE std::uint64_t xr_reports_sent_count() const noexcept;
+
+    /** The number of inbound RTP packets dropped because their RED
+     *  framing was corrupt (v1.4 R1 — redundancy slice).
+     *
+     *  When redundancy is enabled, a packet on the RED payload type whose
+     *  block framing does not parse is dropped whole — it costs exactly
+     *  one packet, never leaking the intact primary out as a second media
+     *  packet.  The counter counts those drops.  When redundancy is off
+     *  it stays 0. */
+    NIMRTC_API_UNSTABLE std::uint64_t redundancy_drops() const noexcept;
+
+    /** The number of repair packets the sender emitted (v1.4 R2 — FEC
+     *  slice).
+     *
+     *  Counts every repair packet `detail::FecState` produced and the
+     *  engine put on the wire.  When FEC is off it stays 0. */
+    NIMRTC_API_UNSTABLE std::uint64_t fec_sent() const noexcept;
+
+    /** The number of media packets the receiver recovered from the FEC
+     *  stream (v1.4 R2 — FEC slice).
+     *
+     *  Counts a media packet rebuilt from a repair packet and forwarded
+     *  into the media path — recovery through FEC, not a retransmission
+     *  (the two loss-repair planes are counted separately).  When FEC is
+     *  off it stays 0. */
+    NIMRTC_API_UNSTABLE std::uint64_t fec_recovered() const noexcept;
+
+    /** The sender's current FEC overhead, in bits per second (v1.4 R2 —
+     *  FEC slice).
+     *
+     *  The repair bytes actually on the wire over the pacer-clamp sliding
+     *  window, expressed as a bitrate — the gauge of `fec_overhead_percent`'s
+     *  budget.  When FEC is off, or no repair was taken in the window, it
+     *  is 0. */
+    NIMRTC_API_UNSTABLE std::uint64_t fec_overhead_bps() const noexcept;
 
     // The deprecated compatibility shim, named from inside the library.
     // `plugins::IVideoCodec` is the deprecated shim of the split codec seam
@@ -6327,6 +6599,20 @@ private:
     enum class State { kConstructed, kOpen, kClosed };
     State state_ = State::kConstructed;
 
+    // The count of inbound packets dropped because their RED framing was
+    // corrupt (v1.4 R1 — redundancy slice).  Plain engine state: it lives
+    // here (not in Impl) because `redundancy_drops()` is a public accessor
+    // read from the engine thread.
+    std::uint64_t redundancy_drops_ = 0;
+
+    // The engine's FEC state (v1.4 R2 — FEC slice): the sender's budget
+    // and the receiver's group buffer, allocated when the engine opens
+    // (`init_bwe_scheduler`) and freed when it shuts down.  It lives here
+    // (not in Impl) because the FEC accessors read it from the engine
+    // thread, and the definition lives in `engine_fec_state.hpp` so this
+    // header stays free of the fec module's headers (Layout Invariant 4).
+    detail::FecState* fec_ = nullptr;
+
     // Out-of-line helpers whose definitions live in engine.cpp and pull in
     // the concrete module headers.  Public API keeps the header free of
     // those headers (Layout Invariant 4).
@@ -6335,7 +6621,29 @@ private:
      *  `on_transport_recv()` and the `feed_media_inbound()` test seam.
      *  `tried_srtp` only controls the "probably STUN" debug line. */
     void dispatch_media_inbound(plugins::BufferView view, bool tried_srtp) noexcept;
+    /** The inbound RED demux (v1.4 R1 — redundancy slice): when
+     *  redundancy is enabled and the packet carries the RED payload type,
+     *  unwrap it through `plugins::IRedundancyCodec` and forward the
+     *  restored primary block into the media path; a corrupt packet is
+     *  dropped whole.  Otherwise this is exactly `handle_rtp()`. */
+    void route_inbound_rtp(const rtp::PacketView& pv) noexcept;
     void handle_rtp(const rtp::PacketView& pv) noexcept;
+    /** The FEC-aware scheduler drain (v1.4 R2 — FEC slice): when FEC is
+     *  active and SRTP is off, the engine drains the scheduler itself —
+     *  observing the outbound video packets it protects and sending the
+     *  budget-allowed repair packets — instead of the plain manager
+     *  drain (which has no observation hook).  The Q5 gate and the send
+     *  replicate the manager's `drain_scheduler`. */
+    void drain_scheduler_fec() noexcept;
+    /** Stamp the repair RTP header (12 octets, by hand — the packet
+     *  builder is a concentrated symbol) and send the repair packet.
+     *  Takes the fields, not the seam value type, so the public header
+     *  stays free of the redundancy seam's header (Layout Invariant 4). */
+    void send_fec_repair(std::uint32_t ssrc, std::uint32_t timestamp,
+                         core::ByteSpan payload) noexcept;
+    /** Whether `connectivity_profile` is one of `fec_enabled_profiles`
+     *  (v1.4 R2 — profile gating). */
+    bool fec_profile_enabled() const noexcept;
     /** The audio receive pipeline hands a decoded frame over (v1.2.0,
      *  audio pipeline WP-7).  The engine applies 3A render to it and
      *  forwards it to the legacy PCM tap. */
@@ -6511,6 +6819,20 @@ private:
      *  tuple was *not* accepted into the bounding set — that is what
      *  lets a participant that missed the last TMMBN recover. */
     void flush_tmmbn() noexcept;
+    // ---- Simulcast layer selection (r4-simulcast-negotiation) ----------
+    //
+    // The private half of the R4 contract: the engine's own offer/answer
+    // path cannot write the restricted-id attributes yet, so the
+    // negotiation state and the receive-side decision live here, and the
+    // SDP module round-trips the attributes.
+    /** Initialise the simulcast negotiation state from `video_encodings`
+     *  and the stream the host added.  Runs lazily on the first send /
+     *  tick that needs it; a no-op when `simulcast_enabled` is off. */
+    void ensure_simulcast_negotiation() noexcept;
+    /** Run the BWE-driven layer selection: the current selection's band
+     *  crossed (with the hysteresis band) moves the selection one layer.
+     *  A switch changes which SSRC is decoded — never the SDP. */
+    void maybe_hint_simulcast_switch() noexcept;
     /** Handle an inbound TMMBR (RFC 5104 §4.2.1.2): clamp the outbound
      *  rate to the peer's limit and queue the TMMBN answer. */
     void on_tmmbr_received(std::uint32_t sender_ssrc,
@@ -6728,19 +7050,25 @@ private:
     /** Build the view of a stream (the default one or an extra one). */
     bool stream_view(std::string_view stream_id, StreamView& out) const noexcept;
 
-    /** Wire an extra stream's sender to the engine's RTP send path.
+    /** Wire one encoding's sender to the engine's RTP send path.
      *
-     *  Every stream owns its own packetizer, so every stream needs its
-     *  own packet callback: the RTP header carries *this* stream's SSRC
-     *  and payload type, and the SRTP session is the one for that SSRC.
-     *  The default stream's callback lives in `engine_media.cpp` (it
-     *  carries the pre-H1 behaviour verbatim); this one is the same
-     *  shape for the extra streams.
+     *  Every encoding owns its own packetizer, so every encoding needs
+     *  its own packet callback: the RTP header carries *that encoding's*
+     *  SSRC and payload type, and the SRTP session is the one for that
+     *  SSRC.  The default stream's callback lives in `engine_media.cpp`
+     *  (it carries the pre-H1 behaviour verbatim); this one is the same
+     *  shape for the extra streams' encodings.
+     *
+     *  R3 (the layering model): the callback is parameterized by *which
+     *  encoding* it serves — the single-encoding path wires
+     *  `encodings[0]`, and R4's layer switch only has to change this
+     *  parameter.
      *
      *  It is also called when a stream's codec is replaced (H2): the
      *  packetizer is codec-aware, so a family change means the sender
      *  has to be rebuilt and rewired. */
-    void wire_stream_sender(detail::VideoStream* stream) noexcept;
+    void wire_stream_sender(detail::VideoStream* stream,
+                            detail::VideoEncoding* encoding) noexcept;
 
     /** Wire the **default** stream's sender to the engine's RTP send path.
      *
@@ -6809,10 +7137,19 @@ private:
      *  the sender falls back to re-sending the original packet. */
     void apply_negotiated_video_rtx() noexcept;
 
-    /** Encode one frame and push it through the given stream's sender. */
+    /** Encode one frame and push it through one encoding's sender.
+     *
+     *  The `stream` is the owning stream (its aggregate counters and its
+     *  mirrors are updated alongside the encoding's own counters), and
+     *  `encoding` is the encoding the frame is encoded and packetized
+     *  by.  The primary encoding is `&stream->encodings[0]`; a
+     *  single-encoding stream therefore takes the *same* path a
+     *  multi-encoding stream takes for its primary — there is no
+     *  separate single-encoding branch. */
     plugins::Status encode_and_send_video_frame_for(
         const plugins::VideoSourceFrame& frame,
-        const StreamView& stream) noexcept;
+        detail::VideoStream* stream,
+        detail::VideoEncoding* encoding) noexcept;
 
     /** Fill the per-stream statistics entries (plan H4). */
     void append_video_stream_stats(std::vector<VideoStreamStats>& out) const noexcept;

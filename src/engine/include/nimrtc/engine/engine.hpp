@@ -6725,20 +6725,6 @@ private:
     // header stays free of the fec module's headers (Layout Invariant 4).
     detail::FecState* fec_ = nullptr;
 
-    // The count of inbound packets dropped because their RED framing was
-    // corrupt (v1.4 R1 — redundancy slice).  Plain engine state: it lives
-    // here (not in Impl) because `redundancy_drops()` is a public accessor
-    // read from the engine thread.
-    std::uint64_t redundancy_drops_ = 0;
-
-    // The engine's FEC state (v1.4 R2 — FEC slice): the sender's budget
-    // and the receiver's group buffer, allocated when the engine opens
-    // (`init_bwe_scheduler`) and freed when it shuts down.  It lives here
-    // (not in Impl) because the FEC accessors read it from the engine
-    // thread, and the definition lives in `engine_fec_state.hpp` so this
-    // header stays free of the fec module's headers (Layout Invariant 4).
-    detail::FecState* fec_ = nullptr;
-
     // Out-of-line helpers whose definitions live in engine.cpp and pull in
     // the concrete module headers.  Public API keeps the header free of
     // those headers (Layout Invariant 4).

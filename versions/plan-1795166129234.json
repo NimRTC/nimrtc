@@ -283,7 +283,8 @@
       ],
       "integrationTestDir": "tests/acceptance/v3/",
       "status": "delivered",
-      "baseCommit": "dd396cd5cf27c950e98e27b6d68ff6a05e89f284"
+      "baseCommit": "dd396cd5cf27c950e98e27b6d68ff6a05e89f284",
+      "tag": "plan-1795166129234/v3"
     },
     {
       "version": "v4",

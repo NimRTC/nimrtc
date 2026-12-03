@@ -80,17 +80,24 @@ namespaced by plan), not a release tag.  It points at `a2bb408c`, the
 re-pointed at later tips: it records which commit was shipped, the same
 way the event does.
 
-The same convention holds for `plan-1795166129234/v5` (`331f10b4`, the
-`version/v5` tip shipped on 2026-11-28) and for
+The same convention holds for `plan-1795166129234/v5` (`598c46e9`, the
+`version/v5` tip shipped on 2026-11-28 via merge commit `9eb1b72c`) and for
 `plan-1795166129234/v6` (`a672607a`, the `version/v6` tip shipped into
 the trunk on 2026-12-01 via PR #207, merge commit `26d4f933`).
 
-> **The v6 address was declared but not cut (2026-12-02 → 2026-12-03).**
+> **All three addresses were declared but never cut (2026-12-02 → 2026-12-03).**
 > The plan's own record (`versions/plan-1795166129234.json`) named
-> `"tag": "plan-1795166129234/v6"` as soon as the branch was marked
-> `delivered`, but no such ref existed — so the record pointed at a tag
-> that was not there.  It has been cut at the branch tip, which is what
-> the convention says it means.
+> `"tag": "plan-1795166129234/vN"` as soon as the branch was marked
+> `delivered`, but no such ref existed — so the records pointed at tags
+> that were not there.  All three have now been cut at the branch tip,
+> which is what the convention says they mean, and all three are
+> annotated and SSH-signed.
+>
+> The v5 address had a second defect.  This page named `331f10b4` for it,
+> but that commit is the target of the bare `v5` **release** tag and sits
+> on a divergent line — it is not reachable from `main`.  The address has
+> the same shape as the v3 and v6 ones: the merge's second parent, i.e.
+> the branch tip that was actually shipped.  For v5 that is `598c46e9`.
 
 ## Why Gate A's remaining five produced an ADR
 

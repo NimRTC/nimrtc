@@ -1075,6 +1075,42 @@ jobs:
       - name: Check the sources for lost characters
         run: python tools/fix_lost_characters.py --check
 
+      # GCC and Clang both reject a type that is *defined* in a
+      # return type ("new types may not be defined in a return type"),
+      # so the compiler catches it -- but only when that header is
+      # compiled, and the tree has headers that no target includes.
+      #
+      # The check that scans for it existed since 6bc34bfb and had
+      # never been run by anything: no workflow mentioned it.  It was
+      # also wrong.  Its pattern matched "a closing brace, then an
+      # identifier, then an open paren" *across a line boundary*, so
+      # ordinary code -- a block that ends, then a function call on
+      # the next line -- was reported as a violation.  It found three
+      # such false positives on its first run against this tree.
+      #
+      # So it is a scanner now, and the self-test pins it against
+      # fixtures -- including the exact shape that produced the false
+      # positives, so the regression cannot come back.
+      - name: Self-test the return-type-struct guard
+        run: python scripts/check_return_type_struct.py --self-test
+
+      - name: Check the headers for types defined in return types
+        run: python scripts/check_return_type_struct.py
+
+      # The plan files record a **version address** (ADR-110) for each
+      # version they mark delivered: a tag naming the commit that was
+      # shipped.  The record and the ref are separate things, and
+      # nothing kept them together -- on 2026-12-03 three of the
+      # recorded addresses turned out never to have been cut at all,
+      # so the records pointed at tags that did not exist.
+      #
+      # The check reads the plan files and asks git for each address.
+      - name: Self-test the version-address guard
+        run: python tools/check_version_addresses.py --self-test
+
+      - name: Check the recorded version addresses exist
+        run: python tools/check_version_addresses.py
+
       # The plugin catalogue in docs/plugin_author_guide.md section 4 is
       # a promise about the code: every knob it names must exist in
       # EngineConfig, every macro it names must exist in the registry,

@@ -366,7 +366,7 @@ TEST_F(R3LayeringModel, ThreeEncodingsProduceThreeDistinctSsrcs) {
     I420Buffer buf_hi(640, 480), buf_primary(320, 240), buf_lo(160, 120);
     ASSERT_EQ(engine.send_video_encoding("cam", "high",  make_frame(buf_hi, 1, 1000)),
               np::kOk);
-    ASSERT_EQ(engine.send_video_encoding("cam", "default", make_frame(buf_primary, 2, 2000)),
+    ASSERT_EQ(engine.send_video_encoding("cam", kDefault, make_frame(buf_primary, 2, 2000)),
               np::kOk);
     ASSERT_EQ(engine.send_video_encoding("cam", "low",   make_frame(buf_lo, 3, 3000)),
               np::kOk);
@@ -441,7 +441,7 @@ TEST_F(R3LayeringModel, PerEncodingStatsDoNotMixAndSumToTheStreamLevel) {
                   np::kOk);
     }
     for (std::uint32_t i = 4; i <= 9; ++i) {
-        ASSERT_EQ(engine.send_video_encoding("cam", "default", make_frame(buf_primary, i, i * 1000)),
+        ASSERT_EQ(engine.send_video_encoding("cam", kDefault, make_frame(buf_primary, i, i * 1000)),
                   np::kOk);
     }
     for (std::uint32_t i = 10; i <= 12; ++i) {
@@ -504,7 +504,7 @@ TEST_F(R3LayeringModel, TheWireSsrcsMatchTheReportedEncodingSsrcs) {
     ice->clear_sent();
 
     I420Buffer buf_primary(320, 240), buf_lo(160, 120);
-    ASSERT_EQ(engine.send_video_encoding("cam", "default", make_frame(buf_primary, 1, 1000)),
+    ASSERT_EQ(engine.send_video_encoding("cam", kDefault, make_frame(buf_primary, 1, 1000)),
               np::kOk);
     ASSERT_EQ(engine.send_video_encoding("cam", "low", make_frame(buf_lo, 2, 2000)),
               np::kOk);

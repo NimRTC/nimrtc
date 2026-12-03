@@ -135,7 +135,7 @@ NIMRTC_API_STABLE void set_on_peer_restart(EnginePeerRestartCallback cb) noexcep
 
 **为什么加新回调而不改旧的**：`set_on_ice_restart` 是**已发布的公开 API**（ADR-015：ABI 稳定、只增不改）。改它的签名就是 ABI 破坏。加一个新回调是纯加法，且旧回调**继续照常触发** —— 依赖它的宿主不受影响。
 
-### 四、path-change 记��：私有协作 `PathChangeTracker`
+### 四、path-change 记录：私有协作 `PathChangeTracker`
 
 「哪个 pair 是**之前**的」这件事需要跨时刻记一个值：引擎在 N3 重启**前**记下当前 pair，重启**后**取新 pair 比对。
 

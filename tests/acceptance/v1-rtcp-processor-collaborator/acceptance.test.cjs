@@ -102,10 +102,10 @@ test('判据 2：协作者不依赖 NimRTCEngine（头文件里没有引擎内�
 test('判据 3：协作者的外部依赖是注入的（发送 / 加密 / 时钟 / 下游）', () => {
     const hpp = readText(PROCESSOR_HPP);
 
-    // 发送通道、加密、时钟 —— 三个 std::function 形���的缝。
+    // 发送通道、加密、时钟 —— 三个 std::function 形状的缝。
     assert.match(hpp, /RtcpSink/, '判据 3：必须有发送通道的缝');
     assert.match(hpp, /RtcpProtector/, '判据 3：必须有 SRTCP 加密的缝');
-    assert.match(hpp, /RtcpClock/, '判据 3：必须有���钟的缝');
+    assert.match(hpp, /RtcpClock/, '判据 3：必须有时钟的缝');
 
     // 下游消费者 —— 窄接口，不是插件指针。
     assert.match(hpp, /class\s+NetFeedbackSink/, '判据 3：必须有网络反馈的下游缝');
@@ -196,7 +196,7 @@ test('判据 8：适配器层把插件接缝接到协作者的窄接口上', () 
         '判据 8：必须有网络反馈的适配器');
     assert.match(adapters, /XrReportAdapter/, '判据 8：必须有 XR 报告的适配器');
     assert.match(adapters, /KeyframeRequestAdapter/,
-        '判据 8：必须有��帧请求的适配器');
+        '判据 8：必须有视频帧请求的适配器');
 });
 
 // ---------------------------------------------------------------------------

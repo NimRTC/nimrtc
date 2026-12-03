@@ -164,7 +164,7 @@ PUBLIC 链接 `nimrtc::core` 的传递依赖里有它们。所以本片只**补�
 - 只读 `tests/acceptance/v1-install-tree-video-deps/` —— ADR-038 的验收文件本片不动
 - 只读 `docs/adr/ADR-038-install-tree-video-dependencies.md`
 
-## 需���
+## 需求
 
 1. `_nimrtc_install_shorts` 覆盖引擎链接闭包里的**每一个**模块。
 2. `_nimrtc_module_shorts` 覆盖引擎链接闭包里的**每一个**模块。

@@ -176,6 +176,20 @@ struct juice_agent {
 	int entries_count;
 	atomic_ptr(agent_stun_entry_t) selected_entry;
 
+	// Whether the *selected path* crosses a TURN allocation.
+	//
+	// The answer is computed by the ICE thread, in the bookkeeping
+	// pass, and read by the stats thread.  It is a snapshot rather
+	// than a computation on the reader's side, because the reader
+	// would otherwise have to walk `remote.candidates` -- an array
+	// the ICE thread appends to (a peer-reflexive candidate is added
+	// from every inbound STUN message that names an unknown address).
+	// Reading that array from another thread races the append.
+	//
+	// The reader therefore does a single atomic load, and the writer
+	// is the only thread that ever touches the candidate list.
+	atomic(int) selected_path_relayed;
+
 	uint64_t ice_tiebreaker;
 	timestamp_t pac_timestamp; // Patiently Awaiting Connectivity timer
 	timestamp_t nomination_timestamp;
@@ -218,6 +232,11 @@ juice_turn_failure_t agent_get_turn_failure(juice_agent_t *agent);
 int agent_get_selected_candidate_pair(juice_agent_t *agent, ice_candidate_t *local,
                                       ice_candidate_t *remote);
 int agent_is_selected_path_relayed(juice_agent_t *agent);
+
+// Recompute the relayed verdict and publish it for the stats thread.
+// The writer is the only thread that reads the candidate list; the
+// reader does a single atomic load.
+void agent_update_selected_path_relayed(juice_agent_t *agent);
 
 int agent_conn_recv(juice_agent_t *agent, char *buf, size_t len, const addr_record_t *src);
 int agent_conn_update(juice_agent_t *agent, timestamp_t *next_timestamp);

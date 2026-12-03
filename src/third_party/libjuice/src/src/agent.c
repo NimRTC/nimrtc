@@ -162,6 +162,10 @@ juice_agent_t *agent_create(const juice_config_t *config) {
 	agent->mode = AGENT_MODE_UNKNOWN;
 	agent->selected_entry = NULL;
 
+	// No selected path yet, so the relayed verdict is "unknown" (-1).
+	// The ICE thread refreshes it as soon as a path is selected.
+	atomic_store(&agent->selected_path_relayed, -1);
+
 	agent->conn_index = -1;
 	agent->conn_impl = NULL;
 
@@ -774,6 +778,10 @@ int agent_set_remote_description(juice_agent_t *agent, const char *sdp) {
 			JLOG_WARN("Failed to add candidate pair");
 	}
 
+	// The remote description may carry a relay candidate, which changes
+	// the verdict for the selected path, so the snapshot is refreshed.
+	agent_update_selected_path_relayed(agent);
+
 	conn_unlock(agent);
 	conn_interrupt(agent);
 	return JUICE_ERR_SUCCESS;
@@ -811,6 +819,11 @@ int agent_add_remote_candidate(juice_agent_t *agent, const char *sdp) {
 		conn_unlock(agent);
 		return JUICE_ERR_FAILED;
 	}
+
+	// A newly added relay candidate can change the verdict for the
+	// already-selected path (the path is relayed when it goes to the
+	// peer's relay allocation), so the snapshot is refreshed here.
+	agent_update_selected_path_relayed(agent);
 
 	conn_unlock(agent);
 	conn_interrupt(agent);
@@ -1026,8 +1039,44 @@ int agent_is_selected_path_relayed(juice_agent_t *agent) {
 	// `selected_entry` is the authority here: `agent_send()` reads it to
 	// decide between the relay and the direct path, so it answers
 	// exactly the question "where do the bytes go?".
+	//
+	// The answer is a *snapshot* taken by the ICE thread, not a
+	// computation on the reader's side: computing it here would mean
+	// walking `agent->remote.candidates`, which the ICE thread
+	// appends to (a peer-reflexive candidate is added from every
+	// inbound STUN message that names an unknown address).  Reading
+	// that array from the stats thread races the append -- the count
+	// can change between the bound and the element reads, and the
+	// verdict can flap.
+	//
+	// The reader therefore does one atomic load, and the writer (the
+	// ICE thread) is the only thread that ever touches the candidate
+	// list.  See `agent_update_selected_path_relayed()`.
+	int relayed = atomic_load(&agent->selected_path_relayed);
+	return relayed;
+}
+
+void agent_update_selected_path_relayed(juice_agent_t *agent) {
+	// Called from the ICE thread (and from the application thread when
+	// it adds a remote candidate).  It is the only reader of
+	// `agent->remote.candidates` for this purpose.
+	//
+	// The lock is taken because the candidate list is mutated from two
+	// places: the ICE thread appends a peer-reflexive candidate when a
+	// STUN message names an unknown address, and the application thread
+	// adds a candidate from the remote description.  Both take this
+	// lock, so the walk below sees a consistent list.
+	//
+	// `conn_lock` is recursive, so this is safe even when the caller
+	// already holds it (the ICE thread does).
+	conn_lock(agent);
+
 	agent_stun_entry_t *entry = atomic_load(&agent->selected_entry);
-	if (!entry) return -1;
+	if (!entry) {
+		atomic_store(&agent->selected_path_relayed, -1);
+		conn_unlock(agent);
+		return;
+	}
 
 	int via_own_relay = entry->relay_entry != NULL;
 
@@ -1045,7 +1094,9 @@ int agent_is_selected_path_relayed(juice_agent_t *agent) {
 		}
 	}
 
-	return (via_own_relay || to_peer_relay) ? 1 : 0;
+	atomic_store(&agent->selected_path_relayed, (via_own_relay || to_peer_relay) ? 1 : 0);
+
+	conn_unlock(agent);
 }
 
 int agent_conn_update(juice_agent_t *agent, timestamp_t *next_timestamp) {
@@ -1060,6 +1111,9 @@ int agent_conn_recv(juice_agent_t *agent, char *buf, size_t len, const addr_reco
 int agent_conn_fail(juice_agent_t *agent) {
 	agent_change_state(agent, JUICE_STATE_FAILED);
 	atomic_store(&agent->selected_entry, NULL); // disallow sending
+	// The snapshot the stats thread reads has to agree with the
+	// selected entry, so it is cleared at the same time.
+	atomic_store(&agent->selected_path_relayed, -1);
 	return 0;
 }
 
@@ -1351,6 +1405,7 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
 		JLOG_WARN("Lost connectivity");
 		agent_change_state(agent, JUICE_STATE_FAILED);
 		atomic_store(&agent->selected_entry, NULL); // disallow sending
+		atomic_store(&agent->selected_path_relayed, -1);
 		return 0;
 	}
 
@@ -1372,6 +1427,12 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
 					break;
 				}
 			}
+
+			// The selected path may have changed from direct to relayed
+			// (or the other way round), so the snapshot the stats thread
+			// reads has to be refreshed.  This is the ICE thread, and
+			// the only thread that changes the selected entry.
+			agent_update_selected_path_relayed(agent);
 		}
 
 		if (nominated_pair) {
@@ -1449,6 +1510,7 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
 			JLOG_INFO("Connectivity timer expired");
 			agent_change_state(agent, JUICE_STATE_FAILED);
 			atomic_store(&agent->selected_entry, NULL); // disallow sending
+			atomic_store(&agent->selected_path_relayed, -1);
 			return 0;
 		} else if (*next_timestamp > agent->pac_timestamp) {
 			*next_timestamp = agent->pac_timestamp;
@@ -2628,6 +2690,11 @@ int agent_add_remote_reflexive_candidate(juice_agent_t *agent, ice_candidate_typ
 
 	ice_candidate_t *remote = agent->remote.candidates + agent->remote.candidates_count - 1;
 	remote->priority = priority;
+
+	// A peer-reflexive candidate is never of the relayed type, so it
+	// cannot change the verdict by itself -- but the refresh keeps the
+	// snapshot consistent with the candidate list it was derived from.
+	agent_update_selected_path_relayed(agent);
 
 	return agent_add_candidate_pairs_for_remote(agent, remote);
 }

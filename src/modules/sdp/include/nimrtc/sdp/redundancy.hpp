@@ -58,8 +58,9 @@ namespace nimrtc::sdp {
  *  The clock rate is the media clock of the protected stream — 48000 Hz
  *  for the Opus primary this slice protects; the munger emits the
  *  `/2` channel suffix only when `channels != 1`. */
-MediaDescription::RtpMap red_rtpmap(std::uint32_t clock_rate_hz,
-                                    std::uint32_t channels);
+MediaDescription::RtpMap NIMRTC_API_STABLE
+red_rtpmap(std::uint32_t clock_rate_hz,
+           std::uint32_t channels);
 
 /** Build the fmtp body for a RED payload type.
  *
@@ -67,7 +68,7 @@ MediaDescription::RtpMap red_rtpmap(std::uint32_t clock_rate_hz,
  *  block payload types the stream may carry, the last being the primary.
  *  This slice's offer writes the primary twice — `<primary-pt>/<primary-pt>`
  *  — so the body carries the payload type it protects on both positions. */
-std::string red_fmtp_body(std::uint8_t primary_pt);
+NIMRTC_API_STABLE std::string red_fmtp_body(std::uint8_t primary_pt);
 
 // ---------------------------------------------------------------------------
 // Parse side

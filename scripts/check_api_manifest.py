@@ -81,6 +81,29 @@ def read_manifest() -> list[str]:
     return entries
 
 
+def read_declared_count():
+    """The number the `# count:` header claims, or None if there is none.
+
+    The count is a convenience for the reader, not a gate on its own --
+    the list below it is the contract.  But a count that is *wrong* is
+    worse than no count: it tells a reader the surface is 199 headers
+    when it is 200, and nothing reads it back to correct it.  The
+    comment sat stale at 199 for as long as the tree had 200 headers,
+    because `--write` regenerates the file but nothing ever checked the
+    comment against the list it sits above.
+
+    So it is read here, and it is compared against the list.
+    """
+    for raw in MANIFEST.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("# count:"):
+            digits = line[len("# count:"):].strip()
+            if digits.isdigit():
+                return int(digits)
+            return None
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--write", action="store_true",
@@ -132,9 +155,24 @@ def main() -> int:
     added = sorted(actual_set - expected_set)
     removed = sorted(expected_set - actual_set)
 
-    if not added and not removed:
+    # The `# count:` header is checked against the list it sits above.
+    # It is the one piece of the file that a reader will trust without
+    # verifying, so it has to be true.
+    declared = read_declared_count()
+    count_bad = declared is not None and declared != len(expected)
+
+    if not added and not removed and not count_bad:
         print(f"[api-manifest] OK: {len(actual_set)} public headers match the manifest")
         return 0
+
+    if not added and not removed and count_bad:
+        print("ERROR: the manifest's `# count:` header does not match the "
+              "list below it.", file=sys.stderr)
+        print(f"  the header says {declared}, the list has {len(expected)} "
+              f"entr{'y' if len(expected) == 1 else 'ies'}", file=sys.stderr)
+        print("  regenerate it with:", file=sys.stderr)
+        print("    python scripts/check_api_manifest.py --write", file=sys.stderr)
+        return 1
 
     print("ERROR: the public-header manifest drifted from the tree.",
           file=sys.stderr)

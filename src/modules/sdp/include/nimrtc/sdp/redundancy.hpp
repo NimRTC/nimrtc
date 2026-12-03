@@ -35,6 +35,9 @@
 // helpers return / take `MediaDescription` types by value.
 #include <nimrtc/sdp/session_description.hpp>
 
+// The stability markers below (NIMRTC_API_STABLE) are defined here.
+#include <nimrtc/core/api_version.hpp>
+
 #ifndef NIMRTC_SDP_REDUNDANCY_HPP
 #define NIMRTC_SDP_REDUNDANCY_HPP
 

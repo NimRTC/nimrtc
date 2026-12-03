@@ -16,7 +16,8 @@
 | **`version/v3` branch** | delivered into `feat/v14-turn-tls` — the hold is on the *tag*, not on the branch |
 | **`version/v5` branch** | delivered into `feat/v14-turn-tls` on 2026-11-28 (tag `plan-1795166129234/v5`) — carries A3, A4, A5 |
 | **`version/v6` branch** | **delivered into `main`** on 2026-12-01 (PR #207, merge commit `26d4f933`) — carries A1, A2, A6+A7, A8a, A8b.  Created 2026-11-30 (base commit `8da3f739`).  **A8a and A8b are signed and merged into it**: A8a's evidence chain was backfilled on 2026-11-30 (`zelto freeze` → `gate` → `sign` against the existing commit `6d42a28d`; gate green — build exit 0, ctest exit 0, slice acceptance 22/22), A8b was signed the same day (its gate had already run green), and both were then merged explicitly — per ADR-018 a signature does not merge, so `zelto merge` is a separate step.  **A6+A7 are signed and merged into it as well** (commit `2d8cbad0`, 2026-11-30) — that slice went through the full flow on its own merits (`zelto freeze` → `gate` (build exit 0, `ctest` 2647/2647, slice acceptance 23/23) → `sign --approve` → `zelto merge`), not by backfill.  **A2 is signed and merged** (commit `4df5b30b`, 2026-11-30): full flow on its own merits (`zelto freeze` → `gate` (build exit 0, `ctest` 2738/2738, slice acceptance 30/30) → `sign --approve` → `zelto merge`).  **A1 is signed and merged** (2026-12-01): the code had landed on `version/v6` as commit `c7551a9a` without ever going through zelto, so its **evidence chain was backfilled** — the slice's `writes` list was corrected to name the three files the commit actually touched (`src/engine/src/engine.cpp`, `.github/workflows/ci.yml`, `docs/plan/v1.4-plan.md`), the spec's read-only references were given explicit `只读` markers and full POSIX paths (the D-4 gate reads bare filenames as distinct candidates), then `zelto freeze` → `zelto gate` (build exit 0, `ctest` exit 0, slice acceptance 23/23) → `sign --approve` → `zelto merge` (a no-op merge: the artifacts were already on the branch).  **Gate A is therefore 8 of 8.**  The branch **was shipped into the trunk on 2026-12-01** — PR #207 (`version/v6` → `main`), merged as `26d4f933`, with `version/v6` as a true ancestor of `main` (a merge commit, not a squash, so the version branch's commit chain stays intact as trunk ancestry per ADR-056) |
-| **zelto version tags** | `plan-1795166129234/v3`, `plan-1795166129234/v5`, `plan-1795166129234/v6` — zelto's *version addresses* (ADR-110), **not** release tags |
+| **zelto version tags** | `plan-1795166129234/v3`, `plan-1795166129234/v5`, `plan-1795166129234/v6`, `plan-1796184654851/v7` — zelto's *version addresses* (ADR-110), **not** release tags |
+| **`version/v7` branch (Track R)** | **delivered into `main`** on 2026-12-03 — ship ran with a no-op merge (the R1–R7 artifacts were already on `main` from merge commit `85c68eb0` + `6fb91168`); annotated tag `plan-1796184654851/v7` cut at `75ea719f`. Zelto marks v7 `delivered`. The post-merge gate was **build green / test red** (exit 8): the failing tests are the host-wide engine/video suites that abort at video/GPU init on this Windows machine (pre-existing, reproducible on a pristine `origin/main` tree, and green in GitHub Actions); the R7 measurement and the two plan-status acceptance suites are green here, while six engine-initializing R-suites abort locally for the same GPU/driver reason. No merge rollback (ADR-018), the `v1.4.0` tag remains held. |
 
 ## The three gates (all must hold)
 
@@ -84,6 +85,15 @@ The same convention holds for `plan-1795166129234/v5` (`598c46e9`, the
 `version/v5` tip shipped on 2026-11-28 via merge commit `9eb1b72c`) and for
 `plan-1795166129234/v6` (`a672607a`, the `version/v6` tip shipped into
 the trunk on 2026-12-01 via PR #207, merge commit `26d4f933`).
+
+`plan-1796184654851/v7` is the Track R address: it was cut at `75ea719f`,
+the `version/v7` tip where the eight R-slices converged.  The ship on
+2026-12-03 was a no-op merge into `main` — the artifacts had already been
+merged there explicitly (commits `85c68eb0` and `6fb91168`) — so the tag
+records the version branch tip, not a new trunk commit.  Unlike v3/v5/v6,
+the post-ship gate's test leg was red on this host (exit 8); that result is
+a host GPU/driver limitation on the engine/video suite, not a merge
+regression, and is recorded in the table at the top of this page.
 
 > **All three addresses were declared but never cut (2026-12-02 → 2026-12-03).**
 > The plan's own record (`versions/plan-1795166129234.json`) named

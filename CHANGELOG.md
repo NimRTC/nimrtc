@@ -44,6 +44,18 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **Track R (R1–R7) is delivered into `main` (`version/v7`, tag
+  `plan-1796184654851/v7`, 2026-12-03).**  The eight Track R slices —
+  R1 redundancy seam, R2 ULPFEC/FlexFEC, R3 layering model, R4 simulcast,
+  R5 ladder split, R6 VP9 SVC receive, R7 loss measurement, and the
+  R3/R4 and R2/R5/R6/R7 plan-status flips — were merged into the trunk
+  (commits `85c68eb0` and `6fb91168`) and then shipped with zelto
+  (`version status` now reports `v7: delivered`).  The ship's merge was a
+  no-op because the artifacts were already on `main`; the annotated
+  version address `plan-1796184654851/v7` points at the `version/v7` tip
+  `75ea719f`.  This does **not** affect the held `v1.4.0` release tag —
+  see `docs/plan/release-status-v1.4.md`.
+
 - **音频编排行为收口到 `detail::AudioPipeline`（行为等价，无功能变更）**
   （v1-audio-pipeline-collaborator，A2）。
   音频平面的**编排行为**从 `engine_media.cpp` 搬进引擎私有的协作者

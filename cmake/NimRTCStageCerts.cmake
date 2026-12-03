@@ -61,6 +61,25 @@
 # there are protected against missing/half-written files, but not against
 # a torn pair if the source is rotated while staging runs.
 #
+# ## Known limitations (do not "fix" these by accident)
+#
+# 1. **Windows only -- the pair can be seen torn.**  Windows cannot rename
+#    one directory symlink over another, so the pair is published one
+#    file at a time, each rename atomic, into a stable real directory.
+#    A reader never sees a *missing* or *half-written* file, but if the
+#    **source** rotates while the staging is in flight, it can observe a
+#    **mixed** pair (the new certificate with the old key).  This is the
+#    deliberate trade: the alternative -- remove the old link and link
+#    again -- leaves the destination *absent* for a moment, which is the
+#    very defect this helper exists to prevent.  POSIX has no such
+#    limitation: one rename publishes the whole pair.
+#
+# 2. **POSIX -- `certs/` is a symlink, not a real directory.**  The
+#    generation directory it points at is named `.certs-gen-<tag>` next
+#    to it.  Tooling that walks the tree without following symlinks will
+#    skip the pair or copy the link instead of the files.  (Windows keeps
+#    a real directory, because the symlink path is not used there.)
+#
 # Scratch files, generation directories and the lock file live next to
 # the destination: renames are only atomic within one filesystem, and
 # every concurrent invocation must resolve to the same paths.
@@ -311,19 +330,72 @@ while(_nimrtc_lock_waited LESS _nimrtc_lock_deadline)
     endif()
     # Someone else is publishing.  If what they publish is what we
     # would have published, the wait is over -- the pair is current.
-    execute_process(
-        COMMAND "${CMAKE_COMMAND}"
-            "-DNIMRTC_CERT_SRC=${NIMRTC_CERT_SRC}"
-            "-DNIMRTC_CERT_DST=${NIMRTC_CERT_DST}"
-            "-DNIMRTC_STAGE_CHECK_ONLY=1"
-            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/NimRTCStageCerts.cmake"
-        RESULT_VARIABLE _nimrtc_probe_rc
-        OUTPUT_QUIET
-        ERROR_QUIET)
-    if(_nimrtc_probe_rc EQUAL 0)
+    #
+    # The comparison is done **in this process**, by digest: it reads
+    # the source and the live destination and compares them byte for
+    # byte.  The earlier shape re-entered this same script with
+    # `-DNIMRTC_STAGE_CHECK_ONLY=1 -P <this file>`, but
+    # `CMAKE_CURRENT_FUNCTION_LIST_DIR` is **empty in script mode**
+    # (`cmake -P` sets only `CMAKE_CURRENT_LIST_DIR`), so the
+    # re-entry pointed at `/NimRTCStageCerts.cmake`, CMake failed with
+    # "Not a file", and the probe returned non-zero **every time**.
+    # The "someone else already published it" branch was therefore
+    # dead code, and every contended run burned the whole 600-second
+    # deadline before failing with "could not acquire the pair lock" --
+    # the same misleading symptom as the 2026-12-02 CI failure.
+    #
+    # The digest comparison below has no such failure mode: it is the
+    # same shape `NimRTCStageFile.cmake` uses for a single file, and
+    # it answers exactly the question the branch asks.
+    set(_nimrtc_probe_current FALSE)
+    set(_nimrtc_probe_dir "${NIMRTC_CERT_DST}")
+    if(IS_SYMLINK "${NIMRTC_CERT_DST}")
+        file(READ_SYMLINK "${NIMRTC_CERT_DST}" _nimrtc_probe_target)
+        if(IS_ABSOLUTE "${_nimrtc_probe_target}")
+            set(_nimrtc_probe_dir "${_nimrtc_probe_target}")
+        else()
+            get_filename_component(_nimrtc_probe_parent "${NIMRTC_CERT_DST}"
+                                   DIRECTORY)
+            set(_nimrtc_probe_dir
+                "${_nimrtc_probe_parent}/${_nimrtc_probe_target}")
+        endif()
+    endif()
+    foreach(_name IN LISTS _nimrtc_cert_names)
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E sha256sum
+                    "${NIMRTC_CERT_SRC}/${_name}"
+            OUTPUT_VARIABLE _nimrtc_probe_src
+            RESULT_VARIABLE _nimrtc_probe_src_rc
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E sha256sum
+                    "${_nimrtc_probe_dir}/${_name}"
+            OUTPUT_VARIABLE _nimrtc_probe_live
+            RESULT_VARIABLE _nimrtc_probe_live_rc
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        # `cmake -E sha256sum` prints "<digest>  <path>", and the paths
+        # are never the same -- so only the digest field is compared.
+        string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_probe_src_hash
+               "${_nimrtc_probe_src}")
+        string(REGEX MATCH "^[0-9a-fA-F]+" _nimrtc_probe_live_hash
+               "${_nimrtc_probe_live}")
+        if(NOT _nimrtc_probe_src_rc EQUAL 0 OR
+           NOT _nimrtc_probe_live_rc EQUAL 0 OR
+           NOT _nimrtc_probe_src_hash OR
+           NOT _nimrtc_probe_src_hash STREQUAL _nimrtc_probe_live_hash)
+            set(_nimrtc_probe_current FALSE)
+            break()
+        endif()
+    endforeach()
+    if(_nimrtc_probe_current)
         message(STATUS
             "NimRTCStageCerts.cmake: ${NIMRTC_CERT_DST} was published by "
             "another run while this one waited for the lock.")
+        # The generation directory this run staged into is dead weight:
+        # the pair it holds is the same bytes the destination now has.
+        file(REMOVE_RECURSE "${_nimrtc_gen_dir}")
         return()
     endif()
     math(EXPR _nimrtc_lock_waited "${_nimrtc_lock_waited} + 30")
@@ -409,6 +481,12 @@ if(_nimrtc_link_rc STREQUAL "0")
 
     if(NOT _nimrtc_use_per_file AND NOT _nimrtc_publish_rc STREQUAL "0")
         file(REMOVE "${_nimrtc_dst_parent}/.certs-link-${_nimrtc_cert_tag}")
+        # The staged generation is unreachable now (the link that pointed
+        # at it is gone), so it must not be left behind: every failed
+        # publication would otherwise strand a `.certs-gen-*` directory
+        # next to the destination, and a CI runner repeats this script
+        # ~100 times per build.
+        file(REMOVE_RECURSE "${_nimrtc_gen_dir}")
         message(FATAL_ERROR
             "NimRTCStageCerts.cmake: could not publish the pair "
             "${NIMRTC_CERT_DST} (${_nimrtc_publish_rc})")
@@ -475,6 +553,14 @@ if(_nimrtc_use_per_file OR NOT _nimrtc_link_rc STREQUAL "0")
             OUTPUT_QUIET)
         if(NOT _nimrtc_rename_rc EQUAL 0)
             file(REMOVE "${_gen}")
+            # The per-file path renames the staged files **out** of the
+            # generation directory one by one, so a failure halfway
+            # through leaves the generation directory holding the
+            # remainder.  Remove it as a whole: a stranded
+            # `.certs-gen-*` next to the destination is garbage, and
+            # the destination itself is untouched (the per-file rename
+            # is atomic, so the reader still sees the old file).
+            file(REMOVE_RECURSE "${_nimrtc_gen_dir}")
             message(FATAL_ERROR
                 "NimRTCStageCerts.cmake: renaming ${_gen} to ${_dst} "
                 "failed (exit ${_nimrtc_rename_rc})")

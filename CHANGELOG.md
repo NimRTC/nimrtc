@@ -117,6 +117,26 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `75ea719f`.  This does **not** affect the held `v1.4.0` release tag —
   see `docs/plan/release-status-v1.4.md`.
 
+- **Lane V (V2–V4) is delivered into `main` (`version/v8`, tag
+  `plan-1796184654851/v8`, 2026-12-04).**  The three Lane V slices —
+  V4 production-readiness document, V3 dav1d default posture, V2 SVT-AV1
+  software AV1 round trip — were gated, signed and merged into
+  `version/v8`, and the ship merged that branch into the trunk (merge
+  commit `82d7bc44`); `version status` now reports `v8: delivered` and the
+  annotated version address `plan-1796184654851/v8` points at the
+  `version/v8` tip `42fd1a2e`.  The post-ship acceptance on `main` was
+  green on both legs (build exit 0, ctest exit 0).
+  **V2 also fixed a real defect** the round trip exposed: the dav1d
+  plugin turned Annex-B into a low-overhead OBU stream by dropping the
+  start codes only, so the OBUs reached dav1d **without the `obu_size`
+  field** it needs to find their boundaries — dav1d answered `EAGAIN`
+  forever and no picture ever came out.  The fix
+  (`annex_b_to_low_overhead`, `src/modules/av1/src/dav1d_decoder.cpp`)
+  handles both Annex-B dialects (size field present → pass through;
+  absent → write it back) and does not regress `test_dav1d_software`.
+  This does **not** affect the held `v1.4.0` release tag — see
+  `docs/plan/release-status-v1.4.md`.
+
 - **SVT-AV1 软件 AV1 编码器落地，软件 AV1 往返可复现**（v2-svt-av1-roundtrip，V2）。
   计划 §2.4.2 的 B11（软件 AV1 编码）不再是「只有 stub」：vendored
   **SVT-AV1**（v4.3.0，`src/third_party/svt-av1/`）在 `NIMRTC_VENDORED_SVT_AV1=ON`

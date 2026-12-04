@@ -491,6 +491,59 @@ def self_test() -> int:
               "the printed marker and the stale list must agree "
               "(expect=%s, pattern=%r)" % (expect, pattern))
 
+    # The **conjunction** verdict, pinned the same way: a row whose
+    # scope is a list of (scope, pattern) parts holds only when
+    # *every* part matched.
+    #
+    # This is V3's row (and V2's), and it is the case a single-scope
+    # probe cannot express: the posture is a claim about two files
+    # agreeing.  The self-test has to pin it, because a conjunction
+    # that silently degraded into "any part matched" would report
+    # `ok` while the README and the build configuration had drifted
+    # apart -- a false ok, which is exactly the failure the row exists
+    # to catch.
+    conjunction_cases = [
+        # (parts, expect, must_be_stale)
+        ([("src/modules/rtx", "ParsedPayload"),
+          ("src/engine/src", "video_rtx_negotiation")], "present", False),
+        # one part missing -> the whole row must go stale
+        ([("src/modules/rtx", "ParsedPayload"),
+          ("src/engine/src", "zzz_no_such_symbol_zzz")], "present", True),
+        # the other part missing -> same
+        ([("src/modules/rtx", "zzz_no_such_symbol_zzz"),
+          ("src/engine/src", "video_rtx_negotiation")], "present", True),
+        # both missing -> same
+        ([("src/modules/rtx", "zzz_no_such_symbol_zzz"),
+          ("src/engine/src", "zzz_no_such_symbol_zzz")], "present", True),
+    ]
+    for parts, expect, must_be_stale in conjunction_cases:
+        probes = [("ZZ", "synthetic conjunction", expect, parts, "")]
+        case_lines, case_stale = report_lines(probes)
+        check(len(case_lines) == 1,
+              "the synthetic conjunction must produce exactly one row")
+        reported = bool(case_stale)
+        check(reported == must_be_stale,
+              "a conjunction with %d part(s) matching must be %s, but the "
+              "checker reported %s"
+              % (sum(1 for scope, pat in parts if search(scope, pat)),
+                 "stale" if must_be_stale else "ok",
+                 "stale" if reported else "ok"))
+        marker_stale = case_lines[0].lstrip().startswith("STALE")
+        check(marker_stale == reported,
+              "the printed marker and the stale list must agree for a "
+              "conjunction")
+
+    # A conjunction that fails must say **which** part failed.  A
+    # report that just says STALE leaves the reader guessing which
+    # file drifted, and the whole point of the row is to name it.
+    probes = [("ZZ", "synthetic conjunction",
+               "present",
+               [("src/modules/rtx", "ParsedPayload"),
+                ("src/engine/src", "zzz_no_such_symbol_zzz")], "")]
+    case_lines, _ = report_lines(probes)
+    check("src/engine/src" in case_lines[0],
+          "a failing conjunction must name the part that failed")
+
     # The table must agree with the plan: an item the plan declares
     # CLOSED must have its rows expecting "present".  The extraction
     # runs against a synthetic plan, not the real one -- if it ran

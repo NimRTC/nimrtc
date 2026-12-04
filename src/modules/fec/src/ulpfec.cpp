@@ -295,6 +295,12 @@ recover_ulpfec(core::ByteSpan repair_payload,
     recovered_payload.resize(recovered_len);
 
     plugins::FecRecoveredPacket out;
+    // The recovered packet belongs to the **media** stream, not to the
+    // repair's stream: every member of the group shares one SSRC (a
+    // group that mixed SSRCs was rejected above), and that SSRC is the
+    // media stream's.  The receiver needs it to route the recovered
+    // packet back into the media path.
+    out.ssrc = group.empty() ? 0u : group.front().ssrc;
     out.seq = missing_seq;
     out.payload_type = recovered_pt;
     out.timestamp = recovered_ts;

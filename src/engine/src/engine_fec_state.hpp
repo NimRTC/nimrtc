@@ -193,6 +193,63 @@ struct FecState {
     explicit FecState(std::uint8_t overhead_percent) noexcept
         : overhead_percent_(overhead_percent) {}
 
+    // ---- The repair stream's SSRC ---------------------------------------
+
+    /** The SSRC the repair packets travel on.
+     *
+     *  The repair packet rides on its **own** SSRC, derived from the
+     *  media stream's — the same shape the retransmission stream uses
+     *  (`derive_rtx_ssrc()`, RFC 4588 §5.2): the value only has to
+     *  differ, and a derived value keeps the SDP and the wire from
+     *  drifting apart.
+     *
+     *  Why the repair cannot ride on the media SSRC: the SRTP context
+     *  is keyed per-(SSRC, direction) with a *wildcard* SSRC policy, so
+     *  two streams on the same SSRC share one packet-index space
+     *  (RFC 3711 §3.1).  The repair's index is derived from its RTP
+     *  sequence number, so a repair that reused a number the media
+     *  stream had already used would arrive at the peer as a **replay**
+     *  and be dropped — the repair would protect nothing.  With its own
+     *  SSRC the repair gets its own session, its own index space and its
+     *  own sequence numbering, exactly like the retransmission stream.
+     *
+     *  The derivation is a multiplicative hash of the media SSRC (Knuth's
+     *  golden ratio), not a small offset, because the small offsets are
+     *  already taken: the retransmission stream is the media SSRC plus
+     *  one (`derive_rtx_ssrc()`), and the extra encodings of a
+     *  multi-stream session are allocated from the 64 K window *above*
+     *  the media SSRC (`engine_video_streams.cpp`).  A hash lands
+     *  anywhere in the 32-bit space, so it cannot collide with either.
+     */
+    static std::uint32_t derive_fec_ssrc(std::uint32_t media_ssrc) noexcept {
+        // 2654435761 == 2^32 / golden ratio (Knuth).
+        const std::uint32_t h = media_ssrc * 2654435761u;
+        // SSRC 0 is reserved (RFC 3550 §8.1).
+        return h != 0 ? h : 1u;
+    }
+
+    /** The media stream the receiver's repairs protect.
+     *
+     *  The receiver buffers the **media** packets (the ring is keyed by
+     *  the media SSRC), but a repair arrives on the **repair** SSRC.  So
+     *  the receiver has to know which media stream a repair belongs to.
+     *
+     *  The FEC slice protects exactly **one** stream — the negotiated
+     *  video stream — so the mapping is unambiguous: the engine tells
+     *  the FEC state which media SSRC it is protecting, and every
+     *  repair is resolved against it.  A peer that used a different
+     *  repair SSRC (announced in its SDP) is registered through
+     *  `map_repair_ssrc()`, which takes precedence.
+     */
+    void set_protected_media_ssrc(std::uint32_t media_ssrc) noexcept {
+        protected_media_ssrc_ = media_ssrc;
+    }
+
+    /** The media SSRC the receiver's repairs protect (0 when unknown). */
+    std::uint32_t protected_media_ssrc() const noexcept {
+        return protected_media_ssrc_;
+    }
+
     // ---- The scheme (resolved through the seam) --------------------------
 
     /** Activate with the codec the seam resolved.  `nullptr` deactivates. */
@@ -223,14 +280,12 @@ struct FecState {
 
     /** The sequence number the next repair RTP header carries.
      *
-     *  @deprecated The repair packet's sequence number is now stamped by
-     *      the engine from the **media** stream's number space (see
-     *      `FecRepairPacket::seq`), because the repair travels on the
-     *      media SSRC and therefore shares the media stream's SRTP
-     *      index space — a private counter would collide with the media
-     *      packets and be dropped by the peer as a replay.  This
-     *      accessor is kept only so the counter is not left dangling;
-     *      it is no longer used to stamp a repair. */
+     *  @deprecated The repair packet's sequence number is drawn from the
+     *      **repair stream's own** counter (see `FecRepairPacket::seq`),
+     *      because the repair travels on its own SSRC and therefore has
+     *      its own SRTP index space.  This accessor is kept only so the
+     *      counter is not left dangling; it is no longer used to stamp a
+     *      repair. */
     std::uint16_t repair_rtp_seq() noexcept { return 0; }
 
     // ---- Sender: observe the protected media stream ----------------------
@@ -274,9 +329,42 @@ struct FecState {
     /** A repair packet arrived: hand every buffered member of its SSRC to
      *  the codec and, when exactly one member is missing, return the
      *  recovered media packet (and count it).  The repair packet itself
-     *  never enters the media path. */
+     *  never enters the media path.
+     *
+     *  @param repair_ssrc  The SSRC the repair packet travelled on — the
+     *      **repair** stream's SSRC, not the media stream's.
+     *  @param repair_payload The repair's RTP payload (the FEC header(s)
+     *      and the XOR repair payload).
+     *
+     *  The repair stream's SSRC is mapped back to the protected media
+     *  stream's SSRC, because the members the codec needs are the media
+     *  packets — and the media packets live in the media stream's ring.
+     *  The mapping is the inverse of `derive_fec_ssrc()`; the peer's
+     *  repair SSRC is learned from the wire (the peer announces it, or
+     *  the receiver derives it from the media SSRC it saw). */
     std::optional<plugins::FecRecoveredPacket> on_repair_packet(
         std::uint32_t repair_ssrc, core::ByteSpan repair_payload) noexcept;
+
+    /** Tell the receiver which **media** SSRC a repair SSRC protects.
+     *
+     *  The repair stream's SSRC is derived from the media one by
+     *  `derive_fec_ssrc()`, so the mapping is reversible — but the
+     *  receiver must not *assume* the peer used our derivation: the
+     *  peer may have chosen a different repair SSRC, and then the
+     *  repair's members would be looked up in the wrong ring.
+     *
+     *  So the mapping is **learned** from the wire: the receiver
+     *  remembers the media SSRCs it has seen and, when a repair arrives
+     *  on an unknown SSRC, it resolves the repair SSRC to a media SSRC
+     *  by the same derivation.  A peer that chose a different repair
+     *  SSRC announces it in its SDP (an `a=ssrc-group:FEC-FR` line), and
+     *  the engine registers it here.
+     */
+    void map_repair_ssrc(std::uint32_t repair_ssrc,
+                         std::uint32_t media_ssrc) noexcept {
+        if (repair_ssrc == 0 || media_ssrc == 0) return;
+        repair_to_media_[repair_ssrc] = media_ssrc;
+    }
 
     // ---- Counters --------------------------------------------------------
 
@@ -313,12 +401,16 @@ private:
     // Sender bookkeeping.
     std::vector<OwnedPacket> group_;      // the accumulating group
     std::uint32_t            group_ssrc_ = 0;
-    // The sequence number of the group's **newest** member.  The repair
-    // packet draws its own RTP sequence number from the media stream's
-    // number space (see `FecRepairPacket::seq` below) — the repair
-    // travels on the media SSRC, so it shares the media stream's SRTP
-    // session and therefore its index space.
+    // The sequence number of the group's **newest** member.  It is
+    // recorded for the group's own bookkeeping (the span check below and
+    // the receiver's group reconstruction); the repair packet does *not*
+    // draw its RTP sequence number from it — the repair has its own SSRC
+    // and therefore its own number space (see `FecRepairPacket::ssrc`).
     std::uint16_t            group_last_seq_ = 0;
+    // The repair stream's own RTP sequence-number counter.  The repair
+    // rides on the repair SSRC, so its numbers are drawn from this
+    // private counter and never collide with the media stream's.
+    std::uint16_t            repair_seq_ = 0;
     std::uint64_t            media_bytes_ = 0;   // cumulative protected media bytes
     std::uint64_t            repair_bytes_ = 0;  // cumulative repair bytes
     std::uint64_t            repair_sent_  = 0;
@@ -335,6 +427,18 @@ private:
     // the raw uint16.  See `on_media_packet()` for why the raw number
     // cannot order the ring.
     std::map<std::uint32_t, RxRing> rx_rings_;
+    // The media SSRC the receiver's repairs protect.  The FEC slice
+    // protects exactly one stream (the negotiated video stream), so one
+    // number is enough — and it is what lets a repair arriving on the
+    // *repair* SSRC find the ring that holds its members.
+    std::uint32_t protected_media_ssrc_ = 0;
+    // The repair SSRC -> media SSRC mapping.  The repair travels on its
+    // own SSRC (see `derive_fec_ssrc()`), so the receiver has to know
+    // which media stream a repair belongs to before it can hand the
+    // codec the right members.  The mapping is learned from the wire
+    // (see `map_repair_ssrc()`), and the *derivation* is the fallback
+    // for a peer that used our rule.
+    std::map<std::uint32_t, std::uint32_t> repair_to_media_;
     // The global arrival counter: bumped on every accepted media packet.
     // It orders the rings against each other (each SSRC has its own
     // sequence-number space, so the extended numbers are not comparable
@@ -417,16 +521,21 @@ inline std::optional<plugins::FecRepairPacket> FecState::maybe_take_repair() noe
         return std::nullopt;
     }
 
-    // The repair's RTP sequence number comes from the media stream's
-    // number space: the repair travels on the media SSRC, so it shares
-    // the media stream's SRTP session and its index space (RFC 3711
-    // §3.1).  A number of its own would collide with the media
-    // packets' and be dropped by the peer as a replay.
+    // The repair travels on its **own** SSRC and in its **own** sequence
+    // number space (see `FecRepairPacket::ssrc`).  The repair SSRC is
+    // derived from the protected media stream's SSRC, so the two ends
+    // agree on it by construction — the same rule the retransmission
+    // stream uses (RFC 4588 §5.2).
     //
-    // The group's *newest* member's number is used: it is the highest
-    // number the group occupies, so the repair lands above the group it
-    // protects and never reuses a number the group already used.
-    repair.value().seq = group_last_seq_;
+    // The sequence number comes from a **private counter**, because the
+    // repair's SRTP index is derived from it and the repair's SRTP
+    // session is its own.  A number reused from the media stream would
+    // not collide here (the sessions differ), but drawing from the
+    // media's space would make the repair's numbering depend on the
+    // media's, which is exactly the coupling the separate SSRC was
+    // meant to break.
+    repair.value().ssrc = derive_fec_ssrc(group_ssrc_);
+    repair.value().seq  = repair_seq_++;
 
     // The repair's on-wire size: the 12-octet RTP header plus the payload
     // the codec built.
@@ -471,6 +580,14 @@ inline void FecState::on_media_packet(core::ByteSpan rtp) noexcept {
     if (v.payload_type != video_pt_ || v.ssrc == 0) return;
 
     RxRing& ring = rx_rings_[v.ssrc];
+
+    // The FEC slice protects exactly one stream, so the first media
+    // packet the receiver sees names the stream every repair protects.
+    // It is what lets a repair — which arrives on the *repair* SSRC —
+    // find the ring that holds its members.
+    if (protected_media_ssrc_ == 0) {
+        protected_media_ssrc_ = v.ssrc;
+    }
 
     // ---- The extended sequence number ------------------------------------
     //
@@ -591,7 +708,48 @@ inline void FecState::on_media_packet(core::ByteSpan rtp) noexcept {
 inline std::optional<plugins::FecRecoveredPacket> FecState::on_repair_packet(
     std::uint32_t repair_ssrc, core::ByteSpan repair_payload) noexcept {
     if (codec_ == nullptr) return std::nullopt;
-    const auto ring_it = rx_rings_.find(repair_ssrc);
+
+    // ---- Resolve the repair SSRC to the media SSRC ----------------------
+    //
+    // The repair travels on its own SSRC, so the ring the codec needs —
+    // the ring of the **media** packets — is keyed by a different number.
+    //
+    // The mapping is resolved in three steps, most specific first:
+    //
+    //   1. the **learned** mapping (`map_repair_ssrc()`), fed by the
+    //      peer's `a=ssrc-group:FEC-FR` line when it announced one;
+    //   2. the **protected** media SSRC (the FEC slice protects exactly
+    //      one stream, and the peer used our derivation);
+    //   3. a **scan** of the ring table for the media SSRC whose derived
+    //      repair SSRC matches — the fallback that needs neither an SDP
+    //      line nor a configured SSRC, and covers the case where the
+    //      protected SSRC was learned only from the wire.
+    std::uint32_t media_ssrc = 0;
+    {
+        const auto known = repair_to_media_.find(repair_ssrc);
+        if (known != repair_to_media_.end()) {
+            media_ssrc = known->second;
+        } else if (protected_media_ssrc_ != 0 &&
+                   derive_fec_ssrc(protected_media_ssrc_) == repair_ssrc) {
+            media_ssrc = protected_media_ssrc_;
+        } else {
+            // The ring table is bounded (`kFecReceiverMaxSsrcs`), so the
+            // scan is small and only runs on an unmapped repair SSRC.
+            for (const auto& [ssrc, ring] : rx_rings_) {
+                (void)ring;
+                if (derive_fec_ssrc(ssrc) == repair_ssrc) {
+                    media_ssrc = ssrc;
+                    break;
+                }
+            }
+        }
+        if (media_ssrc != 0) {
+            repair_to_media_[repair_ssrc] = media_ssrc;
+        }
+    }
+    if (media_ssrc == 0) return std::nullopt;
+
+    const auto ring_it = rx_rings_.find(media_ssrc);
     if (ring_it == rx_rings_.end() || ring_it->second.members.empty()) {
         return std::nullopt;
     }
@@ -607,7 +765,7 @@ inline std::optional<plugins::FecRecoveredPacket> FecState::on_repair_packet(
     for (const auto& [ext_seq, p] : ring.members) {
         (void)ext_seq;
         plugins::FecMediaPacket m{};
-        m.ssrc         = repair_ssrc;
+        m.ssrc         = media_ssrc;
         m.seq          = p.seq;
         m.payload_type = p.payload_type;
         m.timestamp    = p.timestamp;

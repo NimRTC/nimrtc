@@ -906,7 +906,15 @@ void NimRTCEngine::route_inbound_rtp(const rtp::PacketView& pv) noexcept {
         const auto recovered = fec_->on_repair_packet(pv.ssrc, pv.payload);
         if (recovered.has_value()) {
             rtp::PacketView forwarded = pv;
-            forwarded.ssrc         = pv.ssrc;
+            // The recovered packet belongs to the **media** stream, not
+            // to the repair's stream: the repair travelled on its own
+            // SSRC, but the packet it rebuilds is one of the media
+            // stream's own packets.  Keeping the repair's SSRC here
+            // would attribute the recovered packet to a source the peer
+            // never sent media on — the media path would route it to a
+            // stream that does not exist, and the inbound per-SSRC
+            // accounting would count it against the wrong source.
+            forwarded.ssrc         = recovered->ssrc;
             forwarded.seq          = recovered->seq;
             forwarded.payload_type = recovered->payload_type;
             forwarded.timestamp    = recovered->timestamp;
@@ -987,6 +995,11 @@ std::uint64_t NimRTCEngine::fec_recovered() const noexcept {
 
 std::uint64_t NimRTCEngine::fec_overhead_bps() const noexcept {
     return fec_ != nullptr ? fec_->fec_overhead_bps() : 0;
+}
+
+
+std::uint8_t NimRTCEngine::fec_payload_type() const noexcept {
+    return fec_ != nullptr ? fec_->fec_payload_type() : 0;
 }
 
 

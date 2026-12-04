@@ -5391,6 +5391,27 @@ public:
      *  is 0. */
     NIMRTC_API_UNSTABLE std::uint64_t fec_overhead_bps() const noexcept;
 
+    /** The derived FEC payload type (v1.4 R2 — FEC slice).
+     *
+     *  0 when FEC is off or before the session's dynamic payload types
+     *  are known.  Otherwise the lowest free dynamic payload type in
+     *  [96, 127] that the session's own types do not use — the video
+     *  type, the RTX retransmission type, the audio type, the DTMF type
+     *  and **the RED payload type**.
+     *
+     *  There is **no config key** for it and no SDP attribute
+     *  (NimRTC↔NimRTC only): both ends derive it identically from the
+     *  same session types, which is why it must be derived rather than
+     *  negotiated.
+     *
+     *  It is exposed because it is **observable behaviour**: a host
+     *  that multiplexes its own payload types needs to know which one
+     *  the engine claimed, and the FEC / RED collision (the FEC demux
+     *  runs first, so a RED packet on a colliding type would be
+     *  swallowed as a repair packet) is only checkable from the
+     *  derived value. */
+    NIMRTC_API_UNSTABLE std::uint8_t fec_payload_type() const noexcept;
+
     // The deprecated compatibility shim, named from inside the library.
     // `plugins::IVideoCodec` is the deprecated shim of the split codec seam
     // (remote-desktop plan B1 / ADR-015 Decision 3).  The engine itself

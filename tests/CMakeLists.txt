@@ -3199,6 +3199,40 @@ target_include_directories(test_r2_fec_budget PRIVATE
     "${CMAKE_SOURCE_DIR}/src/engine/src")
 target_link_libraries(test_r2_fec_budget PRIVATE nimrtc::fec)
 
+# The R2 *regressions*: four defects that made the FEC slice's advertised
+# behaviour unreachable in a real session, none of which the slice's own
+# acceptance tests could see -- because they all exercised the FEC state
+# in isolation, never through a session with SRTP keys installed, never
+# across the 16-bit sequence-number wraparound, and never with a second
+# payload type competing for the same number:
+#
+#   1. FEC under SRTP -- the feature was gated off whenever SRTP was
+#      installed, so it never ran in a real session (the SRTP keys land
+#      the moment the DTLS handshake completes), and the repair packet
+#      left the engine unprotected, so a repair that *was* produced
+#      could not be decrypted by the peer;
+#   2. the sequence-number wraparound -- the receiver's ring was ordered
+#      by the raw 16-bit sequence number, so after the wraparound every
+#      new packet sorted to the front and was evicted immediately;
+#   3. the FEC / RED payload-type collision -- the derived FEC payload
+#      type did not account for the RED payload type, and the receiver's
+#      FEC demux runs first, so a RED packet was swallowed as a repair;
+#   4. the repair's sequence-number space -- the repair travels on its
+#      **own** SSRC, because the SRTP packet-index space is per-SSRC
+#      (RFC 3711 3.1): a repair sharing the media SSRC would reuse a
+#      number the media stream had already used and be dropped by the
+#      peer as a replay.
+#
+# Same shape as `test_r2_fec_budget`: it drives the engine's
+# implementation header directly, so the engine's src/ directory is on
+# its include path, and it links nimrtc::fec (Q1-a) so the seam resolves
+# the schemes.
+# ---------------------------------------------------------------------------
+nimrtc_add_engine_test(test_r2_fec_regressions test_r2_fec_regressions.cpp)
+target_include_directories(test_r2_fec_regressions PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+target_link_libraries(test_r2_fec_regressions PRIVATE nimrtc::fec)
+
 # R3 (the layering model): the encoding-list model and its identity.
 # `test_r3_layering_model` drives a three-encoding stream and asserts
 # three distinct SSRCs on the wire plus per-encoding statistics;
@@ -3220,6 +3254,15 @@ nimrtc_add_engine_test(test_r4_simulcast_negotiation
 target_include_directories(test_r4_simulcast_negotiation PRIVATE
     "${CMAKE_SOURCE_DIR}/src/engine/src")
 nimrtc_add_engine_test(test_r4_layer_selection test_r4_layer_selection.cpp)
+
+# R4 (the simulcast **wire signaling**): the `a=rid` / `a=simulcast`
+# lines the engine writes into its offer and answer, and the peer's
+# `a=simulcast:recv` request it honours.  `test_r4_simulcast_negotiation`
+# pins the *shapes* through the SDP module and the pure builders; this
+# one runs the engine and reads the SDP it produces, so it can only
+# assert what a peer would actually see (specs/slices/r4-simulcast-negotiation.md).
+nimrtc_add_engine_test(test_r4_simulcast_signaling
+                       test_r4_simulcast_signaling.cpp)
 
 # R5 (the ladder split): a multi-encoding stream's share, divided among
 # its encodings by the *same* rule the session split uses

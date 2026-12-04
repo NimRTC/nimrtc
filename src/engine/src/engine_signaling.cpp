@@ -746,6 +746,55 @@ std::string NimRTCEngine::create_offer() noexcept {
                 break;   // no opinion — emit nothing
         }
 
+        // ---- The RFC 8853 simulcast attributes (v1.4 R4) ------------------
+        //
+        // A simulcast offer names each encoding with a *rid* line
+        // (RFC 8853 §4) and lists them, in priority order, in a single
+        // *simulcast* line (§5).
+        //
+        // Without these lines the peer cannot tell which of the m-line's
+        // SSRCs belongs to which layer, so it cannot attribute the
+        // inbound media to a rid — and the layer negotiation the engine
+        // performs internally has no counterpart on the wire.  The
+        // selection was purely local state, and a real two-party
+        // session could neither attribute the layers nor honour the
+        // peer's wish.
+        //
+        // The rid lines and the simulcast line are emitted by the
+        // SDP module's own fields (`MediaDescription::rids` /
+        // `::simulcast`), which the munger already knows how to write in
+        // the RFC 8853 §6 order (every rid line first, then the
+        // simulcast line, then the ssrc lines).  The literals themselves
+        // belong to the munger — the engine names the *fields*, never
+        // the wire syntax.
+        //
+        // The offer names the layers the host configured, in the order
+        // it configured them (highest first — that is the priority
+        // order RFC 8853 §5 asks for).
+        if (config_.simulcast_enabled) {
+            const auto& sim = impl_->video_state.simulcast;
+            // The negotiation state is initialised lazily, so the offer
+            // may be produced before it exists.  The rid list is
+            // derived from the configuration directly in that case.
+            std::vector<std::string> rids = sim.offer_rids;
+            if (rids.empty()) {
+                for (const auto& enc : config_.video_encodings) {
+                    if (!enc.rid.empty()) rids.push_back(enc.rid);
+                }
+            }
+            if (!rids.empty()) {
+                for (const std::string& rid : rids) {
+                    sdp::MediaDescription::RtpRestriction r;
+                    r.id        = rid;
+                    r.direction = "send";
+                    video.rids.push_back(std::move(r));
+                }
+                sdp::MediaDescription::Simulcast sc;
+                sc.send_rids = rids;
+                video.simulcast = std::move(sc);
+            }
+        }
+
         push_candidates_into(video);
         return video;
     };
@@ -1553,6 +1602,53 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
                 on_error_(core::kVideoCodecUnsupported,
                           "the peer offered a video codec NimRTC cannot "
                           "decode — the video track is disabled");
+            }
+        }
+
+        // ---- The peer's simulcast request (v1.4 R4) ----------------------
+        //
+        // RFC 8853 §5: the answerer's *simulcast recv* line names
+        // the layer(s) it wants to receive, in preference order.  That
+        // request is the **peer's** wish, and it is the only thing on the
+        // wire that says which layer the peer wants.
+        //
+        // Without reading it, the engine's layer selection is purely
+        // local state: `enabled_rids` came from the local
+        // `selected_rid`, which the BWE estimate drives.  In a real
+        // two-party session the peer therefore had no way to ask for a
+        // layer, and the engine had no way to learn which layer the
+        // peer was sending — the two ends could disagree about the
+        // whole ladder.
+        //
+        // So the peer's request is read here and becomes the
+        // authoritative "which rid do we decode" answer:
+        //
+        //   * the peer's first requested rid that we also offer wins;
+        //   * if the peer requested nothing we understand, the local
+        //     selection stands (the peer does not care, or speaks a
+        //     dialect we do not).
+        if (config_.simulcast_enabled && remote_video->simulcast.has_value()) {
+            const auto& sc = *remote_video->simulcast;
+            // The peer answers our offer, so it names the layer it wants
+            // in the `recv` list.  (In the offer direction the peer's
+            // `send` list names *its* layers, which we do not decode.)
+            const std::vector<std::string>& wanted = sc.recv_rids;
+            if (!wanted.empty()) {
+                ensure_simulcast_negotiation();
+                auto& sim = impl_->video_state.simulcast;
+                for (const std::string& rid : wanted) {
+                    const bool we_offer_it =
+                        std::find(sim.offer_rids.begin(), sim.offer_rids.end(),
+                                  rid) != sim.offer_rids.end();
+                    if (!we_offer_it) continue;
+                    sim.requested_rid = rid;
+                    sim.selected_rid  = rid;
+                    sim.enabled_rids.assign(1, rid);
+                    core::log::Logger::instance().info(
+                        "engine[simulcast]: the peer requested the layer '" +
+                        rid + "'");
+                    break;
+                }
             }
         }
 
@@ -2410,6 +2506,42 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
                           "%u cname:nimrtc-video",
                           static_cast<unsigned>(config_.video_sender_tuning.ssrc));
             am.extra_attrs.emplace_back("ssrc", ssrc_line);
+
+            // ---- The RFC 8853 simulcast answer (v1.4 R4) ------------------
+            //
+            // The answer names the layer it wants to receive with one
+            // rid line and one simulcast recv line (RFC 8853 §5).
+            // This is the answerer's side of the
+            // negotiation, and it is the *only* way the offerer learns
+            // which layer the answerer wants — without it the offerer
+            // would keep sending its full-rate set and the answerer
+            // would silently receive a layer nobody asked for.
+            //
+            // The rid named is the answerer's current selection, which
+            // the BWE estimate drives.  When simulcast is off, or the
+            // peer offered no rids we understand, no simulcast
+            // attributes are emitted at all — the m-line stays exactly
+            // as it was before this slice.
+            if (config_.simulcast_enabled && !rm.rids.empty()) {
+                // The rid we want: our own selection, if the peer
+                // offered it; otherwise the peer's first offered rid.
+                std::string want;
+                const auto& sim = impl_->video_state.simulcast;
+                for (const auto& r : rm.rids) {
+                    if (r.direction != "send") continue;   // the peer's sends
+                    if (r.id == sim.selected_rid) { want = r.id; break; }
+                    if (want.empty()) want = r.id;
+                }
+                if (!want.empty()) {
+                    sdp::MediaDescription::RtpRestriction rr;
+                    rr.id        = want;
+                    rr.direction = "recv";
+                    am.rids.push_back(std::move(rr));
+                    sdp::MediaDescription::Simulcast sc;
+                    sc.recv_rids.push_back(want);
+                    am.simulcast = std::move(sc);
+                }
+            }
 
             // ---- The retransmission SSRC (RFC 4588 §5.2 / RFC 5576 §4.2)
             //

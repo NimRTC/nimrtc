@@ -59,71 +59,45 @@ const TRACK_R_BINARIES = [
     'test_r6_layer_switch.exe',
 ];
 
-// The **measured** pre-existing baseline (2026-12-04).  Two
-// measurements were needed, because the pristine tree does not *report*
-// the failures — it **crashes** before it can:
+// The **measured** baseline (2026-12-04, re-measured after the engine's
+// own wiring was fixed).
 //
-//   - On a pristine tree (V5 *and* the in-flight engine work stashed),
-//     all seven binaries exit 3 — a SEH exception (0xc0000005) thrown
-//     in the test body — while their **unit** cases pass.
-//   - With the in-flight engine work applied, the same cases *fail an
-//     assertion* (exit 1) and name themselves.
+// **How this baseline got here — and why the mechanism survived the
+// fix.**  When V5 landed, all seven binaries were *failing*: the engine's
+// own wiring was broken (a SEH exception in the test body, so the
+// binaries crashed before they could report).  The criterion was
+// therefore written as a **baseline comparison** rather than "all green":
+// it recorded the failing **case names**, and failed only on a case that
+// was *not* already failing.  That was the right design at the time —
+// the failures were somebody else's hole, and the criterion had to tell
+// "V5 did not make this worse" apart from "this was already broken".
 //
-// So the baseline below is the **case names** from the second
-// measurement — the same defect, reported rather than crashed.  The
-// names are the stable signal.
+// The engine's wiring was then fixed (commit `4cff5be1`), and all seven
+// binaries now **pass**.  So the baseline is now **empty** — and the
+// criterion has become the stronger statement it always was aiming at:
 //
-// **Why names, not exit codes**: the exit status is not stable here.
-// The pristine tree *crashed* (3); once the in-flight work landed, the
-// same cases *fail an assertion* (1) — the same defect, reported
-// differently.  Comparing exit codes would call that a regression when
-// nothing changed.  A case that was failing before and still fails is
-// not a regression; a case that was passing before and now fails is.
+//   > V5 must not make anything worse, **and** nothing is worse.
 //
-// The failure is NOT in the configuration surface V5 touches — it is in
-// the engine's own wiring, which the in-flight change owns.  So the
-// criterion is **not** "these must all be green" — that is somebody
-// else's hole.  The criterion is "**V5 did not make them worse**".
+// The mechanism is kept even though the baseline is empty, because an
+// empty baseline is not the same as no baseline: with one, any future
+// failure of any of these cases is a **regression** (fail closed) rather
+// than a silently-accepted pre-existing one.  Deleting the map would
+// reopen exactly the hole this criterion was built to close.
 //
 // The values are **measured**, not guessed.  A case absent from this map
 // is one that was **not** failing in the baseline — so it appearing in
 // the failure set IS a regression (fail closed).
 const BASELINE = {
-    'test_r1_redundancy_engine.exe': [
-        'RedundancyEngineTest.AnInboundRedPacketIsUnwrappedAndItsPrimaryReachesTheMediaPath',
-        'RedundancyEngineTest.ACorruptRedundantBlockDropsExactlyOnePacket',
-        'RedundancyEngineTest.AnUnconfiguredRedPacketTakesTheOrdinaryPath',
-    ],
-    'test_r2_fec_budget.exe': [
-        'FecEngineTest.FecIsOffByDefaultAndARepairPacketIsNotRecovered',
-        'FecEngineTest.AMediaPacketDroppedOnTheWireIsRecoveredFromTheFecStream',
-    ],
-    'test_r3_layering_model.exe': [
-        'R3LayeringModel.ThreeEncodingsProduceThreeDistinctSsrcs',
-        'R3LayeringModel.PerEncodingStatsDoNotMixAndSumToTheStreamLevel',
-        'R3LayeringModel.TheWireSsrcsMatchTheReportedEncodingSsrcs',
-    ],
-    'test_r4_layer_selection.exe': [
-        'R4LayerSelection.TheSelectedLayerIsNamedInTheStats',
-        'R4LayerSelection.TheRequestedRidsSsrcIsOnTheWire',
-        'R4LayerSelection.AChangingEstimateMovesTheSelectionOneStep',
-        'R4LayerSelection.TheSwitchDoesNotRenegotiateAndDoesNotFreeze',
-        'R4LayerSelection.InBandJitterDoesNotFlipTheSelection',
-        'R4LayerSelection.AnUnrequestedLayerIsNotSentAtFullRate',
-    ],
-    'test_r5_ladder_split.exe': [
-        'R5LadderSplitEngine.StatsReportTheSplitShares',
-    ],
-    'test_r6_svc_receive.exe': [
-        'R6SvcReceive.RequestLayerOneDecodesAncestorsRejectsHigher',
-        'R6SvcReceive.RequestBaseDecodesBaseOnly',
-        'R6SvcReceive.SvcDisabledKeepsTodayBehavior',
-        'R6SvcReceive.FramesWithoutLayerInfoTreatedAsBase',
-    ],
-    'test_r6_layer_switch.exe': [
-        'R6LayerSwitch.SwitchUpDownWithoutFreezeAndReportsLayer',
-        'R6LayerSwitch.RepeatedSwitchIsMonotonic',
-    ],
+    // All seven Track R engine binaries are green as of 2026-12-04.
+    // Every entry below is therefore an **empty** list: there is no
+    // known-failing case left to excuse.
+    'test_r1_redundancy_engine.exe': [],
+    'test_r2_fec_budget.exe': [],
+    'test_r3_layering_model.exe': [],
+    'test_r4_layer_selection.exe': [],
+    'test_r5_ladder_split.exe': [],
+    'test_r6_svc_receive.exe': [],
+    'test_r6_layer_switch.exe': [],
 };
 
 // ---------------------------------------------------------------------------
@@ -396,7 +370,7 @@ test('四个扁平配置键的默认值与本片基线一致（空串 / 空串 /
     }
 });
 
-test('Track R 的六个引擎测试没有比基线更糟（运行时行为零改变）', () => {
+test('Track R 的七个引擎测试全绿（运行时行为零改变）', () => {
     const missing = [];
     const regressions = [];
 
@@ -444,11 +418,38 @@ test('Track R 的六个引擎测试没有比基线更糟（运行时行为零改
         );
     }
 
+    // **第一道闸**：回归检测 —— 不在基线里的失败 = 本片引入的回归。
     assert.deepEqual(
         regressions.map((r) => `${r.bin} :: ${r.name}`),
         [],
         '本片引入了新的测试失败（基线里没失败过的用例现在失败了 = 回归）:\n' +
         regressions.map((r) => `${r.bin} :: ${r.name}`).join('\n'),
+    );
+
+    // **第二道闸**：基线本身是空的（七个二进制现在全绿），所以
+    // 「没有回归」就等于「全绿」。这一条把那条**实测**的结论钉成
+    // 门禁 —— 将来引擎的接线再坏一次，这里必须**变红**，而不是靠
+    // 「反正不是本片的锅」蒙混过去。
+    //
+    // 之所以两道闸都留着：基线对照能区分「本片弄坏的」与「别人弄坏的」，
+    // 全绿断言则要求**现在**就是好的。前者防回归，后者防退化 —— 两者
+    // 都必要，而第二道只有在基线清空后才成立。
+    const notGreen = [];
+    for (const bin of TRACK_R_BINARIES) {
+        const full = findTestBinary(bin);
+        if (!full) continue; // 缺失已单独报告
+        const res = spawnSync(full, [], {
+            cwd: ROOT,
+            encoding: 'utf8',
+            timeout: 300000,
+        });
+        if (res.status !== 0) notGreen.push(`${bin} (exit=${res.status})`);
+    }
+    assert.deepEqual(
+        notGreen,
+        [],
+        'Track R 的引擎测试必须全绿 —— 基线为空，任何失败都是红灯:\n' +
+        notGreen.join('\n'),
     );
 });
 

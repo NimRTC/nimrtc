@@ -195,23 +195,28 @@ struct NIMRTC_API_STABLE FecMediaPacket {
  *  fields ride on the engine side; the header metadata below is what the
  *  repair RTP header and the receiver's routing need from the codec. */
 struct NIMRTC_API_STABLE FecRepairPacket {
-    /** The media stream this repair packet protects (its RTP header
-     *  SSRC — RFC 5109 §7.2; the same-SSRC choice NimRTC uses for the
-     *  FlexFEC shape too, since the slice carries no SDP FEC attributes
-     *  to negotiate a separate repair SSRC). */
+    /** The **repair stream's** SSRC — the SSRC the repair packet itself
+     *  travels on.
+     *
+     *  It is deliberately *not* the media stream's SSRC.  The SRTP
+     *  context is keyed per-(SSRC, direction) with a wildcard SSRC
+     *  policy, so two streams on one SSRC share a packet-index space
+     *  (RFC 3711 §3.1).  The repair's SRTP index is derived from its RTP
+     *  sequence number, so a repair sharing the media SSRC would collide
+     *  with the media packets' indices and be dropped by the peer as a
+     *  replay.  A separate SSRC gives the repair its own session, its
+     *  own index space and its own sequence numbering — the same shape
+     *  the retransmission stream uses (RFC 4588 §5.2).
+     *
+     *  The *media* stream's SSRC is still carried by the FEC payload
+     *  itself (the FEC header's SSRC recovery field, RFC 5109 §7.3), so
+     *  the receiver knows which media stream the repair belongs to. */
     std::uint32_t ssrc         = 0;
     /** The repair RTP header's sequence number.
      *
-     *  The repair packet travels on the **media** stream's SSRC, so it
-     *  shares the media stream's SRTP session — and therefore its
-     *  packet-index space (RFC 3711 §3.1).  Two packets that carry the
-     *  same sequence number under one session are a replay, and the
-     *  peer drops the second one.
-     *
-     *  So the repair's sequence number is drawn from the media stream's
-     *  own number space, not from a private counter: the engine stamps
-     *  it with the sequence number the protected group ended on.  The
-     *  codec does not choose it — it only fills in the FEC payload. */
+     *  It belongs to the **repair stream's own** number space (see
+     *  `ssrc` above), so it is drawn from a private counter and never
+     *  collides with the media stream's numbers. */
     std::uint16_t seq          = 0;
     /** The repair RTP header's timestamp: the media RTP clock at the
      *  instant the repair is transmitted (RFC 5109 §7.2). */
@@ -229,6 +234,22 @@ struct NIMRTC_API_STABLE FecRepairPacket {
  *  number and timestamp from the recovery) and hands the packet to the
  *  media path. */
 struct NIMRTC_API_STABLE FecRecoveredPacket {
+    /** The **media** stream's SSRC — the SSRC the recovered packet
+     *  belongs to.
+     *
+     *  It is *not* the repair's SSRC: the repair travels on its own
+     *  stream (see `FecRepairPacket::ssrc`), so a receiver that rebuilt
+     *  the header from the repair's own header would stamp the recovered
+     *  **media** packet with the repair's SSRC.  The media path routes
+     *  by SSRC (one receiver per source, RFC 5956), so a recovered
+     *  packet on the wrong SSRC would be routed to a stream that does
+     *  not exist — the recovery would be counted and then dropped.
+     *
+     *  The codec fills it in from the group it was given (every member
+     *  of a group shares one SSRC — a group that mixed SSRCs is
+     *  rejected by `encode_fec_repair()`), so it is the *media* SSRC
+     *  by construction. */
+    std::uint32_t ssrc        = 0;
     /** The recovered packet's sequence number (the one the group was
      *  missing). */
     std::uint16_t seq          = 0;

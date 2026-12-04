@@ -768,7 +768,33 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //   - VideoStreamStats: decoded_layer / decoded_frames_per_spatial_layer
     //   - NimRTCEngine::set_video_receive_max_layer (std::string_view
     //     stream_id, std::uint32_t max_layer)
-    constexpr std::size_t kBaselineHeaderCount = 205;
+    //
+    // v1.4x V5 parallel-enablement slice
+    // (specs/slices/v1.4x-parallel-enablement.md) bump:
+    // +4 public headers (205 -> 209) -- the per-feature configuration
+    // owner headers:
+    //   - engine/fec_config.hpp (FecConfigKeys + FecConfig)
+    //   - engine/redundancy_config.hpp (RedundancyConfigKeys +
+    //     RedundancyConfig)
+    //   - engine/simulcast_config.hpp (SimulcastConfigKeys +
+    //     SimulcastConfig)
+    //   - engine/svc_config.hpp (SvcConfigKeys + SvcConfig)
+    //
+    // V5 moves the *declaration* of four features' configuration keys
+    // out of engine.hpp into their owner headers.  The **public surface
+    // is unchanged**: EngineConfig still exposes the same fields with
+    // the same names, types, defaults and order -- it now *inherits*
+    // them from the key structs, so `cfg.fec_scheme_name = ...` and
+    // `cfg.simulcast_enabled = true` read and write exactly as before.
+    // That is what keeps the change additive under ADR-015 (no bump of
+    // the API version): the fields' *names* are unchanged, only the
+    // header that *declares* them.
+    //
+    // What V5 buys is the **write set**: a later slice that changes one
+    // feature's configuration now edits that feature's owner header
+    // instead of engine.hpp, so its write set can be disjoint from a
+    // sibling's -- which is what lets slices run in parallel.
+    constexpr std::size_t kBaselineHeaderCount = 209;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

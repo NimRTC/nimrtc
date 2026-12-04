@@ -140,6 +140,29 @@
 #include <nimrtc/plugins/qoe_collector.hpp>      // plan J3 / J6 — QoE seam
 #include <nimrtc/plugins/xr_report.hpp>        // v1.2.0 (session plan X1) — RTCP XR seam
 
+// The per-feature configuration owner headers (v1.4x V5 — the
+// parallel-enablement slice).  Each holds the *grouped, read-only* view
+// of one feature's configuration keys.
+//
+// Why they are separate headers: before V5 every feature's keys lived
+// in `EngineConfig` right here, so `engine.hpp` was the one file that
+// **every** slice had to touch — the R1–R6 write sets all named it, and
+// slices the plan intended to run in parallel had to run serially.
+// Moving each feature's keys to an owner header lets a later slice
+// change that feature's configuration **without** naming `engine.hpp`
+// in its write set.
+//
+// The flat `EngineConfig` fields stay where callers write them (moving
+// them would be a breaking change — ADR-015); the grouped views below
+// are **derived** from those flat fields and are read-only.
+//
+// @see docs/plan/v1.4x-loss-layers-plan.md §2 V5, §3.2.1
+// @see specs/slices/v1.4x-parallel-enablement.md
+#include <nimrtc/engine/fec_config.hpp>          // v1.4 R2 — FEC protection
+#include <nimrtc/engine/redundancy_config.hpp>   // v1.4 R1 — RFC 2198 RED
+#include <nimrtc/engine/simulcast_config.hpp>    // v1.4 R4 — RFC 8853 simulcast
+#include <nimrtc/engine/svc_config.hpp>          // v1.4 R6 — VP9 SVC receive
+
 // Forward declarations of concrete module types — full definitions live
 // in module headers (e.g. <nimrtc/dtls/dtls.hpp>) and are pulled in by
 // src/engine/src/engine.cpp.  This keeps engine.hpp free of concrete
@@ -319,7 +342,11 @@ struct NIMRTC_API_STABLE TurnCredentials {
 using NIMRTC_API_STABLE TurnCredentialsProvider = bool (*)(void* ctx,
                                                            TurnCredentials* out) noexcept;
 
-struct NIMRTC_API_STABLE EngineConfig {
+struct NIMRTC_API_STABLE EngineConfig
+    : public RedundancyConfigKeys,
+      public FecConfigKeys,
+      public SimulcastConfigKeys,
+      public SvcConfigKeys {
     // ---- Plugin selection (ADR-001: look up by string ID in PluginRegistry) ----
 
     /** ITransport plugin name. Default = "ice". */
@@ -2011,8 +2038,17 @@ struct NIMRTC_API_STABLE EngineConfig {
     // no owned engine-side codec state.
     //
     // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 R1.
-    std::string redundancy_codec_name;  // empty = redundancy off
-    std::uint8_t redundancy_payload_type = 0;  // 0 = redundancy off
+    //
+    // The keys themselves (`redundancy_codec_name`,
+    // `redundancy_payload_type`) live in **`RedundancyConfigKeys`**
+    // (`nimrtc/engine/redundancy_config.hpp`) since v1.4x V5 — this
+    // struct inherits from it, so `cfg.redundancy_codec_name = ...` is
+    // unchanged for callers.  Only the *declaration* moved; that is what
+    // lets a slice touch redundancy's configuration without naming
+    // `engine.hpp` in its write set.
+    //
+    // @see `RedundancyConfigKeys`
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 
     // ---- FEC protection (v1.4 R2 — FEC slice) ------------------------------
     //
@@ -2036,10 +2072,17 @@ struct NIMRTC_API_STABLE EngineConfig {
     // The FEC payload type is derived deterministically from the session
     // (no config key, no SDP attribute — NimRTC↔NimRTC only), so there is
     // no `fec_payload_type` knob.
-    std::string fec_scheme_name;  // empty = FEC off
-    std::uint8_t fec_overhead_percent = 20;  // R2-2 fixed-overhead default
-    std::vector<std::string> fec_enabled_profiles = {"conference",
-                                                     "remote-desktop"};
+    //
+    // The keys themselves (`fec_scheme_name`, `fec_overhead_percent`,
+    // `fec_enabled_profiles`) live in **`FecConfigKeys`**
+    // (`nimrtc/engine/fec_config.hpp`) since v1.4x V5 — this struct
+    // inherits from it, so `cfg.fec_scheme_name = ...` is unchanged for
+    // callers.  Only the *declaration* moved; that is what lets a slice
+    // touch FEC's configuration without naming `engine.hpp` in its write
+    // set.
+    //
+    // @see `FecConfigKeys`
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 
     // ---- Simulcast negotiation (v1.4 R4 — simulcast slice) ---------------
     //
@@ -2052,21 +2095,17 @@ struct NIMRTC_API_STABLE EngineConfig {
     // BWE estimate drives which layer is decoded; the unselected layers
     // are still sent, at a reduced rate, so the receiver can switch
     // without waiting for a renegotiation.
-    /** Whether the session negotiates simulcast (RFC 8853).  Off by
-     *  default. */
-    bool simulcast_enabled = false;
-
-    /** The rid the receiver starts on.  Empty (the default) means the
-     *  highest layer.  A rid that names no configured layer falls back
-     *  to the highest layer too. */
-    std::string simulcast_max_layer;
-
-    /** The hysteresis band, in bps, around each layer's bitrate band.
-     *
-     *  The receive-side decision ignores an estimate inside a band —
-     *  only a crossing by more than this band moves the selection.  The
-     *  default 0 keeps the crossing rule as the spec states it. */
-    std::uint32_t simulcast_hysteresis_bps = 0;
+    //
+    // The keys themselves (`simulcast_enabled`, `simulcast_max_layer`,
+    // `simulcast_hysteresis_bps`) live in **`SimulcastConfigKeys`**
+    // (`nimrtc/engine/simulcast_config.hpp`) since v1.4x V5 — this
+    // struct inherits from it, so `cfg.simulcast_enabled = true` is
+    // unchanged for callers.  Only the *declaration* moved; that is what
+    // lets a slice touch simulcast's configuration without naming
+    // `engine.hpp` in its write set.
+    //
+    // @see `SimulcastConfigKeys`
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 
     // ---- SVC receive (v1.4 R6 — VP9 SVC receive slice) ------------------
     //
@@ -2079,14 +2118,17 @@ struct NIMRTC_API_STABLE EngineConfig {
     //
     // Both off by default, so a host that never touches them sees exactly
     // the today's behaviour: every spatial layer is decoded.
-    /** Whether the receive side decodes a VP9 SVC stream only up to the
-     *  requested spatial layer.  Off by default. */
-    bool svc_receive_enabled = false;
-
-    /** The highest spatial layer the receive side decodes (0 = base
-     *  only).  The per-stream runtime override
-     *  `set_video_receive_max_layer` supersedes this value. */
-    std::uint32_t svc_max_layer = 0;
+    //
+    // The keys themselves (`svc_receive_enabled`, `svc_max_layer`) live in
+    // **`SvcConfigKeys`** (`nimrtc/engine/svc_config.hpp`) since v1.4x
+    // V5 — this struct inherits from it, so
+    // `cfg.svc_receive_enabled = true` is unchanged for callers.  Only
+    // the *declaration* moved; that is what lets a slice touch SVC
+    // receive's configuration without naming `engine.hpp` in its write
+    // set.
+    //
+    // @see `SvcConfigKeys`
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 };
 // ---------------------------------------------------------------------------
 // Public callbacks
@@ -6750,8 +6792,16 @@ private:
     /** Stamp the repair RTP header (12 octets, by hand — the packet
      *  builder is a concentrated symbol) and send the repair packet.
      *  Takes the fields, not the seam value type, so the public header
-     *  stays free of the redundancy seam's header (Layout Invariant 4). */
+     *  stays free of the redundancy seam's header (Layout Invariant 4).
+     *
+     *  @param fec_seq  The repair's RTP sequence number.  It belongs to
+     *      the **media** stream's number space: the repair travels on
+     *      the media SSRC, so it shares the media stream's SRTP session
+     *      and therefore its packet-index space (RFC 3711 §3.1).  A
+     *      number of its own would collide with the media packets' and
+     *      be dropped by the peer as a replay. */
     void send_fec_repair(std::uint32_t ssrc, std::uint32_t timestamp,
+                         std::uint16_t fec_seq,
                          core::ByteSpan payload) noexcept;
     /** Whether `connectivity_profile` is one of `fec_enabled_profiles`
      *  (v1.4 R2 — profile gating). */

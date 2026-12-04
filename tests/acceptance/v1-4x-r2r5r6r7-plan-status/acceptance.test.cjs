@@ -85,10 +85,10 @@ test("acceptance criterion 5: the flipped probes name what the slices introduced
   const source = fs.readFileSync(CHECKER, 'utf8');
 
   const expectations = [
-    { probe: '"R2", "there is no FEC scheme", "present"', patterns: ['ulpfec|flexfec'] },
-    { probe: '"R5", "there is no per-encoding share", "present"', patterns: ['encoding_share|per_encoding_share'] },
-    { probe: '"R6", "there is no spatial-layer receive", "present"', patterns: ['spatial_layer|ss_structure|dependency_descriptor'] },
-    { probe: '"R7", "there is no committed loss artifact", "present"', patterns: ['rtx_only|fec_recovered'] },
+    { probe: '"R2", "the FEC schemes exist", "present"', patterns: ['ulpfec|flexfec'] },
+    { probe: '"R5", "the engine splits a share per encoding", "present"', patterns: ['encoding_share|per_encoding_share'] },
+    { probe: '"R6", "the SVC spatial-layer receive exists", "present"', patterns: ['spatial_layer|ss_structure|dependency_descriptor'] },
+    { probe: '"R7", "the committed loss artifact exists", "present"', patterns: ['rtx_only|fec_recovered'] },
   ];
 
   for (const e of expectations) {

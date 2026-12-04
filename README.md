@@ -124,7 +124,7 @@ NimRTC is a from-scratch C++20 implementation that keeps the **wire-level intero
 > **What the media layer actually ships** (no row above implies a bundled codec
 > that is not in the tree): Opus; H.264 through the vendored **OpenH264** software
 > codec and the opt-in **NVENC** hardware path; AV1 *decode* through the vendored
-> **dav1d** and the opt-in **NVDEC**; H.265 / AV1 *encode* through the opt-in
+> **dav1d** (`NIMRTC_PLUGINS_DAV1D`, **default OFF**) and the opt-in **NVDEC**; H.265 / AV1 *encode* through the opt-in
 > **NVENC** only. **G.711 is routed, not encoded here**, and **VP8 / VP9 are RTP
 > packetizers only** — there is no bundled G.711, VP8 or VP9 codec. The capture
 > devices are **synthetic** (everywhere) plus **DXGI** / **Windows Graphics
@@ -852,7 +852,7 @@ test suite runs on, on every leg.
 | `NIMRTC_PLUGINS_DXVA` | OFF | Microsoft DXVA/MF (Windows) |
 | `NIMRTC_PLUGINS_VAAPI` | OFF | Linux VA-API |
 | `NIMRTC_PLUGINS_OPENH264` | OFF | OpenH264 **software** H.264 encoder + decoder — the real software codec (vendored `src/third_party/openh264/`); without it the H.264 path falls back to the synthetic stub |
-| `NIMRTC_PLUGINS_DAV1D` | OFF | dav1d **software** AV1 **decoder** (vendored `src/third_party/dav1d/`) — there is no bundled AV1 software *encoder* |
+| `NIMRTC_PLUGINS_DAV1D` | **OFF** (default) | dav1d **software** AV1 **decoder** (vendored `src/third_party/dav1d/`) — the default is **OFF** by decision (plan §6 V3-1: binary size is a published selling point + CI already proves the software path), so `dav1d` ships as a **documented opt-in variant**; `=ON` enables the real software AV1 *decode* path. There is no bundled AV1 software *encoder* |
 | `NIMRTC_VENDORED_LIBYUV` | **ON** | The vendored libyuv SIMD scaler; with it off the module still compiles and the scaler reports "unavailable" |
 
 > Per-module `NIMRTC_MODULE_*` switches (RTP, SDP, JB, JB_STRATEGY, BWE, AUDIO3A, ICE, SRTP,

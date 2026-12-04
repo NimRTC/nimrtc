@@ -44,6 +44,16 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **dav1d 默认姿态收口：默认 OFF，文档化 variant**（v3-dav1d-default-posture，V3）。
+  计划 §6 V3-1 的决策（**保持 OFF**，不翻转成 ON）落地为文档事实，两个理由
+  写进记录：**binary size 是已发布的卖点**（默认构建产物不付 vendored dav1d
+  的体积），且 **CI 已证明软件解码路径**（`NIMRTC_PLUGINS_DAV1D=ON` 启用
+  vendored dav1d 的真实软件 AV1 解码）。
+  `README.md` 的功能表 / 选项表与计划文档对齐 —— dav1d 行明确 **默认 OFF**
+  与软件解码语义；`docs/plan/v1.4x-loss-layers-plan.md` §10 增加 V3 行并标
+  CLOSED；`tools/check_v14x_plan_status.py` 增加 V3 探针 —— README 的默认
+  OFF 表述与 CMake 的 `option(NIMRTC_PLUGINS_DAV1D … OFF)` **同时成立**，
+  任何一方漂移，检查器都会报红。
 - **音频编排行为收口到 `detail::AudioPipeline`（行为等价，无功能变更）**
   （v1-audio-pipeline-collaborator，A2）。
   音频平面的**编排行为**从 `engine_media.cpp` 搬进引擎私有的协作者

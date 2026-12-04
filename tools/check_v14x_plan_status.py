@@ -117,6 +117,18 @@ def closed_items(text: str) -> set[str]:
 #   expect "absent"  -- the pattern must NOT be found
 #   expect "present" -- the pattern must be found
 #
+# The `search-where` / `pattern` pair may also be a **list** of
+# (scope, pattern) parts.  That is a **conjunction**: every part must
+# match for the row to hold.  V3 needs it -- the dav1d posture is only
+# decided when the README *and* the build configuration say the same
+# thing, and a single `git grep` cannot span two files.
+#
+# A conjunction is not a convenience.  Two single-file probes would
+# report "ok" for a README that says "default ON" as long as some other
+# line of it mentioned OFF, and "ok" for a CMake file that still said
+# ON.  The row has to fail when the two drift apart, and a conjunction
+# is what makes that possible.
+#
 # The order follows section 10 of the plan.  The rows below are the
 # baseline state (the 1.4.x line has not started), so most expect "absent"; the
 # "F" rows are the foundations this plan builds on and must stay "present".
@@ -197,11 +209,52 @@ PROBES: list[tuple[str, str, str, str, str]] = [
     # `rtx_only` / `fec_recovered` markers the plan's probe looks for.
     ("R7", "there is no committed loss artifact", "present",
      "docs/benchmarks", "rtx_only|fec_recovered"),
+
+    # -- V3: the dav1d default posture -----------------------------------
+    # V3 decided (plan section 8, V3-1): dav1d stays **OFF** by default
+    # and ships as a documented opt-in variant.  The row is a
+    # **conjunction** -- the README's posture line *and* the build
+    # option must both say so.  Either half alone is not the posture.
+    #
+    # The README part matches the option's own table row, and requires
+    # the row's *default cell* to be OFF.  The cell boundary matters:
+    # a pattern that merely looked for "default" and "OFF" somewhere on
+    # the line would keep matching a row that says "default ON" but
+    # mentions OFF later in its prose -- a false ok, which is the one
+    # failure mode a checker like this cannot afford.  So the pattern
+    # pins the cell between the option's cell and the next one.
+    #
+    # The CMake part is the option declaration itself, and requires the
+    # OFF that follows the option's name on the same line -- so a
+    # `NIMRTC_PLUGINS_DAV1D` mentioned somewhere else in the file
+    # cannot stand in for the declaration.
+    ("V3", "the dav1d default posture is decided and agrees across the tree",
+     "present",
+     [("README.md",
+       r"NIMRTC_PLUGINS_DAV1D`? \| \*{0,2}OFF\*{0,2} \(default\)"),
+      ("CMakeLists.txt", r"option\(NIMRTC_PLUGINS_DAV1D.*OFF")],
+     ""),
 ]
 
 
-def search(where: str, pattern: str) -> list[str]:
-    """Every match of `pattern` under `where`, as repo-relative paths."""
+def search(where, pattern: str = "") -> list[str]:
+    """Every match of `pattern` under `where`, as repo-relative paths.
+
+    `where` may also be a **list** of (scope, pattern) parts, which is a
+    conjunction: the row holds only when **every** part matches.
+
+    For a conjunction the returned list names the parts that did
+    **not** match -- it is the *failures*, not the hits.  For a single
+    scope it is the matching paths, which is what its callers (and the
+    self-test's fixtures) expect.  `probe_holds` is the one place that
+    asks the question both shapes can answer.
+    """
+    if isinstance(where, list):
+        failed: list[str] = []
+        for scope, part in where:
+            if not search(scope, part):
+                failed.append("%s: %s" % (scope, part))
+        return failed
     # A path with no wildcard and no `*.[ch]pp` suffix is a prefix
     # scope (a directory or a file); one with `*.ext` is a pathspec.
     # `git grep -- docs/benchmarks` would look for a *file* by that
@@ -223,6 +276,33 @@ def search(where: str, pattern: str) -> list[str]:
     return [ln for ln in proc.stdout.splitlines() if ln.strip()]
 
 
+def probe_holds(where, pattern: str, expect: str) -> tuple[bool, list[str]]:
+    """Does the row hold, and -- when it does not -- why not.
+
+    A single-scope row holds when its pattern is found (`present`) or
+    not (`absent`).  A conjunction holds when **every** part matched --
+    and the note lists the parts that did not, so the report can say
+    *which* half of the claim broke instead of shrugging.
+
+    The two shapes are kept apart on purpose: a conjunction's empty
+    failure list means "all parts matched", while a single scope's
+    empty hit list means "nothing found".  Collapsing the two into one
+    list would make every conjunction report `absent`.
+    """
+    if isinstance(where, list):
+        failed = search(where, pattern)
+        holds = not failed
+        if expect == "absent":
+            # A conjunction that expects absence asserts that *some*
+            # part is absent -- that is the shape an "absent" row
+            # wants.  It is rare, but it must not be silently wrong.
+            holds = bool(failed)
+        return holds, failed
+    hits = search(where, pattern)
+    found = bool(hits)
+    return (expect == "present") == found, hits
+
+
 def report_lines(
     probes: list[tuple[str, str, str, str, str]] | None = None,
 ) -> tuple[list[str], list[str]]:
@@ -231,9 +311,7 @@ def report_lines(
     stale: list[str] = []
     used = PROBES if probes is None else probes
     for item, claim, expect, where, pattern in used:
-        hits = search(where, pattern)
-        found = bool(hits)
-        ok = (expect == "present") == found
+        ok, hits = probe_holds(where, pattern, expect)
         mark = "ok   " if ok else "STALE"
         note = ""
         if not ok:
@@ -310,6 +388,58 @@ def self_test() -> int:
         check(marker_stale == reported,
               "the printed marker and the stale list must agree "
               "(expect=%s, pattern=%r)" % (expect, pattern))
+
+    # The **conjunction** verdict, pinned the same way: a row whose
+    # scope is a list of (scope, pattern) parts holds only when
+    # *every* part matched.
+    #
+    # This is V3's row, and it is the case a single-scope probe cannot
+    # express: the posture is a claim about two files agreeing.  The
+    # self-test has to pin it, because a conjunction that silently
+    # degraded into "any part matched" would report `ok` while the
+    # README and the build configuration had drifted apart -- a false
+    # ok, which is exactly the failure the row exists to catch.
+    conjunction_cases = [
+        # (parts, expect, must_be_stale)
+        ([("src/modules/rtx", "ParsedPayload"),
+          ("src/engine/src", "video_rtx_negotiation")], "present", False),
+        # one part missing -> the whole row must go stale
+        ([("src/modules/rtx", "ParsedPayload"),
+          ("src/engine/src", "zzz_no_such_symbol_zzz")], "present", True),
+        # the other part missing -> same
+        ([("src/modules/rtx", "zzz_no_such_symbol_zzz"),
+          ("src/engine/src", "video_rtx_negotiation")], "present", True),
+        # both missing -> same
+        ([("src/modules/rtx", "zzz_no_such_symbol_zzz"),
+          ("src/engine/src", "zzz_no_such_symbol_zzz")], "present", True),
+    ]
+    for parts, expect, must_be_stale in conjunction_cases:
+        probes = [("ZZ", "synthetic conjunction", expect, parts, "")]
+        case_lines, case_stale = report_lines(probes)
+        check(len(case_lines) == 1,
+              "the synthetic conjunction must produce exactly one row")
+        reported = bool(case_stale)
+        check(reported == must_be_stale,
+              "a conjunction with %d part(s) matching must be %s, but the "
+              "checker reported %s"
+              % (sum(1 for scope, pat in parts if search(scope, pat)),
+                 "stale" if must_be_stale else "ok",
+                 "stale" if reported else "ok"))
+        marker_stale = case_lines[0].lstrip().startswith("STALE")
+        check(marker_stale == reported,
+              "the printed marker and the stale list must agree for a "
+              "conjunction")
+
+    # A conjunction that fails must say **which** part failed.  A
+    # report that just says STALE leaves the reader guessing which
+    # file drifted, and the whole point of the row is to name it.
+    probes = [("ZZ", "synthetic conjunction",
+               "present",
+               [("src/modules/rtx", "ParsedPayload"),
+                ("src/engine/src", "zzz_no_such_symbol_zzz")], "")]
+    case_lines, _ = report_lines(probes)
+    check("src/engine/src" in case_lines[0],
+          "a failing conjunction must name the part that failed")
 
     # The table must agree with the plan: an item the plan declares
     # CLOSED must have its rows expecting "present".  The extraction

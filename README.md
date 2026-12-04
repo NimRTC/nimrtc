@@ -676,6 +676,14 @@ authoritative plan documents are `docs/plan/v1.*-plan.md`.
 Full roadmap: [`docs/zh/architecture.md`](docs/zh/architecture.md) §13 ·
 [`docs/plan/v1.4-plan.md`](docs/plan/v1.4-plan.md).
 
+**How far is this from production?** The cross-release answer lives in one
+document: [`docs/plan/production-readiness.md`](docs/plan/production-readiness.md) —
+a "done for production" definition that aggregates every release's DoD and
+names what is **not reachable in-tree** (the external security audit, the AMF
+AV1 hardware leg, an SM4-GCM peer for the national-crypto end-to-end proof, a
+second physical host for the archived two-machine run, and the OHOS SDK on the
+host).
+
 ---
 
 ## Current progress (v1.3.1 published — main ahead)

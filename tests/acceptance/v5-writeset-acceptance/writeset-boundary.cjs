@@ -412,15 +412,47 @@ function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD
     const untracked = new Set(
         runGit(root, ['ls-files', '--others', '--exclude-standard']));
 
-    const changed = [...new Set([...committed, ...workingTree, ...untracked])].sort();
+    // **子模块的脏标记不是本仓库的改动。**
+    //
+    // 一个子模块在索引里是一条 gitlink（mode 160000），指向另一个仓库的
+    // commit。本树的 gmssl 子模块带着 NimRTC 本地补丁
+    // （`src/third_party/gmssl/patches/`，由 `tools/apply_gmssl_patches.py`
+    // 在配置期打进子模块的工作区），所以 `git diff HEAD` 会把它报成脏，
+    // 路径 `src/third_party/gmssl/src` 就落进了变更集。
+    //
+    // 但它指向的不是本仓库的源码：那三个文件在子模块自己的仓库里。把它
+    // 当成本片的改动，等于让**每一个**切片都因为一件与它无关的事而红。
+    //
+    // 豁免的判据是「这条路径在索引里是不是 gitlink」，不是「它在不在
+    // src/third_party/ 下面」：后者太宽，会把真正落在
+    // `src/third_party/` 下的本仓库源码改动一起放过去；而前者只放过
+    // 真正的子模块指针。真的改了本仓库 `src/third_party/` 下的文件，
+    // 它不是 gitlink，路径照旧出现在变更集里，照旧会失败。
+    const submodulePaths = new Set(runGit(root,
+        ['ls-files', '--stage', '--', 'src/third_party/'])
+        .map((line) => {
+            // `ls-files --stage` 的行形如
+            // `160000 <sha> 0\t<path>`。
+            const tab = line.indexOf('\t');
+            if (tab < 0) return null;
+            const meta = line.slice(0, tab).split(/\s+/);
+            return meta[0] === '160000' ? line.slice(tab + 1) : null;
+        })
+        .filter(Boolean));
+
+    const isSubmoduleLink = (p) => submodulePaths.has(p);
+
+    const changed = [...new Set([...committed, ...workingTree, ...untracked])]
+        .filter((p) => !isSubmoduleLink(p))
+        .sort();
     return {
         changed,
         sliceCommits: [...ownCommits],
         boundary,
         base,
-        committed: [...committed].sort(),
-        workingTree: [...workingTree].sort(),
-        untracked: [...untracked].sort(),
+        committed: [...committed].filter((p) => !isSubmoduleLink(p)).sort(),
+        workingTree: [...workingTree].filter((p) => !isSubmoduleLink(p)).sort(),
+        untracked: [...untracked].filter((p) => !isSubmoduleLink(p)).sort(),
     };
 }
 

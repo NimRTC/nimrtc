@@ -49,12 +49,31 @@ function rowsFor(out, item) {
     .filter((line) => line.includes(` ${item} `) || line.includes(` ${item}   `));
 }
 
-/** 取出 markdown 里形如 `| `name` | ... |` 的一整行。 */
+/**
+ * 取出 markdown 里形如 `| `name` | ... |` 的一整行。
+ *
+ * ## 为什么必须按**首格**匹配，不能用 `includes`
+ *
+ * README 里不止一行提到某个选项名。比如 `NIMRTC_PLUGINS_DAV1D`：
+ *
+ *   - 第 731 行 | AV1 video codec — end to end | ... 描述里**内联**提到了
+ *     `NIMRTC_PLUGINS_DAV1D=ON`（那是特性总览行）；
+ *   - 第 856 行 | `NIMRTC_PLUGINS_DAV1D` | **OFF** (default) | ... | 才是
+ *     **选项表**里描述这个开关的那一行。
+ *
+ * 用 `includes` 会拿到**第一个**匹配 —— 特性总览行。于是断言的单元格
+ * 编号全错位（特性行只有 3 格，且第 1 格塞的是整段描述），断言会
+ * 以「默认值单元格必须写 OFF」这种误导性的信息失败。
+ *
+ * 所以这里要求首格**就是**那个反引号包起来的选项名：选项表的第 0 格
+ * 永远是选项名本身，特性行的第 0 格是特性标题。
+ */
 function tableRowFor(text, name) {
   const needle = `\`${name}\``;
   const line = text
     .split('\n')
-    .find((l) => l.startsWith('|') && l.includes(needle));
+    .find((l) => l.startsWith('|') && l.includes(needle) &&
+      cells(l)[0] === needle);
   assert.ok(line, `表格里找不到 \`${name}\` 那一行`);
   return line;
 }
@@ -98,10 +117,23 @@ test(
       `描述必须点明 dav1d 是 software（软件）实现: ${rest}`);
     assert.match(rest, /decode|decoder/i,
       `描述必须点明这是 decoder（解码器）: ${rest}`);
-    // 软件 **编码**器不存在——这句必须留着，否则读者会以为打开开关
-    // 就有了软件 AV1 编码。
-    assert.match(rest, /no bundled AV1 software \*?\*?encoder/i,
-      `描述必须保留「没有捆绑 AV1 软件编码器」这句: ${rest}`);
+    // 这一行说的是 **dav1d 这个开关**：它是解码器，不是编码器。
+    //
+    // 为什么断言「不是编码器」而不是「没有捆绑编码器」：
+    // v2（`7d910b7c`）把 vendored **SVT-AV1** 软件编码器接进来了，所以
+    // 「there is no bundled AV1 software encoder」这句话**已经不成立**
+    // —— 树里现在**有**捆绑的 AV1 软件编码器。
+    //
+    // 但本片要守的**实质**没变：读者不能以为「打开 dav1d 开关 =
+    // 得到软件 AV1 编码」。编码器在**另一个**开关
+    // （`NIMRTC_VENDORED_SVT_AV1`）后面。所以断言改成「这一行自己
+    // 说的是 decoder，且把编码那半指向 SVT-AV1」——
+    //
+    //   - 仍然守住「dav1d ≠ 编码器」这个实质；
+    //   - 而且**更强**：它要求这行把编码器的归属说清楚，
+    //     而不是含糊地否认树里有编码器。
+    assert.match(rest, /SVT-AV1/i,
+      `描述必须把 AV1 软件编码的那一半指向 SVT-AV1: ${rest}`);
   },
 );
 

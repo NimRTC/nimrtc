@@ -7,6 +7,11 @@
  */
 #include "engine_impl.hpp"
 
+// v1.4 R2 — the FEC state (the sender's budget and the receiver's group
+// buffer).  The video send path observes the *plaintext* media here, so
+// the group the repair protects is the group the peer can reconstruct.
+#include "engine_fec_state.hpp"
+
 // v1-device-policy D3: the default device policy ("auto" resolution).
 #include "engine_device_policy.hpp"
 
@@ -1662,6 +1667,30 @@ void NimRTCEngine::send_video_rtp_packet(plugins::BufferView payload,
     rtp_pkt.assign(impl_->scratch.video_rtp_scratch.begin(),
                    impl_->scratch.video_rtp_scratch.begin() +
                        static_cast<std::ptrdiff_t>(built_written));
+
+    // ---- FEC: observe the plaintext media (v1.4 R2) ---------------------
+    //
+    // This is where the FEC sender's group is formed, and it has to be
+    // *here* — before the SRTP protect below — because FEC protects the
+    // **plaintext** media.  A repair packet carries the XOR of the
+    // members' bytes; the peer reconstructs a lost member by XORing the
+    // repair with the members it received.  If the group were built
+    // from ciphertext, the peer would XOR ciphertext and get garbage.
+    //
+    // (The group used to be formed in the scheduler drain, where the
+    // packets were already encrypted under SRTP.  That is why the whole
+    // feature was gated off under SRTP: the only way to observe
+    // plaintext was to observe it before the encryption, and the drain
+    // is downstream of it.)
+    //
+    // The packet observed here is the *complete* RTP packet — header
+    // and payload — because the FEC header recovers the sequence
+    // number, the timestamp and the marker bit from the members
+    // (RFC 5109 §7.3), and the repair's XOR covers everything after the
+    // 12-byte fixed header.
+    if (fec_ != nullptr && fec_->active()) {
+        fec_->observe_media(core::ByteSpan{rtp_pkt.data(), rtp_pkt.size()});
+    }
 
     // ---- SRTP protect (if DTLS is connected) ---------------------------
     //

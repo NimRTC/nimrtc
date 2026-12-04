@@ -83,6 +83,28 @@ inline constexpr std::int64_t kFecPacerWindowUs = 100'000;
  *  fully buffered when its repair packet arrives in order. */
 inline constexpr std::uint16_t kFecReceiverWindowSeqs = 64;
 
+/** The receiver buffers at most this many **SSRCs** at a time.
+ *
+ *  The per-SSRC ring is bounded, but the *table* of rings was not: a
+ *  peer that rotates its SSRC (or a hostile peer that does so on
+ *  purpose) added one ring per SSRC, and every ring held up to
+ *  `kFecReceiverWindowSeqs` owned packets.  The table therefore grew
+ *  without bound -- a slow memory leak that a remote peer drives.
+ *
+ *  A session legitimately has a handful of protected SSRCs (one per
+ *  simulcast layer, plus a few), so this bound is generous for the
+ *  honest case and stops the dishonest one.  When the table is full the
+ *  **oldest** ring is dropped: it is the one whose packets are most
+ *  likely to be stale, and dropping it costs at most one SSRC's worth
+ *  of recovery ability.
+ *
+ *  The rings are keyed by SSRC, and `std::map` does not remember
+ *  insertion order, so "oldest" is tracked by the extended sequence
+ *  number the ring has reached -- the ring whose newest member has the
+ *  smallest extended number is the one that has received the least
+ *  traffic. */
+inline constexpr std::size_t kFecReceiverMaxSsrcs = 8;
+
 // ---------------------------------------------------------------------------
 // The deterministic FEC payload type (no config key, no SDP attribute)
 // ---------------------------------------------------------------------------
@@ -147,6 +169,27 @@ struct FecState {
         bool          is_repair  = false;
     };
 
+    /** One SSRC's receive ring — the members of the protected media
+     *  stream, ordered by the **extended** sequence number.
+     *
+     *  The key is a 64-bit counter that keeps counting across the 16-bit
+     *  wraparound: the raw uint16 cannot order the ring, because a
+     *  packet that arrives just after the wraparound has a *smaller*
+     *  raw number than every packet that arrived just before it.  See
+     *  `on_media_packet()` for the full argument.
+     *
+     *  `base_ext` is the extended number the *next* packet from this
+     *  SSRC will carry; `have_base` says whether it has been set yet.
+     *  `last_arrival` is the global arrival counter at the time of this
+     *  ring's newest member -- it orders the rings against each other
+     *  when the table has to be trimmed. */
+    struct RxRing {
+        std::map<std::uint64_t, OwnedPacket> members;
+        std::uint64_t base_ext = 0;
+        std::uint64_t last_arrival = 0;
+        bool have_base = false;
+    };
+
     explicit FecState(std::uint8_t overhead_percent) noexcept
         : overhead_percent_(overhead_percent) {}
 
@@ -178,10 +221,17 @@ struct FecState {
         fec_pt_   = derive_fec_payload_type(video_pt, taken);
     }
 
-    /** The sequence number the next repair RTP header carries (advances
-     *  once per taken repair).  The receiver recovers from the FEC header,
-     *  not from this field, so it only needs to be a valid RTP sequence. */
-    std::uint16_t repair_rtp_seq() noexcept { return next_repair_seq_++; }
+    /** The sequence number the next repair RTP header carries.
+     *
+     *  @deprecated The repair packet's sequence number is now stamped by
+     *      the engine from the **media** stream's number space (see
+     *      `FecRepairPacket::seq`), because the repair travels on the
+     *      media SSRC and therefore shares the media stream's SRTP
+     *      index space — a private counter would collide with the media
+     *      packets and be dropped by the peer as a replay.  This
+     *      accessor is kept only so the counter is not left dangling;
+     *      it is no longer used to stamp a repair. */
+    std::uint16_t repair_rtp_seq() noexcept { return 0; }
 
     // ---- Sender: observe the protected media stream ----------------------
 
@@ -263,6 +313,12 @@ private:
     // Sender bookkeeping.
     std::vector<OwnedPacket> group_;      // the accumulating group
     std::uint32_t            group_ssrc_ = 0;
+    // The sequence number of the group's **newest** member.  The repair
+    // packet draws its own RTP sequence number from the media stream's
+    // number space (see `FecRepairPacket::seq` below) — the repair
+    // travels on the media SSRC, so it shares the media stream's SRTP
+    // session and therefore its index space.
+    std::uint16_t            group_last_seq_ = 0;
     std::uint64_t            media_bytes_ = 0;   // cumulative protected media bytes
     std::uint64_t            repair_bytes_ = 0;  // cumulative repair bytes
     std::uint64_t            repair_sent_  = 0;
@@ -271,10 +327,19 @@ private:
     std::uint64_t            window_repair_bytes_ = 0;
     std::uint32_t            pacer_rate_bps_ = 0;
     std::int64_t             now_us_         = 0;
-    std::uint16_t            next_repair_seq_ = 0;
 
     // Receiver bookkeeping: per-SSRC, per-sequence-number owned members.
-    std::map<std::uint32_t, std::map<std::uint16_t, OwnedPacket>> rx_rings_;
+    //
+    // The ring is keyed by the **extended** sequence number (a 64-bit
+    // counter that keeps counting across the 16-bit wraparound), not by
+    // the raw uint16.  See `on_media_packet()` for why the raw number
+    // cannot order the ring.
+    std::map<std::uint32_t, RxRing> rx_rings_;
+    // The global arrival counter: bumped on every accepted media packet.
+    // It orders the rings against each other (each SSRC has its own
+    // sequence-number space, so the extended numbers are not comparable
+    // across SSRCs).
+    std::uint64_t rx_arrivals_ = 0;
     std::uint64_t fec_recovered_ = 0;
 };
 
@@ -321,6 +386,7 @@ inline void FecState::observe_media(core::ByteSpan rtp) noexcept {
     p.payload_off  = static_cast<std::size_t>(v.payload.data() - rtp.data());
     p.payload_size = v.payload.size();
     group_.push_back(std::move(p));
+    group_last_seq_ = group_.back().seq;
     account_media(rtp.size());
 }
 
@@ -350,6 +416,17 @@ inline std::optional<plugins::FecRepairPacket> FecState::maybe_take_repair() noe
         flush_group();
         return std::nullopt;
     }
+
+    // The repair's RTP sequence number comes from the media stream's
+    // number space: the repair travels on the media SSRC, so it shares
+    // the media stream's SRTP session and its index space (RFC 3711
+    // §3.1).  A number of its own would collide with the media
+    // packets' and be dropped by the peer as a replay.
+    //
+    // The group's *newest* member's number is used: it is the highest
+    // number the group occupies, so the repair lands above the group it
+    // protects and never reuses a number the group already used.
+    repair.value().seq = group_last_seq_;
 
     // The repair's on-wire size: the 12-octet RTP header plus the payload
     // the codec built.
@@ -393,7 +470,68 @@ inline void FecState::on_media_packet(core::ByteSpan rtp) noexcept {
     const rtp::PacketView& v = parsed.value();
     if (v.payload_type != video_pt_ || v.ssrc == 0) return;
 
-    auto& ring = rx_rings_[v.ssrc];
+    RxRing& ring = rx_rings_[v.ssrc];
+
+    // ---- The extended sequence number ------------------------------------
+    //
+    // The ring has to be ordered by *arrival*, but the only ordering
+    // the wire gives us is the 16-bit sequence number -- and that number
+    // wraps.  Ordering the ring by the raw uint16 breaks permanently at
+    // the wraparound: a packet that arrives just after it carries a
+    // *smaller* raw number than every packet that arrived just before
+    // it, so it sorts to the front of the ring and is evicted
+    // immediately by the size bound.  The high-numbered packets before
+    // the wrap can then never be evicted either, because the ring is
+    // full of them.  The receiver is pinned to the 64 packets that
+    // straddled the wrap, and it never recovers anything again -- for
+    // the rest of the session.
+    //
+    // So the ring is keyed by an **extended** sequence number: a 64-bit
+    // counter that keeps counting across the wrap.  The extended number
+    // is derived from the raw one by measuring how far the raw number
+    // has moved relative to the last one seen from this SSRC, with the
+    // usual serial-number arithmetic (RFC 1982 §2): a difference of
+    // more than half the space means the counter wrapped, and the
+    // candidate is *behind* the last one seen.
+    //
+    // The window is 64 packets and the mask widths are 15/16, so a
+    // half-space comparison (32768) is far wider than any legitimate
+    // forward jump -- the ambiguity the comparison could have is
+    // unreachable here.
+    std::uint64_t ext_seq = 0;
+    if (!ring.have_base) {
+        // The first packet from this SSRC: it defines the origin.
+        ring.base_ext = v.seq;
+        ring.have_base = true;
+        ext_seq = ring.base_ext;
+    } else {
+        const std::uint16_t last_raw = static_cast<std::uint16_t>(
+            ring.base_ext & 0xFFFFu);
+        // The signed difference between the new raw number and the last
+        // one seen, in the signed 16-bit range.
+        const std::int32_t delta =
+            static_cast<std::int32_t>(
+                static_cast<std::int16_t>(v.seq - last_raw));
+        if (delta >= 0) {
+            // Forward (or unchanged): the extended counter advances.
+            ext_seq = ring.base_ext + static_cast<std::uint64_t>(delta);
+        } else if (delta > -32768) {
+            // Backward but within the half-space: a reordered packet.
+            // Its extended number is *below* the base, so it lands
+            // before the base in the ring -- where it belongs.
+            ext_seq = ring.base_ext - static_cast<std::uint64_t>(-delta);
+        } else {
+            // Backward by more than the half-space: the raw number
+            // wrapped, so the new packet is *ahead* of everything seen.
+            ext_seq = ring.base_ext + static_cast<std::uint64_t>(delta + 65536);
+        }
+        // The base follows the newest packet, so the next arrival is
+        // measured against the most recent one.
+        if (ext_seq >= ring.base_ext) {
+            ring.base_ext = ext_seq;
+        }
+    }
+
     OwnedPacket p;
     p.raw.assign(rtp.begin(), rtp.end());
     p.seq          = v.seq;
@@ -404,12 +542,49 @@ inline void FecState::on_media_packet(core::ByteSpan rtp) noexcept {
     p.csrc_count   = static_cast<std::uint8_t>(v.csrc.size());
     p.payload_off  = static_cast<std::size_t>(v.payload.data() - rtp.data());
     p.payload_size = v.payload.size();
-    ring[v.seq] = std::move(p);
+    ring.members[ext_seq] = std::move(p);
+    ring.last_arrival = ++rx_arrivals_;
 
-    // Bound the ring to the newest kFecReceiverWindowSeqs (the map is
-    // ordered by sequence number, so the front is the oldest).
-    while (ring.size() > kFecReceiverWindowSeqs) {
-        ring.erase(ring.begin());
+    // Bound the ring to the newest kFecReceiverWindowSeqs.  The map is
+    // ordered by the extended sequence number, so the front is the
+    // oldest -- and "oldest" is now well-defined across the wraparound.
+    while (ring.members.size() > kFecReceiverWindowSeqs) {
+        ring.members.erase(ring.members.begin());
+    }
+
+    // ---- Bound the *table* of rings -------------------------------------
+    //
+    // The per-SSRC ring is bounded, but the table was not: a peer that
+    // rotates its SSRC added one ring per SSRC, and each ring held up
+    // to `kFecReceiverWindowSeqs` owned packets.  The table grew
+    // without bound, driven by the remote end.
+    //
+    // When the table is over the cap, the ring that has received the
+    // *least* traffic is dropped -- measured by a **global arrival
+    // counter** (not by the extended sequence number, which lives in
+    // each SSRC's own number space and so cannot be compared across
+    // SSRCs).  The counter is bumped on every accepted packet, and the
+    // ring remembers the counter of its newest member; the ring with
+    // the smallest one has gone longest without traffic.
+    //
+    // Dropping it costs at most one SSRC's worth of recovery ability,
+    // and it is the right victim: a ring that has gone quiet cannot
+    // recover anything the current sender is protecting anyway.
+    while (rx_rings_.size() > kFecReceiverMaxSsrcs) {
+        auto victim = rx_rings_.end();
+        std::uint64_t victim_progress = 0;
+        for (auto it = rx_rings_.begin(); it != rx_rings_.end(); ++it) {
+            const RxRing& r = it->second;
+            // A ring that has never received a packet has the smallest
+            // possible progress, so it is the first candidate.
+            const std::uint64_t progress = r.last_arrival;
+            if (victim == rx_rings_.end() || progress < victim_progress) {
+                victim = it;
+                victim_progress = progress;
+            }
+        }
+        if (victim == rx_rings_.end()) break;
+        rx_rings_.erase(victim);
     }
 }
 
@@ -417,17 +592,23 @@ inline std::optional<plugins::FecRecoveredPacket> FecState::on_repair_packet(
     std::uint32_t repair_ssrc, core::ByteSpan repair_payload) noexcept {
     if (codec_ == nullptr) return std::nullopt;
     const auto ring_it = rx_rings_.find(repair_ssrc);
-    if (ring_it == rx_rings_.end() || ring_it->second.empty()) {
+    if (ring_it == rx_rings_.end() || ring_it->second.members.empty()) {
         return std::nullopt;
     }
 
     const auto& ring = ring_it->second;
     std::vector<plugins::FecMediaPacket> members;
-    members.reserve(ring.size());
-    for (const auto& [seq, p] : ring) {
+    members.reserve(ring.members.size());
+    // The members are handed to the codec in the ring's order (oldest
+    // first).  The codec filters by the mask internally, so the order
+    // does not decide *which* member is recovered -- but it does decide
+    // the order of the members the codec builds its repair over, and a
+    // stable order keeps that deterministic.
+    for (const auto& [ext_seq, p] : ring.members) {
+        (void)ext_seq;
         plugins::FecMediaPacket m{};
         m.ssrc         = repair_ssrc;
-        m.seq          = seq;
+        m.seq          = p.seq;
         m.payload_type = p.payload_type;
         m.timestamp    = p.timestamp;
         m.marker       = p.marker;

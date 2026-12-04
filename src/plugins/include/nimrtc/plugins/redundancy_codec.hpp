@@ -200,6 +200,19 @@ struct NIMRTC_API_STABLE FecRepairPacket {
      *  FlexFEC shape too, since the slice carries no SDP FEC attributes
      *  to negotiate a separate repair SSRC). */
     std::uint32_t ssrc         = 0;
+    /** The repair RTP header's sequence number.
+     *
+     *  The repair packet travels on the **media** stream's SSRC, so it
+     *  shares the media stream's SRTP session — and therefore its
+     *  packet-index space (RFC 3711 §3.1).  Two packets that carry the
+     *  same sequence number under one session are a replay, and the
+     *  peer drops the second one.
+     *
+     *  So the repair's sequence number is drawn from the media stream's
+     *  own number space, not from a private counter: the engine stamps
+     *  it with the sequence number the protected group ended on.  The
+     *  codec does not choose it — it only fills in the FEC payload. */
+    std::uint16_t seq          = 0;
     /** The repair RTP header's timestamp: the media RTP clock at the
      *  instant the repair is transmitted (RFC 5109 §7.2). */
     std::uint32_t timestamp    = 0;

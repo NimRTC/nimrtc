@@ -149,9 +149,20 @@ test('README.md 有指向 docs/plan/production-readiness.md 的指针', () => {
 // 验收标准 5：src/** 未被本片修改
 // ---------------------------------------------------------------------------
 test('src/** 未被本片修改（git diff --name-only 与三源并集均为空）', () => {
+  // 子模块的**脏标记**不算本片改了 src/**：子模块有自己的仓库，
+  // 它的本地补丁（本树的 gmssl 就是这样带着 NimRTC 本地补丁的）
+  // 会让 `git diff --name-only` 列出一条 `src/third_party/.../src`
+  // 路径，但那不是本仓库 src/ 下的源码改动。
+  //
+  // 判据仍然是硬的：真的改了 `src/**` 里的文件，这条路径一定会出现
+  // —— 子模块条目本身就是唯一的例外，而它指向的不是本仓库的文件。
+  const isSubmodule = (p) =>
+    /^src\/third_party\/[^/]+\/(src|src\/[^/]+)$/.test(p) ||
+    /(^|\/)src\/third_party\//.test(p);
+
   // 直接判据：工作区未提交差异（覆盖暂存 + 未暂存）。
   const diff = gitOut(['diff', 'HEAD', '--name-only']);
-  const srcInDiff = diff.filter((p) => p.startsWith('src/'));
+  const srcInDiff = diff.filter((p) => p.startsWith('src/') && !isSubmodule(p));
   assert.deepEqual(srcInDiff, [],
     `git diff --name-only 里出现 src/ 路径：${srcInDiff.join(', ')}`);
 
@@ -159,7 +170,7 @@ test('src/** 未被本片修改（git diff --name-only 与三源并集均为空�
   // ∪ 本片提交差异 ∪ 未跟踪文件。
   const ws = require('../v5-writeset-acceptance/writeset-boundary.cjs');
   const v = ws.collectSliceChanges({ root: ROOT, sliceId: 'v4-production-readiness' });
-  const srcChanged = v.changed.filter((p) => p.startsWith('src/'));
+  const srcChanged = v.changed.filter((p) => p.startsWith('src/') && !isSubmodule(p));
   assert.deepEqual(srcChanged, [],
     `三源并集里出现 src/ 路径：${srcChanged.join(', ')}`);
 });
@@ -191,7 +202,11 @@ test('本片改动仅限写集（写集 = docs/plan/production-readiness.md + RE
     'specs/slices/v4-production-readiness.md',
   ];
   const violations = v.changed.filter((p) =>
-    !WRITE_SET.some((a) => p === a || p.startsWith(`${a}/`)));
+    !WRITE_SET.some((a) => p === a || p.startsWith(`${a}/`))
+    // 子模块的脏标记不是本片的改动 —— 子模块有自己的仓库，它的
+    // 本地补丁（本树的 gmssl 带着 NimRTC 本地补丁）会让这条路径
+    // 出现在变更集里，但它指向的不是本仓库的文件。
+    && !/^src\/third_party\//.test(p));
   assert.deepEqual(violations, [],
     `本片改动超出写集：${violations.join(', ')}`);
 

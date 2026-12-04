@@ -665,7 +665,90 @@ const char* subtype_name(const GUID& guid) noexcept {
  * count).  `RPC_E_CHANGED_MODE` means the thread already lives in a
  * different apartment model, which is fatal for the MFT — the decoder
  * refuses to open rather than half-working.
+ *
+ * ## Why the MF global state is process-wide (not per instance)
+ *
+ * `MFStartup` / `MFShutdown` are **process-global**: the platform keeps
+ * one reference count, and the count reaching zero tears Media
+ * Foundation down *for the whole process* — every MFT in every thread
+ * with it.
+ *
+ * Managing that pair per `MfSession` instance is wrong as soon as two
+ * instances exist, which the engine guarantees: the availability probe
+ * (`dxva_decode_capable()`) opens one decoder, and the engine then
+ * opens another one for the session's own codec.  With a per-instance
+ * pair, the probe's `MFShutdown()` drops the global count to zero and
+ * tears Media Foundation down while the session's decoder is still
+ * holding a live `IMFTransform`.  The next call into the MFT then
+ * faults with an access violation (`0xc0000005`), taking the whole
+ * process down.
+ *
+ * So the MF global state lives in a **process-wide reference count**
+ * (see `MfGlobal`) and `MfSession` only takes and releases a share of
+ * it.  The last share to go releases MF — and only then.
+ *
+ * The COM apartment stays per-thread: it *is* per-thread, and COM
+ * balances its own count, so `CoInitializeEx` / `CoUninitialize` are
+ * paired exactly as before.
  */
+namespace {
+
+/**
+ * @brief The process-wide Media Foundation lifetime.
+ *
+ * One reference count for the whole process.  The first decoder to open
+ * starts Media Foundation; the last one to close stops it.  The count
+ * is guarded by a mutex because the engine may open a decoder on one
+ * thread while another one closes it on another.
+ */
+class MfGlobal {
+public:
+    /** Take a share of the process-wide MF lifetime. */
+    static bool acquire() noexcept {
+        std::lock_guard<std::mutex> lock(mutex());
+        if (count() == 0) {
+            const HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
+            if (FAILED(hr)) {
+                NIMRTC_LOG_ERROR("dxva: MFStartup failed (hr="
+                                 << hr_text(hr) << ")");
+                return false;
+            }
+        }
+        set_count(count() + 1);
+        return true;
+    }
+
+    /**
+     * @brief Release a share of the process-wide MF lifetime.
+     *
+     * The last share stops Media Foundation.  Every earlier release is a
+     * no-op — the point of the count is precisely that a decoder going
+     * away does *not* tear MF down under its siblings.
+     */
+    static void release() noexcept {
+        std::lock_guard<std::mutex> lock(mutex());
+        if (count() == 0) return;
+        const std::size_t left = count() - 1;
+        set_count(left);
+        if (left == 0) {
+            MFShutdown();
+        }
+    }
+
+private:
+    static std::mutex& mutex() noexcept {
+        static std::mutex m;
+        return m;
+    }
+    static std::size_t& count() noexcept {
+        static std::size_t c = 0;
+        return c;
+    }
+    static void set_count(std::size_t v) noexcept { count() = v; }
+};
+
+} // namespace
+
 class MfSession {
 public:
     MfSession() = default;
@@ -686,10 +769,9 @@ public:
         }
         com_ = true;
 
-        const HRESULT mhr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
-        if (FAILED(mhr)) {
-            NIMRTC_LOG_ERROR("dxva: MFStartup failed (hr=" << hr_text(mhr) << ")");
-            shutdown();
+        if (!MfGlobal::acquire()) {
+            CoUninitialize();
+            com_ = false;
             return false;
         }
         started_ = true;
@@ -698,7 +780,7 @@ public:
 
     void shutdown() noexcept {
         if (started_) {
-            MFShutdown();
+            MfGlobal::release();
             started_ = false;
         }
         if (com_) {

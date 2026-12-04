@@ -345,6 +345,15 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `set_video_receive_max_layer(stream_id, max_layer)`。**新增一个公共头**
   （ADR-015 增量，204 → 205）：`modules/vp9/include/nimrtc/vp9/svc.hpp`。
   无 layer-info 的单层流按 base 处理（今天的行为，SVC 统计保持空）。
+- **生产就绪判据文档（v4-production-readiness，V4；`version/v8` 归属）。
+  新增 `docs/plan/production-readiness.md`** —— 一份跨发布的
+  「done for production」定义：聚合每个版本各自的 DoD，给可复核的判定
+  门槛，并点名**树内不可达**的项（外部安全审计、AMF AV1 编码器本体
+  —— AMD VCN 硬件、国密 SRTP 的端到端证据 —— 需要说 SM4-GCM 的对端、
+  双机归档运行 —— 需要第二台物理主机、OHOS 构建验证 —— 需要宿主
+  OHOS SDK）。每条「就绪」断言都指向具体的证据路径（`docs/plan/
+  production-readiness.md` 的「证据索引」逐条核对存在）。纯文档片：
+  零代码 / 零构建改动，不改写任何既有计划的 DoD。
 
 ### Fixed
 

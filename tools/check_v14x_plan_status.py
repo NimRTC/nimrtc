@@ -205,6 +205,18 @@ PROBES: list[tuple[str, str, str, str, str]] = [
     ("R7", "the committed loss artifact exists", "present",
      "docs/benchmarks", "rtx_only|fec_recovered"),
 
+    # -- V2: the software AV1 encoder --------------------------------------
+    # V2 landed (`slice/v2-svt-av1-roundtrip`): the vendored SVT-AV1
+    # encoder is real behind `NIMRTC_VENDORED_SVT_AV1` (default OFF), so
+    # the plan's §10 row is **CLOSED**.  The row is a **conjunction** --
+    # the factory function *and* the implementation file must both be in
+    # the tree, or the row goes STALE.
+    ("V2", "the SVT-AV1 software AV1 encoder exists",
+     "present",
+     [("src/modules/av1/src", "make_svt_av1_encoder"),
+      ("src/modules/av1/src", "svt_av1_encoder.cpp")],
+     ""),
+
     # -- V3: the dav1d default posture -----------------------------------
     # V3 decided (plan section 8, V3-1): dav1d stays **OFF** by default
     # and ships as a documented opt-in variant.  The row is a

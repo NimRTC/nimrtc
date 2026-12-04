@@ -117,6 +117,29 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `75ea719f`.  This does **not** affect the held `v1.4.0` release tag —
   see `docs/plan/release-status-v1.4.md`.
 
+- **SVT-AV1 软件 AV1 编码器落地，软件 AV1 往返可复现**（v2-svt-av1-roundtrip，V2）。
+  计划 §2.4.2 的 B11（软件 AV1 编码）不再是「只有 stub」：vendored
+  **SVT-AV1**（v4.3.0，`src/third_party/svt-av1/`）在 `NIMRTC_VENDORED_SVT_AV1=ON`
+  时编入 `nimrtc_av1`，AV1 注册表出现 `svt_av1` 编码行（backend id
+  `"svt-av1"`，**默认 OFF**——二进制体积与 x86 快速路径需要 NASM 两个理由）。
+  **往返证据**：`test_svt_av1_roundtrip` 用 SVT-AV1 编码一幅 I420 测试图案，
+  再用 dav1d 解码出非零像素（Annex-B 首 AU 必为 keyframe）。选项 OFF 的默认
+  构建仍配置成功，`svt_av1` 行**缺席**注册表（B11 验收：plug-in 是缺席，
+  不是「在但不可用」），用例以显式「option off」skip 记录。
+  `README.md` 删除「没有 bundled AV1 software encoder」的旧断言，功能行 /
+  选项表 / vendored 表补上 SVT-AV1（默认 OFF）；`docs/plan/v1.4x-loss-layers-plan.md`
+  §10 增加 V2 行并标 CLOSED；`tools/check_v14x_plan_status.py` 增加 V2 探针 ——
+  `make_svt_av1_encoder` 与 `svt_av1_encoder.cpp` **同时存在**才绿。
+- **dav1d 默认姿态收口：默认 OFF，文档化 variant**（v3-dav1d-default-posture，V3）。
+  计划 §6 V3-1 的决策（**保持 OFF**，不翻转成 ON）落地为文档事实，两个理由
+  写进记录：**binary size 是已发布的卖点**（默认构建产物不付 vendored dav1d
+  的体积），且 **CI 已证明软件解码路径**（`NIMRTC_PLUGINS_DAV1D=ON` 启用
+  vendored dav1d 的真实软件 AV1 解码）。
+  `README.md` 的功能表 / 选项表与计划文档对齐 —— dav1d 行明确 **默认 OFF**
+  与软件解码语义；`docs/plan/v1.4x-loss-layers-plan.md` §10 增加 V3 行并标
+  CLOSED；`tools/check_v14x_plan_status.py` 增加 V3 探针 —— README 的默认
+  OFF 表述与 CMake 的 `option(NIMRTC_PLUGINS_DAV1D … OFF)` **同时成立**，
+  任何一方漂移，检查器都会报红。
 - **音频编排行为收口到 `detail::AudioPipeline`（行为等价，无功能变更）**
   （v1-audio-pipeline-collaborator，A2）。
   音频平面的**编排行为**从 `engine_media.cpp` 搬进引擎私有的协作者
@@ -418,6 +441,15 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `set_video_receive_max_layer(stream_id, max_layer)`。**新增一个公共头**
   （ADR-015 增量，204 → 205）：`modules/vp9/include/nimrtc/vp9/svc.hpp`。
   无 layer-info 的单层流按 base 处理（今天的行为，SVC 统计保持空）。
+- **生产就绪判据文档（v4-production-readiness，V4；`version/v8` 归属）。
+  新增 `docs/plan/production-readiness.md`** —— 一份跨发布的
+  「done for production」定义：聚合每个版本各自的 DoD，给可复核的判定
+  门槛，并点名**树内不可达**的项（外部安全审计、AMF AV1 编码器本体
+  —— AMD VCN 硬件、国密 SRTP 的端到端证据 —— 需要说 SM4-GCM 的对端、
+  双机归档运行 —— 需要第二台物理主机、OHOS 构建验证 —— 需要宿主
+  OHOS SDK）。每条「就绪」断言都指向具体的证据路径（`docs/plan/
+  production-readiness.md` 的「证据索引」逐条核对存在）。纯文档片：
+  零代码 / 零构建改动，不改写任何既有计划的 DoD。
 
 - **生产就绪判据文档（v4-production-readiness，V4；`version/v8` 归属）**
   新增 `docs/plan/production-readiness.md`** — 一份跨发布的

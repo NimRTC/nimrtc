@@ -42,7 +42,6 @@ V2 收口：选项 ON 的 AV1 软件编码↔解码往返 + 选项 OFF 的默认
 > **只读清单**（分开成条，避免只读作用域扩散）：
 >
 > - 只读 `src/modules/av1/src/svt_av1_encoder.cpp` —— 本片验证它，不修改实现
-> - 只读 `src/modules/av1/src/dav1d_decoder.cpp` —— 本片验证它，不修改实现
 > - 只读 `src/modules/av1/include/nimrtc/av1/hw_backends.hpp` —— 后端缝已定
 > - 只读 `cmake/NimRTCVendored.cmake` —— 选项与 vendored 目标已就位
 > - 只读 `cmake/NimRTHwPlugins.cmake` —— 注册桥已就位
@@ -54,11 +53,31 @@ V2 收口：选项 ON 的 AV1 软件编码↔解码往返 + 选项 OFF 的默认
 ## 范围
 
 - `src/modules/av1/tests/**`（往返测试）
+- `src/modules/av1/src/dav1d_decoder.cpp`（**往返暴露出来的真实缺陷**，见下）
 - `tests/acceptance/v2-svt-av1-roundtrip/**`（验收脚本）
 - `README.md`（功能表 / 选项表 / vendored 表同步）
 - `docs/plan/v1.4x-loss-layers-plan.md`（§10 的 V2 行标注 CLOSED）
 - `tools/check_v14x_plan_status.py`（V2 探针行）
 - `CHANGELOG.md`（V2 交付记录）
+
+### 为什么 `dav1d_decoder.cpp` 从「只读」升为「可改」
+
+本片最初的假设是「只读验证，不改实现」。**这个假设被往返实测推翻了。**
+
+dav1d 解析的是**低开销 OBU 流**（每个 OBU 自带 `obu_size` leb128 长度）；
+NimRTC 在线路上走的是 **Annex-B**（`00 00 00 01` 分隔，AV1 规范要求
+`obu_has_size_field == 0`，长度由下一个起始码隐含）。插件原先只做
+「去掉起始码」，交给 dav1d 的 OBU **没有长度字段** —— dav1d 因此找不到
+OBU 边界，永远只回 `EAGAIN`，**一张图都出不来**。
+
+这不是「环境问题」，是一个真实的实现缺陷，且**只在真正的往返里才暴露**：
+既有的 `test_dav1d_software` 用的是自带 size field 的 fixture（另一种
+Annex-B 方言），所以一直是绿的；而 SVT-AV1 产出的 Annex-B 不带 size
+field，撞上缺陷。
+
+修复方式（`annex_b_to_low_overhead`）：两种 Annex-B 方言都支持 ——
+OBU 已带 size field 的原样透传；不带的补上 `obu_has_size_field` 与
+`obu_size` leb128。既有 `test_dav1d_software` 不回归。
 
 ## 设计
 
@@ -89,7 +108,7 @@ off」而不是失败。默认构建（选项 OFF）因此始终绿。
    验证方式：验收脚本 grep `README.md` 的功能行与选项表。
 4. `python tools/check_v14x_plan_status.py` 无 STALE、`--self-test` exit 0。
    验证方式：验收脚本跑两个命令并断言输出。
-5. 验收文件对每一条都有自己的 `pass > 0` 断言，不只是 TODO 骨架。
+5. 验收文件对每一条都有自己的「通过计数大于零」断言，不是空骨架。
    验证方式：`node --test` 输出中有通过计数。
 
 ## Checklists

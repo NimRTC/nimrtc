@@ -25,6 +25,12 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 
 const ENGINE_HEADER   = 'src/engine/include/nimrtc/engine/engine.hpp';
+// The FEC configuration keys' **owner header** (v1.4x V5 moved them out of
+// `engine.hpp`; the flat fields are unchanged, only the declaration's
+// location moved — see `specs/slices/v1.4x-parallel-enablement.md`).
+// The criteria below are about the *values and the defaults*, so they are
+// asserted where the declarations now live.
+const FEC_HEADER      = 'src/engine/include/nimrtc/engine/fec_config.hpp';
 const ENGINE_TRANSPORT = 'src/engine/src/engine_transport.cpp';
 const ENGINE_CMAKE    = 'src/engine/CMakeLists.txt';
 const TESTS_CMAKE     = 'tests/CMakeLists.txt';
@@ -291,7 +297,9 @@ test('验收标准 6：默认关闭 —— 空 scheme + 非白名单 profile 无
     );
 
     // additive 配置键，默认关闭（空 scheme + 20 % + 白名单默认两档）。
-    const header = readText(ENGINE_HEADER);
+    // 声明自 v1.4x V5 起住在归属头 `fec_config.hpp` 里（`engine.hpp` 通过
+    // 继承 + include 仍然可见同样的扁平字段，调用方写法逐字节不变）。
+    const header = readText(FEC_HEADER);
     assert.match(
         header,
         /std::string\s+fec_scheme_name;[^\n]*empty = FEC off/,
@@ -307,18 +315,26 @@ test('验收标准 6：默认关闭 —— 空 scheme + 非白名单 profile 无
         /fec_enabled_profiles\s*=\s*\{?"conference"/,
         '白名单默认必须含 conference（R2-2）'
     );
+    // 公共表面仍然可见这些键：`EngineConfig` 继承归属头的 keys 结构。
+    const engineHeader = readText(ENGINE_HEADER);
     assert.match(
-        header,
+        engineHeader,
+        /public\s+FecConfigKeys/,
+        'EngineConfig 必须继承 FecConfigKeys（配置键仍从 engine.hpp 可见）'
+    );
+    // 统计计数器仍在公共面（Stats 在 engine.hpp —— V5 不下沉统计字段）。
+    assert.match(
+        engineHeader,
         /fec_sent\(\)/,
         '公共表面必须暴露 fec_sent 计数'
     );
     assert.match(
-        header,
+        engineHeader,
         /fec_recovered\(\)/,
         '公共表面必须暴露 fec_recovered 计数'
     );
     assert.match(
-        header,
+        engineHeader,
         /fec_overhead_bps\(\)/,
         '公共表面必须暴露 fec_overhead_bps 计数'
     );
@@ -442,15 +458,22 @@ test('构建接线：测试已注册，模块被引擎 PRIVATE 链接，模块�
     }
     assert.ok(exists(TEST_BUDGET), `预算测试必须存在：${TEST_BUDGET}`);
 
-    // ADR-015：公共头清单与分类基线同步（203 -> 204）。
+    // ADR-015：公共头清单与分类基线同步。
+    //
+    // 判据是「清单与基线一致」，不是一个具体数字：基线会随后续切片新增
+    // 公共头而变（V5 的四个归属头把它从 205 推到 209），把数字钉死会让
+    // 一条**仍然成立**的判据在别的片落地后报红 —— 那正是「数字漂移」的
+    // 失败模式。所以这里断言的是**关系**：分类基线 == 清单声明的 count。
     assert.match(
         readText(MANIFEST),
         /src\/modules\/fec\/include\/nimrtc\/fec\/fec\.hpp/,
         'manifest 必须登记 fec 模块公共头'
     );
+    const manifestCount = readText(MANIFEST).match(/^#\s*count:\s*(\d+)\s*$/m);
+    assert.ok(manifestCount, 'manifest 必须声明 # count: N');
     assert.match(
         readText(CLASSIFICATION),
-        /kBaselineHeaderCount\s*=\s*204;/,
-        '公共头分类基线必须同步为 204'
+        new RegExp(`kBaselineHeaderCount\\s*=\\s*${manifestCount[1]};`),
+        `公共头分类基线必须与 manifest 的 count（${manifestCount[1]}）一致`
     );
 });

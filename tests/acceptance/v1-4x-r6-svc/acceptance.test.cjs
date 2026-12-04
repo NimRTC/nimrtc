@@ -26,6 +26,12 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 
 const ENGINE_HEADER = 'src/engine/include/nimrtc/engine/engine.hpp';
+// The SVC configuration keys' **owner header** (v1.4x V5 moved them out of
+// `engine.hpp`; the flat fields are unchanged, only the declaration's
+// location moved — see `specs/slices/v1.4x-parallel-enablement.md`).
+// The criterion below is about the *values and the defaults*, so it is
+// asserted where the declarations now live.
+const SVC_HEADER = 'src/engine/include/nimrtc/engine/svc_config.hpp';
 const TESTS_CMAKE = 'tests/CMakeLists.txt';
 const VP9_TESTS_CMAKE = 'src/modules/vp9/tests/CMakeLists.txt';
 const MANIFEST = 'docs/api/public_headers.manifest';
@@ -214,15 +220,24 @@ test('模块解析：VP9 payload descriptor + SS 结构 + 依赖闭包全绿', (
 test('验收标准（§公共表面）：additive 配置键 + 统计字段 + 运行时旋钮', () => {
     const header = readText(ENGINE_HEADER);
     // EngineConfig 新增两个配置键（默认值 = 今天的行为）。
+    // 声明自 v1.4x V5 起住在归属头 `svc_config.hpp` 里（`engine.hpp` 通过
+    // 继承 + include 仍然可见同样的扁平字段，调用方写法逐字节不变）。
+    const keys = readText(SVC_HEADER);
     assert.match(
-        header,
+        keys,
         /bool\s+svc_receive_enabled\s*=\s*false;/,
         'EngineConfig 必须新增 svc_receive_enabled（默认 false = 今天的行为）'
     );
     assert.match(
-        header,
+        keys,
         /std::uint32_t\s+svc_max_layer\s*=\s*0;/,
         'EngineConfig 必须新增 svc_max_layer（默认 0 = 只解 base）'
+    );
+    // 公共表面仍然可见这些键：`EngineConfig` 继承归属头的 keys 结构。
+    assert.match(
+        header,
+        /public\s+SvcConfigKeys/,
+        'EngineConfig 必须继承 SvcConfigKeys（配置键仍从 engine.hpp 可见）'
     );
     // VideoStreamStats 新增实际解码层的报告（与 active_rid 同一形状）。
     assert.match(

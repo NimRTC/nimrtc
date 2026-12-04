@@ -24,6 +24,13 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 
 const ENGINE_HEADER = 'src/engine/include/nimrtc/engine/engine.hpp';
+// The simulcast configuration keys' **owner header** (v1.4x V5 moved them
+// out of `engine.hpp`; the flat fields are unchanged, only the
+// declaration's location moved — see
+// `specs/slices/v1.4x-parallel-enablement.md`).  The criterion below is
+// about the *values and the defaults*, so it is asserted where the
+// declarations now live.
+const SIMULCAST_HEADER = 'src/engine/include/nimrtc/engine/simulcast_config.hpp';
 const SDP_HEADER = 'src/modules/sdp/include/nimrtc/sdp/session_description.hpp';
 const MUNGER = 'src/modules/sdp/src/munger.cpp';
 const TESTS_CMAKE = 'tests/CMakeLists.txt';
@@ -221,8 +228,10 @@ test('验收标准 6：统计点名 active_rid / is_active / send_rate_percent',
 // ---------------------------------------------------------------------------
 
 test('验收标准（§公共表面）：additive 配置键 + 统计字段 + SDP 模型字段', () => {
-    // 三个新配置键在 EngineConfig。
-    const header = readText(ENGINE_HEADER);
+    // 三个新配置键（声明自 v1.4x V5 起住在归属头 `simulcast_config.hpp`
+    // 里；`engine.hpp` 通过继承 + include 仍然可见同样的扁平字段，
+    // 调用方写法逐字节不变）。
+    const header = readText(SIMULCAST_HEADER);
     assert.match(
         header,
         /bool\s+simulcast_enabled\s*=\s*false;/,
@@ -238,25 +247,32 @@ test('验收标准（§公共表面）：additive 配置键 + 统计字段 + SDP
         /std::uint32_t\s+simulcast_hysteresis_bps\s*=\s*0;/,
         'EngineConfig 必须新增 simulcast_hysteresis_bps（默认 0 = 不迟滞）'
     );
-    // VideoStreamStats 点名选中的层。
+    // 公共表面仍然可见这些键：`EngineConfig` 继承归属头的 keys 结构。
+    const engineHeader = readText(ENGINE_HEADER);
     assert.match(
-        header,
+        engineHeader,
+        /public\s+SimulcastConfigKeys/,
+        'EngineConfig 必须继承 SimulcastConfigKeys（配置键仍从 engine.hpp 可见）'
+    );
+    // VideoStreamStats 点名选中的层（Stats 留在 engine.hpp —— V5 不下沉统计字段）。
+    assert.match(
+        engineHeader,
         /std::string\s+active_rid;/,
         'VideoStreamStats 必须新增 active_rid（"" = 单编码路径）'
     );
     assert.match(
-        header,
+        engineHeader,
         /std::string\s+active_encoding_id;/,
         'VideoStreamStats 必须新增 active_encoding_id'
     );
     // VideoEncodingStats 点名每个 encoding 的状态。
     assert.match(
-        header,
+        engineHeader,
         /bool\s+is_active\s*=\s*false;/,
         'VideoEncodingStats 必须新增 is_active'
     );
     assert.match(
-        header,
+        engineHeader,
         /std::uint32_t\s+send_rate_percent\s*=\s*100;/,
         'VideoEncodingStats 必须新增 send_rate_percent（默认 100）'
     );

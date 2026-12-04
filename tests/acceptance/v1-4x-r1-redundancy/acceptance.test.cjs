@@ -23,6 +23,12 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 
 const ENGINE_HEADER  = 'src/engine/include/nimrtc/engine/engine.hpp';
+// The RED configuration keys' **owner header** (v1.4x V5 moved them out of
+// `engine.hpp`; the flat fields are unchanged, only the declaration's
+// location moved — see `specs/slices/v1.4x-parallel-enablement.md`).
+// The criterion below is about the *value and the default*, so it is
+// asserted where the declaration now lives.
+const REDUNDANCY_HEADER = 'src/engine/include/nimrtc/engine/redundancy_config.hpp';
 const ENGINE_TRANSPORT = 'src/engine/src/engine_transport.cpp';
 const ENGINE_SIGNALING = 'src/engine/src/engine_signaling.cpp';
 const ENGINE_CMAKE   = 'src/engine/CMakeLists.txt';
@@ -220,7 +226,9 @@ test('验收标准 4：默认关闭 —— 入站 demux 惰性，SDP 与出站�
     runGtest(engine, 'RedundancyEngineTest.AnUnconfiguredRedPacketTakesTheOrdinaryPath');
 
     // 配置键是 additive 的，默认关闭：空 codec 名 + PT 0。
-    const header = readText(ENGINE_HEADER);
+    // 声明自 v1.4x V5 起住在归属头 `redundancy_config.hpp` 里（`engine.hpp`
+    // 通过继承 + include 仍然可见同样的扁平字段，调用方写法逐字节不变）。
+    const header = readText(REDUNDANCY_HEADER);
     assert.match(
         header,
         /std::string\s+redundancy_codec_name;[^\n]*empty = redundancy off/,
@@ -230,6 +238,13 @@ test('验收标准 4：默认关闭 —— 入站 demux 惰性，SDP 与出站�
         header,
         /std::uint8_t\s+redundancy_payload_type\s*=\s*0;/,
         'redundancy_payload_type 必须默认 0（关闭）'
+    );
+    // 公共表面仍然可见这两个键：`EngineConfig` 继承归属头的 keys 结构。
+    const engineHeader = readText(ENGINE_HEADER);
+    assert.match(
+        engineHeader,
+        /public\s+RedundancyConfigKeys/,
+        'EngineConfig 必须继承 RedundancyConfigKeys（配置键仍从 engine.hpp 可见）'
     );
 
     // SDP 侧：offer 生成路径（engine_signaling.cpp）不写 RED —— 引擎侧没有

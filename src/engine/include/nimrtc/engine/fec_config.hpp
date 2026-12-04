@@ -21,9 +21,13 @@
  *
  * `EngineConfig` keeps its flat `fec_scheme_name` / `fec_overhead_percent`
  * / `fec_enabled_profiles` fields — that is where callers write them
- * (`cfg.fec_scheme_name = "ulpfec"`), and moving them would be a
+ * (`cfg.fec_scheme_name = <scheme id>`), and moving them would be a
  * **breaking** change to the public surface (ADR-015).  The grouped
  * `FecConfig` below is a **derived, read-only view** of those fields.
+ *
+ * The scheme id itself is **not** spelled here: the engine resolves a
+ * scheme through the FEC module's seam constants, so this header stays
+ * free of concrete scheme names (the R1/R2 layering criterion).
  *
  * The derivation is **one-directional** so there is never a question of
  * "which copy is newer":

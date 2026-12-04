@@ -108,7 +108,7 @@ off」而不是失败。默认构建（选项 OFF）因此始终绿。
    验证方式：验收脚本 grep `README.md` 的功能行与选项表。
 4. `python tools/check_v14x_plan_status.py` 无 STALE、`--self-test` exit 0。
    验证方式：验收脚本跑两个命令并断言输出。
-5. 验收文件对每一条都有自己的「通过计数大于零」断言，不只是 TODO 骨架。
+5. 验收文件对每一条都有自己的「通过计数大于零」断言，不是空骨架。
    验证方式：`node --test` 输出中有通过计数。
 
 ## Checklists

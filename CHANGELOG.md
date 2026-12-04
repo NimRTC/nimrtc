@@ -44,6 +44,19 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **SVT-AV1 软件 AV1 编码器落地，软件 AV1 往返可复现**（v2-svt-av1-roundtrip，V2）。
+  计划 §2.4.2 的 B11（软件 AV1 编码）不再是「只有 stub」：vendored
+  **SVT-AV1**（v4.3.0，`src/third_party/svt-av1/`）在 `NIMRTC_VENDORED_SVT_AV1=ON`
+  时编入 `nimrtc_av1`，AV1 注册表出现 `svt_av1` 编码行（backend id
+  `"svt-av1"`，**默认 OFF**——二进制体积与 x86 快速路径需要 NASM 两个理由）。
+  **往返证据**：`test_svt_av1_roundtrip` 用 SVT-AV1 编码一幅 I420 测试图案，
+  再用 dav1d 解码出非零像素（Annex-B 首 AU 必为 keyframe）。选项 OFF 的默认
+  构建仍配置成功，`svt_av1` 行**缺席**注册表（B11 验收：plug-in 是缺席，
+  不是「在但不可用」），用例以显式「option off」skip 记录。
+  `README.md` 删除「没有 bundled AV1 software encoder」的旧断言，功能行 /
+  选项表 / vendored 表补上 SVT-AV1（默认 OFF）；`docs/plan/v1.4x-loss-layers-plan.md`
+  §10 增加 V2 行并标 CLOSED；`tools/check_v14x_plan_status.py` 增加 V2 探针 ——
+  `make_svt_av1_encoder` 与 `svt_av1_encoder.cpp` **同时存在**才绿。
 - **dav1d 默认姿态收口：默认 OFF，文档化 variant**（v3-dav1d-default-posture，V3）。
   计划 §6 V3-1 的决策（**保持 OFF**，不翻转成 ON）落地为文档事实，两个理由
   写进记录：**binary size 是已发布的卖点**（默认构建产物不付 vendored dav1d

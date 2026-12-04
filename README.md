@@ -124,8 +124,9 @@ NimRTC is a from-scratch C++20 implementation that keeps the **wire-level intero
 > **What the media layer actually ships** (no row above implies a bundled codec
 > that is not in the tree): Opus; H.264 through the vendored **OpenH264** software
 > codec and the opt-in **NVENC** hardware path; AV1 *decode* through the vendored
-> **dav1d** (`NIMRTC_PLUGINS_DAV1D`, **default OFF**) and the opt-in **NVDEC**; H.265 / AV1 *encode* through the opt-in
-> **NVENC** only. **G.711 is routed, not encoded here**, and **VP8 / VP9 are RTP
+> **dav1d** (`NIMRTC_PLUGINS_DAV1D`, **default OFF**) and the opt-in **NVDEC**; AV1 *encode* through the vendored
+> **SVT-AV1** software encoder (`NIMRTC_VENDORED_SVT_AV1`, **default OFF**) and the opt-in **NVENC**; H.265 *encode* through
+> the opt-in **NVENC** only. **G.711 is routed, not encoded here**, and **VP8 / VP9 are RTP
 > packetizers only** — there is no bundled G.711, VP8 or VP9 codec. The capture
 > devices are **synthetic** (everywhere) plus **DXGI** / **Windows Graphics
 > Capture** (Windows), **ScreenCaptureKit** (macOS) and **PipeWire** / **X11**
@@ -382,10 +383,10 @@ window closed as NO (BDFL, 2026-10-19; see `docs/plan/v1.0-plan.md` §7 + §12.5
             └──────────────────────────────────────────────────┘
                                     │
                                     ▼
-            ┌──────────────────────────────────────────────────┐
-            │  L2  Codecs + 3A          (skipped by `relay`)       │
-            │  Opus · H.264(OpenH264/NVENC) · H.265/AV1 (NVENC) · 3A  │
-            └──────────────────────────────────────────────────┘
+            ┌─────────────────────────────────────────────────────────────────────────┐
+            │  L2  Codecs + 3A          (skipped by `relay`)                          │
+            │  Opus · H.264(OpenH264/NVENC) · H.265(NVENC) · AV1(SVT-AV1/NVENC) · 3A  │
+            └─────────────────────────────────────────────────────────────────────────┘
                                     │
                                     ▼
             ┌──────────────────────────────────────────────────┐
@@ -452,7 +453,7 @@ flowchart TB
 |---|---|---|
 | **Profile** | `cmake/profiles/*.cmake` | A pure build-time selection: which of L0–L3 are linked, which plugin backends are picked. No runtime dispatch — selecting `relay` literally omits L2 from the binary. |
 | **L3 Engine** | `src/engine/` | The single public façade (`NimRTCEngine`). Wires plugins together; contains **no concrete module headers** in its API — see Layout Invariant 4 in [`ARCHITECTURE.md`](ARCHITECTURE.md). |
-| **L2 Codecs + 3A** | `src/modules/opus/`, `…/audio3a/`, `…/video_payload/` | Encode/decode and the audio 3A pipeline. The `relay` profile compiles without L2, halving the codec surface in the resulting binary. **What actually ships:** Opus (vendored `libopus`); H.264 via the vendored **OpenH264** software codec and the **NVENC** hardware path; H.265 and AV1 via the **NVENC/NVDEC** hardware path plus a *stub* software fallback; AV1 *decode* also via the vendored **dav1d**. There is **no bundled G.711 codec** (the payload is routed, not encoded here) and **no bundled VP8/VP9 codec** (those are RTP packetizers only). |
+| **L2 Codecs + 3A** | `src/modules/opus/`, `…/audio3a/`, `…/video_payload/` | Encode/decode and the audio 3A pipeline. The `relay` profile compiles without L2, halving the codec surface in the resulting binary. **What actually ships:** Opus (vendored `libopus`); H.264 via the vendored **OpenH264** software codec and the **NVENC** hardware path; H.265 via the **NVENC/NVDEC** hardware path plus a *stub* software fallback; AV1 *encode* via the vendored **SVT-AV1** software encoder (`NIMRTC_VENDORED_SVT_AV1`, **default OFF**) and the **NVENC** hardware path, AV1 *decode* via the vendored **dav1d** and **NVDEC**. There is **no bundled G.711 codec** (the payload is routed, not encoded here) and **no bundled VP8/VP9 codec** (those are RTP packetizers only). |
 | **L1 Wire / state** | `src/modules/{rtp,sdp,ice,dtls,srtp,jb,bwe}/` | The protocols and state machines that talk to the network. In-house (not vendored) per the §11 vendoring rule. |
 | **L0 Primitives** | `src/core/`, `src/log/` | Status codes, byte buffers, monotonic time, logging. Header-only where possible. |
 | **PAL** | `src/plugins/pal/` | Resolves every plugin capability at build time via a small registry. After resolution, plugin calls are direct (zero indirection), so the public API surface is unchanged from the engine’s point of view. See [ADR-009](docs/adr/ADR-009-pal-slice-1.md). |
@@ -727,7 +728,7 @@ yet published**.
 | H.264 hardware backends — NVENC encoder (Win/Linux), AMF encoder (Win), QSV encoder (Win/Linux), VA-API encoder (Linux), DXVA decoder (Win), OpenH264 software fallback | ⚠️ **opt-in, not in the default build** — every `NIMRTC_PLUGINS_*` switch is **OFF** by default and the AMD / Intel / VA-API / DXVA paths additionally need the vendor SDK the CMake probe looks for. The **real** software codec (the vendored OpenH264) is behind `NIMRTC_PLUGINS_OPENH264=ON`. See the [H.264 backend matrix](docs/hw_plugin_seam.md#111-backend-matrix). | v0.9.2 (the seam ids); the OpenH264 path is later |
 | H.264 hardware **decoding** — NVDEC (Win/Linux), VideoToolbox (macOS) | ✅ **implemented** — `src/modules/nvcodec/` ships a real CUVID decoder (parser + decoder + NV12 surface → host copy), driven by runtime dynamic loading of `nvcuvid.dll` / `libnvcuvid.so`, **and** the Apple VideoToolbox backend (`src/modules/nvcodec/src/videotoolbox_decoder.cpp`, against `VTDecompressionSession` + `CVPixelBuffer`). `MediaCodec` (Android) remains **not implemented** — the backend entry exists so the seam stays stable, but `create()` returns `nullptr` and `available()` returns `false`; use the software H.264 path there. See the [H.264 backend matrix](docs/hw_plugin_seam.md#111-backend-matrix). | v1.1 (NVDEC) / v1.4 (VideoToolbox) |
 | H.265 (HEVC) video codec — end to end | ⚠️ **implemented, but hardware- or stub-only** — `src/modules/h265/` registers a video-codec plugin under the id `"h265"` (the spelling `EngineConfig::video_codec_name` uses). The RTP payload format is **RFC 7798** (single NAL unit, AP type 48, FU type 49 with a 6-bit `FuType`), and the SDP parameters are RFC 7798 too (`profile-id`, `level-id`, `tier-flag`, `tx-mode="SRST"`, `sprop-vps` / `sprop-sps` / `sprop-pps`). The **only real H.265 codec in the tree is the NVENC / NVDEC hardware path** (`NIMRTC_PLUGINS_NVENC=ON` / `NIMRTC_PLUGINS_NVDEC=ON`); there is **no bundled H.265 software codec** — without a hardware backend the module falls back to a *stub* that emits a synthetic bitstream, so "H.265 works" is only true on a machine with an NVIDIA GPU. | v1.2 |
-| AV1 video codec — end to end | ⚠️ **implemented, but hardware- or stub-only for encode** — `src/modules/av1/` registers a video-codec plugin under the id `"av1"`. The RTP payload format is **draft-ietf-payload-av1** (aggregation header, LEB128 lengths, Annex-B framing, OBU reassembly). The SDP side is the AV1 Unified Plan `a=fmtp:` body. The **real** AV1 paths are the **NVENC / NVDEC hardware** encode/decode and the vendored **dav1d software decoder** (`NIMRTC_PLUGINS_DAV1D=ON`); there is **no bundled AV1 software encoder** — the software encode path is the synthetic stub. | v1.2 |
+| AV1 video codec — end to end | ⚠️ **implemented — hardware, real software codecs, or stub** — `src/modules/av1/` registers a video-codec plugin under the id `"av1"`. The RTP payload format is **draft-ietf-payload-av1** (aggregation header, LEB128 lengths, Annex-B framing, OBU reassembly). The SDP side is the AV1 Unified Plan `a=fmtp:` body. The **real** AV1 paths are the **NVENC / NVDEC hardware** encode/decode, the vendored **dav1d software decoder** (`NIMRTC_PLUGINS_DAV1D=ON`), and the vendored **SVT-AV1 software encoder** (`NIMRTC_VENDORED_SVT_AV1=ON`, **default OFF**); with both software options off, the AV1 software encode path is the synthetic stub. | v1.2 |
 
 ### Shipped in v1.3.0 (landed on the trunk, then cut)
 
@@ -766,7 +767,7 @@ are published.
 | Simplified Goog-CC-style BWE (opt-in, AIMD stays the default; delay + loss hybrid estimation, not a full trendline port), RTCP feedback loop, netem weak-network baselines, engine-level `ref_frame` / video stats, GMSSL vendoring + SRTP seam, engine source split | ✅ landed | v1.1 Tracks Q1 / Q3 / Q4 / T / V / X / R |
 | **Remote-desktop track** — the capture-device seam (`IVideoCapture`) with the **synthetic** device plus the **Windows DXGI Desktop Duplication** and **Windows Graphics Capture** backends, the **macOS ScreenCaptureKit** and **Linux PipeWire / X11** adapters, and the `windows-dxgi` / `windows-wgc` / `macos-screencapturekit` / `linux-pipewire` / `linux-x11` / `synthetic` capture ids | ✅ landed | remote-desktop plan A1–A8 |
 | **Video sink seam + renderers** — `IVideoSink` gains the **GPU-surface delivery path** (`GpuBuffer`); the shipped renderers are `headless`, `pinned`, **`d3d11`** (Windows), **`metal`** (macOS) and **`egl`** (Linux). The `d3d11` / `metal` / `egl` factories exist on every platform so a configuration naming them resolves, but on a non-matching platform `open()` reports `kErrUnsupported` | ✅ landed | remote-desktop plan E1–E8 |
-| **Codec seam split + backend selector** — `IVideoEncoder` / `IVideoDecoder` (the combined `IVideoCodec` is now a deprecated compatibility shim), plus `EngineConfig::video_codec_backend` = `auto` / `hardware` / `software`. The real software codecs are the vendored **OpenH264** (H.264) and **dav1d** (AV1 decode); H.265 and AV1 *encode* are **NVENC-only**, and the synthetic stubs remain the always-available fallback | ✅ landed | remote-desktop plan B1–B4 |
+| **Codec seam split + backend selector** — `IVideoEncoder` / `IVideoDecoder` (the combined `IVideoCodec` is now a deprecated compatibility shim), plus `EngineConfig::video_codec_backend` = `auto` / `hardware` / `software`. The real software codecs are the vendored **OpenH264** (H.264), **dav1d** (AV1 decode) and **SVT-AV1** (AV1 encode, behind `NIMRTC_VENDORED_SVT_AV1`); H.265 *encode* is **NVENC-only**, and the synthetic stubs remain the always-available fallback | ✅ landed | remote-desktop plan B1–B4 |
 | **Video rate controller** — the `IVideoBitrateController` seam and the `video-bitrate-control` module: the resolution / fps / bitrate ladder, the resolution floor and the keyframe-cost budget. The encoder stays **passive** — the engine turns the controller's level into a `VideoEncoderParams` and pushes it | ✅ landed | remote-desktop plan D1–D4 |
 | **Audio device layer** — the `IAudioSource` / `IAudioSink` seams and the `audio_device` module with the **PortAudio** backend plus the synthetic device the tests run on | ✅ landed | remote-desktop plan F1–F2 |
 | **`remote-desktop` Profile + profile schema v1.2** — `profiles/remote-desktop.json` (screen content, 720p floor, smoothness ladder, control on a separate stack) and the additive [`profiles/schema/profile-v1.2.json`](profiles/schema/profile-v1.2.json) | ✅ landed | remote-desktop plan K3–K4 |
@@ -852,7 +853,8 @@ test suite runs on, on every leg.
 | `NIMRTC_PLUGINS_DXVA` | OFF | Microsoft DXVA/MF (Windows) |
 | `NIMRTC_PLUGINS_VAAPI` | OFF | Linux VA-API |
 | `NIMRTC_PLUGINS_OPENH264` | OFF | OpenH264 **software** H.264 encoder + decoder — the real software codec (vendored `src/third_party/openh264/`); without it the H.264 path falls back to the synthetic stub |
-| `NIMRTC_PLUGINS_DAV1D` | **OFF** (default) | dav1d **software** AV1 **decoder** (vendored `src/third_party/dav1d/`) — the default is **OFF** by decision (plan §6 V3-1: binary size is a published selling point + CI already proves the software path), so `dav1d` ships as a **documented opt-in variant**; `=ON` enables the real software AV1 *decode* path. There is no bundled AV1 software *encoder* |
+| `NIMRTC_PLUGINS_DAV1D` | **OFF** (default) | dav1d **software** AV1 **decoder** (vendored `src/third_party/dav1d/`) — the default is **OFF** by decision (plan §6 V3-1: binary size is a published selling point + CI already proves the software path), so `dav1d` ships as a **documented opt-in variant**; `=ON` enables the real software AV1 *decode* path. The software AV1 *encode* half is the vendored **SVT-AV1** — see `NIMRTC_VENDORED_SVT_AV1` |
+| `NIMRTC_VENDORED_SVT_AV1` | **OFF** (default) | Vendored **SVT-AV1** software AV1 **encoder** (`src/third_party/svt-av1/`) — the software AV1 *encode* half of the AV1 round-trip; **default OFF** (the build is heavy — upstream's x86 fast paths need NASM on Windows — and GPU hosts use the NVENC AV1 path instead). With it OFF the `svt_av1` row is **absent** from the AV1 backend registry (plan B11: "the build still configures and the plug-in is absent"); with it ON the software AV1 path encodes real AV1 that dav1d decodes |
 | `NIMRTC_VENDORED_LIBYUV` | **ON** | The vendored libyuv SIMD scaler; with it off the module still compiles and the scaler reports "unavailable" |
 
 > Per-module `NIMRTC_MODULE_*` switches (RTP, SDP, JB, JB_STRATEGY, BWE, AUDIO3A, ICE, SRTP,
@@ -928,6 +930,7 @@ Pinned in [`src/third_party/vendor.json`](src/third_party/vendor.json) (SHA-veri
 | `nv_codec_headers` | n13.1.15.0 | `src/third_party/nv_codec_headers` | ❌ checked-in header-only tree (pins the NVENC / NVDEC struct ABI) |
 | `openh264` | v2.6.0 | `src/third_party/openh264/src` | ✅ yes (BSD-2-Clause; the real software H.264 codec) |
 | `dav1d` | v1.5.1 | `src/third_party/dav1d/src` | ✅ yes (BSD-2-Clause; the real software AV1 **decoder**) |
+| `svt-av1` | v4.3.0 | `src/third_party/svt-av1/src` | ✅ yes (BSD-2-Clause-Clear + AOM Patent License; the real software AV1 **encoder**) |
 | `libyuv` | master (LIBYUV_VERSION 1982) | `src/third_party/libyuv/src` | ✅ yes (BSD-3-Clause; the SIMD scaler) |
 | `portaudio` | master | `src/third_party/portaudio/src` | ✅ yes (MIT; the audio-device backend) |
 | `libsamplerate` | master (0.2.2-20) | `src/third_party/libsamplerate/src` | ✅ yes (BSD-2-Clause; the sample-rate converter) |
@@ -936,8 +939,8 @@ Pinned in [`src/third_party/vendor.json`](src/third_party/vendor.json) (SHA-veri
 > backend and its tree were deleted (plan E7). The SCTP seam now ships the
 > `"stub"` factory only.
 >
-> `openh264` and `dav1d` are **opt-in** (`NIMRTC_PLUGINS_OPENH264` / `NIMRTC_PLUGINS_DAV1D`,
-> both default **OFF**); `libyuv`, `portaudio` and `libsamplerate` default **ON**.
+> `openh264`, `dav1d` and `svt-av1` are **opt-in** (`NIMRTC_PLUGINS_OPENH264` / `NIMRTC_PLUGINS_DAV1D` /
+> `NIMRTC_VENDORED_SVT_AV1`, all default **OFF**); `libyuv`, `portaudio` and `libsamplerate` default **ON**.
 > There is **no system fallback** for any of them (AGENTS.md L5).
 
 ---

@@ -85,6 +85,30 @@ REPAIRS = {
         ("更高不\ufffd\ufffd\ufffd）".encode("utf-8"),
          "更高不解析）".encode("utf-8")),
     ],
+    "specs/slices/v1.4x-parallel-enablement.md": [
+        # "**本片不<X>** —— 三个理由：" -- the sentence says the slice does
+        # *not* sink the stats fields.  The section heading above it is
+        # "统计字段为什么本片不动", and the same file uses "不下沉" for
+        # exactly this scope cut in two other places (§「不做」: "**不做**
+        # 下沉**统计字段**"; §范围: "**统计字段本片不下沉**").  The
+        # sentence reads "看起来同样该下沉。**本片不下沉** —— 三个理由：".
+        ("**本片不\ufffd\ufffd\ufffd**".encode("utf-8"),
+         "**本片不下沉**".encode("utf-8")),
+    ],
+    "tests/acceptance/v1-4x-parallel-enablement/acceptance.test.cjs": [
+        # "manifest 同步、默认<X>不变" -- the list enumerates what the
+        # static assertions cover.  The acceptance criterion it belongs
+        # to is titled "运行时行为零改变：默认值不变", and the test below
+        # asserts exactly that ("四个扁平配置键的默认值与本片基线一致"),
+        # so the phrase is "默认值不变".
+        #
+        # The pattern is anchored on "manifest 同步、" because the bare
+        # "默认值不变" also occurs in a test *name* further down: an
+        # unanchored pattern would be ambiguous, and the repair refuses
+        # to guess.
+        ("manifest 同步、默认\ufffd\ufffd不变".encode("utf-8"),
+         "manifest 同步、默认值不变".encode("utf-8")),
+    ],
     "tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs": [
         # "三个 std::function 形<X>的缝" -- the collaborator's three
         # narrow seams are std::function *shaped*.
@@ -130,13 +154,105 @@ def repair_bytes(raw: bytes, replacements):
     return raw
 
 
+def is_clean(raw: bytes, replacements) -> bool:
+    """Does this file still hold the damage the table was written for?
+
+    The test is "the **damaged** bytes are gone", NOT "the repaired
+    bytes are present".  The repaired text can legitimately occur
+    elsewhere in the file -- the phrase "默认值不变" appears in a test
+    *name* as well as in the comment -- and a presence test would then
+    call a still-damaged file "clean".  That is the one answer this
+    tool must never give: a check that reports damaged text as clean
+    lets the damage through the gate.
+    """
+    return not any(damaged in raw for damaged, _ in replacements)
+
+
+def _self_test() -> int:
+    """Verify the repair rules against the damage they have to undo.
+
+    The interesting case is the **false clean**: a file that still holds
+    the damage but whose *repaired* text also occurs somewhere else in
+    it.  The tool must report that file as damaged, because a check
+    that calls it clean would let the damage through the gate.  That is
+    the bug this self-test exists to catch.
+    """
+    failures = []
+
+    # 1. Every repair rule must turn its own damaged bytes into valid
+    #    UTF-8 that no longer holds U+FFFD.
+    #
+    #    The rule is exercised on the *damaged pattern itself*, not on
+    #    the file on disk: the tree is normally already repaired, so the
+    #    on-disk bytes no longer contain the damage and the rule would
+    #    (correctly) decline to apply.
+    for rel, pairs in REPAIRS.items():
+        for damaged, replacement in pairs:
+            try:
+                fixed = repair_bytes(damaged, [(damaged, replacement)])
+            except ValueError as exc:
+                failures.append("%s: the repair does not apply to its own "
+                                "damaged bytes: %s" % (rel, exc))
+                continue
+            if b"\xef\xbf\xbd" in fixed:
+                failures.append("%s: the repair leaves U+FFFD behind"
+                                % rel)
+            try:
+                fixed.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                failures.append("%s: the repair leaves invalid UTF-8: %s"
+                                % (rel, exc))
+            if fixed != replacement:
+                failures.append("%s: the repair did not produce the "
+                                "replacement text" % rel)
+
+    # 2. The false-clean case: damaged bytes present, repaired text also
+    #    present elsewhere.  The production `is_clean()` must answer NO.
+    damaged = b"prefix \xef\xbf\xbd\xef\xbf\xbd suffix"
+    repaired = "值".encode("utf-8")
+    probe = damaged + b" and elsewhere " + repaired + b" again"
+    # The damaged pair here is "two FFFD", and the repaired text sits
+    # elsewhere in the file -- exactly the shape that used to be
+    # misreported as clean.
+    pairs = [(damaged, repaired)]
+    if is_clean(probe, pairs):
+        failures.append(
+            "is_clean() must answer 'damaged' when the damaged bytes are "
+            "still present, even if the repaired text also occurs elsewhere "
+            "in the file")
+    # And the repaired text must NOT be present in the probe as a whole
+    # in a way that could be mistaken for the fix.
+    try:
+        repaired_probe = repair_bytes(probe, pairs)
+    except ValueError as exc:
+        failures.append("the false-clean probe is ambiguous: %s" % exc)
+    else:
+        if b"\xef\xbf\xbd" in repaired_probe:
+            failures.append(
+                "the repair left U+FFFD behind in the false-clean probe")
+
+    if failures:
+        print("fix_lost_characters self-test FAILED:")
+        for f in failures:
+            print("  - %s" % f)
+        return 1
+    print("fix_lost_characters self-test passed.")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("paths", nargs="*", default=None,
                     help="files to repair; defaults to the whole table")
     ap.add_argument("--check", action="store_true",
                     help="report the damage without writing it back")
+    ap.add_argument("--self-test", action="store_true",
+                    help="verify the repair rules against the damage "
+                         "they have to undo")
     args = ap.parse_args()
+
+    if args.self_test:
+        return _self_test()
 
     root = pathlib.Path(__file__).resolve().parent.parent
     files = ([root / p for p in args.paths] if args.paths
@@ -165,8 +281,7 @@ def main() -> int:
         # once, and it has to be distinguishable from a file that still
         # holds the damage -- otherwise `--check` reports the repaired
         # tree as broken, and the repair cannot be run twice.
-        if all(repaired_bytes in raw
-               for _, repaired_bytes in REPAIRS[rel]):
+        if is_clean(raw, REPAIRS[rel]):
             print("%s: clean" % rel)
             continue
 

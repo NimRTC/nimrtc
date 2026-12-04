@@ -1075,6 +1075,14 @@ jobs:
       - name: Check the sources for lost characters
         run: python tools/fix_lost_characters.py --check
 
+      # The detector above has to be able to see the damage it claims
+      # to catch, or it is a check that stopped running.  This one
+      # specifically guards the "false clean": a file that still holds
+      # the damage but whose repaired text also occurs elsewhere in it
+      # must not be reported as clean.
+      - name: Self-test the lost-character detector
+        run: python tools/fix_lost_characters.py --self-test
+
       # GCC and Clang both reject a type that is *defined* in a
       # return type ("new types may not be defined in a return type"),
       # so the compiler catches it -- but only when that header is

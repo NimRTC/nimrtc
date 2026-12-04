@@ -44,6 +44,52 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **V3 — dav1d 的默认姿态已决定：保持 OFF，作为文档化的 opt-in variant**
+  （v3-dav1d-default-posture）。
+  `NIMRTC_PLUGINS_DAV1D` 的默认值**保持 OFF**（决策本身不改），并把这个
+  姿态写进 `README.md` 的选项表（该行现在明写 `**OFF** (default)`），
+  同时在计划 §10 加一行 V3 探针守住它。
+  **两个理由**：① **binary size** 是已发布的卖点 —— dav1d 是纯软件解码器，
+  编进默认构建会实打实地撑大产物，而默认路径并不需要它；
+  ② **CI 已经证明软件路径可用** —— 软件 AV1 解码在 CI 上跑得通，所以
+  「默认 OFF」不等于「不测软件路径」，不需要用默认开关来换取覆盖率。
+  开启后得到的是**真实的软件 AV1 解码**（vendored
+  `src/third_party/dav1d/`）；注意 dav1d 只有**解码器** —— 仓库里**没有**
+  捆绑任何 AV1 软件**编码器**，AV1 的软件**编码**路径仍是合成 stub。
+
+- **V5 — the per-feature configuration owner headers（`1.4.x` Lane V，
+  公共表面 additive，行为零改变）**
+  （v1-4x-parallel-enablement）。
+  新增四个**归属头**，把各特性的配置键从 `engine.hpp` 搬出去：
+  `src/engine/include/nimrtc/engine/redundancy_config.hpp`、
+  `fec_config.hpp`、`simulcast_config.hpp`、`svc_config.hpp`。
+
+  **动机**：Track R（R1–R7）是**串行**跑完的，但计划从未禁止并行 ——
+  计划的写集表（§4）第一行就是 `engine.hpp → R1–R6`，七片的实际写集
+  也全部列了它，于是**每片都在同一个头文件上相遇**。切片规格自己写着
+  「*计划没有规定 R2 与 R4 的先后 —— 但它们在两个文件上重叠，所以
+  必须串行*」—— 那是**工程事实**，不是计划约束。
+
+  **做法**：`EngineConfig` **继承**四个归属头的 keys 结构
+  （`RedundancyConfigKeys` / `FecConfigKeys` / `SimulcastConfigKeys` /
+  `SvcConfigKeys`），因此 `cfg.fec_scheme_name = ...`、
+  `cfg.simulcast_enabled = true` 等写法**逐字节不变** —— 字段名、类型、
+  默认值、顺序全部保持。变的只是**声明在哪个头文件里**，而这正是让
+  后续切片的写集**可以不相交**的关键：改 FEC 配置的切片改
+  `fec_config.hpp`，**不必**再写 `engine.hpp`。
+
+  **公共表面 additive**（ADR-015）：字段名一个没改、一个没删，**不升
+  API 版本**；公共头计数 205 → 209（四个新归属头），
+  `docs/api/public_headers.manifest` 与
+  `tests/test_api_classification.cpp` 的基线同步更新。
+
+  **行为零改变**：扁平键仍是**唯一可写副本**（`FecConfig` 等分组视图是
+  **派生只读**视图）—— 两个真源会漂移，那正是本次重构要消除的失效
+  模式。`tools/dump_stats_fields.py` 派生的统计字段表（179 个字段）
+  **一字未变**：本片**不下沉统计字段**（那要动 CI 门禁的花括号配对
+  逻辑，且 `VideoEncodingStats` 是 R3 建 / R4、R5 扩，按片拆会**重新
+  制造**写集冲突 —— 那是独立的后续项）。
+
 - **Track R (R1–R7) is delivered into `main` (`version/v7`, tag
   `plan-1796184654851/v7`, 2026-12-03).**  The eight Track R slices —
   R1 redundancy seam, R2 ULPFEC/FlexFEC, R3 layering model, R4 simulcast,
@@ -359,6 +405,24 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   无 layer-info 的单层流按 base 处理（今天的行为，SVC 统计保持空）。
 
 ### Fixed
+
+- **`tools/check_v14x_plan_status.py` 的探针只看已跟踪的文件，看不见一片
+  切片自己新建的文件。**
+  探针用 `git grep` 搜索，而 `git grep` **只搜索已跟踪的文件** —— 一片
+  切片的新文件在提交之前都是 untracked 的。于是「这个东西落地了吗」
+  这一问，在**整片生命周期里**都答「没有」：V5 的探针行直到提交之后
+  才会变绿。
+
+  也就是说，探针报告的是**提交**，不是**工作** —— 而它本该在切片
+  **进行中**就给出真答案，好让切片知道自己有没有做完。
+
+  探针现在**同时扫描 untracked 文件**（`git ls-files --others
+  --exclude-standard`），并按与 `git grep` 相同的 scope 规则过滤，
+  正则与匹配逻辑完全一致。
+
+  这条修复本身是被 **V5 的落地逼出来的**：V5 新增四个归属头，探针的
+  `present` 行因此一直报 STALE —— 直到有人注意到「文件确实在那里，
+  只是还没被跟踪」。
 
 - **On Windows the cert pair was published through a window in which it
   did not exist (2026-12-02).**

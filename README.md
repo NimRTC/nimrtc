@@ -844,7 +844,7 @@ test suite runs on, on every leg.
 | `NIMRTC_PLUGINS_DXVA` | OFF | Microsoft DXVA/MF (Windows) |
 | `NIMRTC_PLUGINS_VAAPI` | OFF | Linux VA-API |
 | `NIMRTC_PLUGINS_OPENH264` | OFF | OpenH264 **software** H.264 encoder + decoder — the real software codec (vendored `src/third_party/openh264/`); without it the H.264 path falls back to the synthetic stub |
-| `NIMRTC_PLUGINS_DAV1D` | OFF | dav1d **software** AV1 **decoder** (vendored `src/third_party/dav1d/`) — there is no bundled AV1 software *encoder* |
+| `NIMRTC_PLUGINS_DAV1D` | **OFF** (default) | dav1d **software** AV1 **decoder** (vendored `src/third_party/dav1d/`) — there is no bundled AV1 software *encoder* |
 | `NIMRTC_VENDORED_LIBYUV` | **ON** | The vendored libyuv SIMD scaler; with it off the module still compiles and the scaler reports "unavailable" |
 
 > Per-module `NIMRTC_MODULE_*` switches (RTP, SDP, JB, JB_STRATEGY, BWE, AUDIO3A, ICE, SRTP,

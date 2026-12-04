@@ -219,7 +219,7 @@
         }
       ],
       "integrationTestDir": "tests/version/v8",
-      "status": "in_progress",
+      "status": "integrated",
       "baseCommit": "6fb91168398c47306c9732ba5e6b48f7a01580b9"
     }
   ],

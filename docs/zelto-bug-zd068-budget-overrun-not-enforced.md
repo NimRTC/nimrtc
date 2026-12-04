@@ -4,6 +4,10 @@
 > 发现时间：2026-12-02
 > 发现场景：nimrtc-zelto，Track R wave 3 的 R4 切片（`r4-simulcast-negotiation`）
 > 严重度：中高 —— 预算**本该**是成本闸门，实际成了事后通知
+>
+> **汇总入口**：[`docs/zelto-defects-index.md`](./zelto-defects-index.md)（中文）
+> / [`docs/zelto-defects-index.en.md`](./zelto-defects-index.en.md)（English）——
+> 四条缺陷的索引、横向汇总与优先级建议。
 
 ## 现象
 

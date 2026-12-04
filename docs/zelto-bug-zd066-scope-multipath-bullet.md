@@ -7,6 +7,10 @@
 > **发现场景**：NimRTC 切片 `r1-redundancy-seam` 的 `--refreeze` 反复被「规格提到 X，但它不在写集里」拦下
 > **性质**：**工具缺陷（静默缩小授权边界）**，非规格问题、非用法错误
 > **影响等级**：中高 —— 报错信息把矛头指向**规格**而不是解析器，人会被引去改一份**正确的**规格
+>
+> **汇总入口**：[`docs/zelto-defects-index.md`](./zelto-defects-index.md)（中文）
+> / [`docs/zelto-defects-index.en.md`](./zelto-defects-index.en.md)（English）——
+> 四条缺陷的索引、横向汇总与优先级建议。
 
 ---
 

@@ -5,6 +5,10 @@
 **严重度**：中（会浪费一次 agent 轮次 + 一次人工往返；不损坏产物）
 **类别**：准入层与运行时守卫不一致 / 保护域与项目策略冲突
 
+> **汇总入口**：[`docs/zelto-defects-index.md`](./zelto-defects-index.md)（中文）
+> / [`docs/zelto-defects-index.en.md`](./zelto-defects-index.en.md)（English）——
+> 四条缺陷的索引、横向汇总与优先级建议。
+
 ---
 
 ## 一句话

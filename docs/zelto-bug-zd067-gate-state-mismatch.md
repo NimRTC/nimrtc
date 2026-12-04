@@ -4,6 +4,10 @@
 > 发现时间：2026-12-02
 > 发现场景：nimrtc-zelto，Track R Wave 1 的 R3 切片（`r3-layering-model`）
 > 严重度：中 —— 不影响代码正确性，但会让「门禁通过」这件事在追溯链里对不上
+>
+> **汇总入口**：[`docs/zelto-defects-index.md`](./zelto-defects-index.md)（中文）
+> / [`docs/zelto-defects-index.en.md`](./zelto-defects-index.en.md)（English）——
+> 四条缺陷的索引、横向汇总与优先级建议。
 
 ## 现象
 

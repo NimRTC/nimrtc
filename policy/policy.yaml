@@ -51,6 +51,16 @@ rules:
     basis: "policy.yaml#allow-write-5"
     reason: "Source directory — agents may write"
 
+  # ⚠️ 这条规则**永远不会生效**（ZD-069 报告的附带发现）。
+  # `scripts/**` 在 zelto 内核的 `PROTECTED_PATTERNS` 里，而保护域的优先级
+  # 高于项目规则 —— 所以这条 allow 永远轮不到执行。
+  # 留着它比删掉它**更糟**：它让项目作者以为 `scripts/` 可写。
+  # 删掉它会改变本文件的**语义**（从「误以为可写」变成「明确不可写」），
+  # 而 `policy/` 属于保护域（L7），改它要走 policy 变更流程。
+  # Zelto 侧正在做「检测并报告被保护域遮蔽的规则」
+  # （src/core/policy/shadowed-rules.ts，接在 `zelto check` 上）——
+  # 在那条修法发布之前，这里用注释把事实写明。
+  # 详见 docs/zelto-defects-index.md §2 P2。
   - id: allow-write-6
     match:
       path: "scripts/**"
@@ -133,6 +143,11 @@ rules:
     action: allow
     basis: "policy.yaml#allow-write-root-build-manifest"
     reason: "Root build manifest — agents may register new build options and submodules"
+  - id: allow-write-readme
+    match: { path: "README.md", operation: "write" }
+    action: allow
+    basis: "policy.yaml#allow-write-readme"
+
 
 
 

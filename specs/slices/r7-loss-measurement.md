@@ -48,12 +48,11 @@
 > - 只读 `scripts/test_stage_dtls_certs.py` —— 不由本片修改
 > - 只读 `docs/plan/remote-desktop-plan.md` —— M3 开口的出处，本片**不改**它
 > - 只读 `tools/check_v14x_plan_status.py` —— 自检纪律的**参照**，本片不改它
-
 ## 范围
 
 - `docs/benchmarks/v1.4x-loss-layers.md`（**产物**：三基线并排的测量报告）
-- `scripts/measure_loss_layers.py`（测量脚本：跑三个配置、收集指标、生成产物）
-- `scripts/test_measure_loss_layers.py`（脚本的**自检**（synthetic corpus））
+- `tools/measure_loss_layers.py`（测量脚本：跑三个配置、收集指标、生成产物）
+- `tools/test_measure_loss_layers.py`（脚本的**自检**（synthetic corpus））
 - `src/engine/include/nimrtc/engine/engine.hpp`（additive：测量所需的配置键，若需要）
 - `tests/CMakeLists.txt`（构建接线，若需要）
 - `tests/test_r7_measurement.py`（若指标以 C++ 侧断言更稳，则加这一条）
@@ -141,7 +140,7 @@
 4. 产物**可重新推导**：
    验证方式：产物里给出跑它的命令 + commit + 环境。
 5. 测量脚本有**自检**，且合成数据上判据**两个方向**都正确：
-   验证方式：`python scripts/test_measure_loss_layers.py` 绿。
+   验证方式：`python tools/test_measure_loss_layers.py` 绿。
 
 ## Checklists
 

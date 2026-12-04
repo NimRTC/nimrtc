@@ -9,8 +9,18 @@
 来源：只读 `docs/plan/v1.4x-loss-layers-plan.md` §2 R1、§4 writeset、§5 R1 DoD。
 本片是 `v1.4.0` tag 之后的 R-track 的第一片，owner 已授权在当前 1.4 代码上提前开工
 （2026-12-02），但**不碰** v1.4 正在进行的修复 —— 只读 `cmake/NimRTCStageCerts.cmake`、
-只读 `scripts/test_stage_dtls_certs.py`、只读 `CHANGELOG.md` 的既有段落，
-不由本片修改；版本分支从干净的 `main` HEAD `d95e44d1` 建出。
+只读 `scripts/test_stage_dtls_certs.py`，不由本片修改；版本分支从干净的
+`main` HEAD `d95e44d1` 建出。
+
+> **补充（2026-12-02，门禁阻塞的裁决）**：ADR-015 要求新增公共头时同步更新
+> API 清单与变更记录，本片因此把 `CHANGELOG.md`、
+> `docs/api/public_headers.manifest`、`tests/test_api_classification.cpp`
+> 纳入写集。
+>
+> 仍然只读的两个在途文件（分开成条，避免只读作用域扩散）：
+>
+> - 只读 `cmake/NimRTCStageCerts.cmake` —— 不由本片修改
+> - 只读 `scripts/test_stage_dtls_certs.py` —— 不由本片修改
 
 ## Summary
 
@@ -31,7 +41,7 @@
 - **不做** FEC（R2）：本片只交付 RED 与冗余缝；ULPFEC/FlexFEC 是 R2。
 - **不做** 分层（R3–R6）：本片不引入 encoding list / simulcast / SVC。
 - **不做** 公共头破坏性改动：`engine.hpp` 上的新键只能是 additive（默认 0/false）。
-- **不做** v1.4 在途文件（已在上文标为只读）：本片不修改这些工作树文件。
+- **不做** v1.4 在途文件（见上文补充裁决）：本片不修改这些工作树文件。
 
 ## 范围
 
@@ -40,9 +50,15 @@
 - `src/modules/sdp/**`（RED rtpmap/fmtp 写出与解析）
 - `src/engine/src/engine_transport.cpp`（associated-PT 入站 demux）
 - `src/engine/include/nimrtc/engine/engine.hpp`（additive 配置键，默认关闭）
-- `src/engine/CMakeLists.txt`、`tests/CMakeLists.txt`（构建接线）
-- `tests/test_r1_redundancy.cpp`、`tests/test_r1_redundancy_engine.cpp`（模块/引擎测试，由 Q3-a 决定新增）
-- `tests/acceptance/v1-4x-r1-redundancy/**`（切片验收）
+- `src/engine/CMakeLists.txt`（构建接线）
+- `tests/CMakeLists.txt`（构建接线）
+- `tests/test_r1_redundancy.cpp`（模块格式测试，由 Q3-a 决定新增）
+- `tests/test_r1_redundancy_engine.cpp`（引擎测试，由 Q3-a 决定新增）
+- `docs/api/public_headers.manifest`（ADR-015：新增公共头的清单同步）
+- `tests/test_api_classification.cpp`（ADR-015：新增公共头的基线同步）
+- `CHANGELOG.md`（ADR-015：新增公共头的变更记录条目）
+- `tests/acceptance/v1-4x-r1-redundancy/**`（切片验收；切片记录的验收目录
+  `acceptance.dir` 对齐到此处，不新建 `tests/acceptance/r1-redundancy-seam/`）
 
 ## 设计
 
@@ -65,7 +81,7 @@ RED 缝与 RTX 一样只处理格式，不处理传输。`plugins::IRedundancyCo
   `nimrtc::redundancy`；模块**不引入** `NIMRTC_MODULE_REDUNDANCY` option，
   按 engine 强制开关接线，不扩写集到 `src/modules/CMakeLists.txt`。
 - **测试（Q3-a）**：按 rtx 模式在 `tests/` 新增 `test_r1_redundancy.cpp`
-  （模块格式测试）与 `test_r1_redundancy_engine.cpp`（引擎 round-trip + 负对照），
+  （模块格式测试）与 `tests/test_r1_redundancy_engine.cpp`（引擎 round-trip + 负对照），
   在 `tests/CMakeLists.txt` 用 `nimrtc_add_engine_test` 登记；切片验收
    `.cjs` 的 WRITE_SET 同步列入这两个文件。只读 `tools/check_engine_layering.py`
    （符号级门禁，不修改）。

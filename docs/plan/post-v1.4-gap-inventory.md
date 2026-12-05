@@ -575,7 +575,7 @@ embedded Linux aarch64 三种形态，但每一项的 DoD 都散落在各自的�
 | 7.2.1 | 正式外部安全审计 | 目前只有内部自审（ADR 系列 + `tools/` 门禁） |
 | 7.2.2 | 多链路遥操作接管框架 | `profiles/teleop.json` 存在，但接管语义未产品化 |
 | 7.2.3 | 官方 `cloudgame` profile | `docs/plan/ai-game-demo-plan.md:51` 明确「不做 `cloudgame` 官方 Profile（长期候选，未进 shipped 集合，不等它）」；`profiles/` 下现有 12 个 profile（另加 `profiles/schema/` 下 3 个 schema），**无 `cloudgame.json`** |
-| 7.2.4 | 跨版本 DoD 汇总 | 每个版本各说各的，无法回答「现在离生产还差什么」 |
+| 7.2.4 | 跨版本 DoD 汇总 | ~~每个版本各说各的，无法回答「现在离生产还差什么」~~ **✅ 已闭合（V4，2026-12-03，`version/v8`）** —— `docs/plan/production-readiness.md` 给出跨发布的「done for production」判定标准（7 条门槛）、逐发布的现状与证据路径，以及「树外不可达」一节（外部安全审计 / AMF AV1 / 国密端到端 / 双机归档 / OHOS 构建验证）。出处：`docs/plan/v1.4x-loss-layers-plan.md` §2 V4 |
 
 ---
 

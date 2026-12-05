@@ -16,7 +16,7 @@
 > **现状一句话（2026-12-03）：** 已发布的最高版本是 `v1.3.1`
 > （`docs/plan/release-status-v1.4.md`）；`v1.4.0` 的 tag 被 **held**
 > （owner 决策），Gate A 8/8 关闭、Gate B 剩一条外部依赖（双机归档）、
-> Gate C 的稳定窗口在测量中；1.4.x Track R（R1–R7）已落到 `main`，
+> Gate C 的稳定窗口**已满足**（2026-12-05 复核：7 天连续绿）；1.4.x Track R（R1–R7）已落到 `main`，
 > 但未发布。**离「对外宣称生产可用」还差**：外部安全审计、AMF AV1
 > 编码器本体（硬件）、国密 SRTP 的端到端证据（需要说 SM4-GCM 的对端）、
 > 双机归档运行（需要第二台物理主机）、OHOS 构建验证（需要宿主 SDK）——
@@ -64,7 +64,7 @@
 | **v1.2.0** | `docs/plan/v1.2-next-plan.md` §5 | ✅ 已发布（2026-11-18） | **就绪**：Track E（八项收敛）与 Track S（145 字段稳定统计面）闭合，usrsctp 退役。证据：`docs/plan/v1.2-next-plan.md` §5、`CHANGELOG.md`、`docs/api/public_headers.manifest` |
 | **v1.3.0** | `docs/plan/v1.3-plan.md` §4 | ✅ 已发布（2026-11-20） | **就绪**：Track Q 七项闭合；24 h 受损链路窗口归档（Q5）；NVENC 硬件路径端到端 PASS（Q7）；弱网响应曲线工件提交。证据：`docs/plan/v1.3-plan.md` §4、`docs/benchmarks/remote_desktop_weaknet_windows_x86_64.json`、`CHANGELOG.md` |
 | **v1.3.1** | `docs/plan/v1.3-plan.md` §9（`1.3.x` 行，Q1b） | ✅ 已发布（2026-11-24，patch） | **就绪**：Q1b（H.265 参数集断言硬件半）在 RTX 3060 / driver 616.92 上过；release 管线 line-format 缺陷修复，`.sha256` sidecar 与 `sha256sum -c` 兼容。证据：`docs/plan/v1.3-plan.md` §9、`tools/check_sha256_sidecars.py`、`CHANGELOG.md` |
-| **v1.4.0** | `docs/plan/v1.4-plan.md` §6 | 🟡 **tag held**（owner 决策，非「完成」判定） | **部分就绪**：N1–N9 + D1–D7 全部 signed + merged；Gate A（A1–A8）8/8 关闭；Gate B 两项闭合（真实设备真实 NAT 的 D7 调用、无 E/S/Q 回归），一项卡外部（双机归档，见「树外不可达」）；Gate C 的稳定窗口在测量中（预计 2026-12-08 收口）。**不是就绪断言**：v1.4.0 未发布。证据：`docs/plan/release-status-v1.4.md`、`docs/evidence/gate-b-item1-real-device-real-nat.md`、`docs/plan/v1.4-plan.md` §6 |
+| **v1.4.0** | `docs/plan/v1.4-plan.md` §6 | 🟡 **tag held**（owner 决策，非「完成」判定） | **部分就绪**：N1–N9 + D1–D7 全部 signed + merged；Gate A（A1–A8）8/8 关闭；Gate B 两项闭合（真实设备真实 NAT 的 D7 调用、无 E/S/Q 回归），一项卡外部（双机归档，见「树外不可达」）；Gate C 的稳定窗口**已满足**（2026-12-05 复核：`run_soak.py --require` 退出 0，windows 与 linux-x86_64 各 7 天连续绿）。**不是就绪断言**：v1.4.0 未发布。证据：`docs/plan/release-status-v1.4.md`、`docs/evidence/gate-b-item1-real-device-real-nat.md`、`docs/plan/v1.4-plan.md` §6 |
 | **1.4.x Track R（R1–R7）** | `docs/plan/v1.4x-loss-layers-plan.md` §5 | ✅ 已落到 `main`（version/v7），**未发布** | **就绪（对 M4 里程碑而言）**：R1 RED + 冗余接缝、R2 ULPFEC/FlexFEC、R3 流内编码列表、R4 simulcast 协商 + 层切换、R5 多编码阶梯拆分、R6 VP9 SVC 接收、R7 三基线并排测量（rtx_only / rtx_fec / rtx_fec_simulcast 不输）。证据：`docs/plan/v1.4x-loss-layers-plan.md` §10、`src/modules/redundancy`、`src/modules/fec`、`src/engine/src/video_stream_set.hpp`、`src/engine/src/video_simulcast_negotiation.hpp`、`src/engine/src/bandwidth_allocation.hpp`、`src/modules/vp9/include/nimrtc/vp9/svc.hpp`、`docs/benchmarks/v1.4x-loss-layers.md` |
 | **Lane V（V2 / V3 / V4）** | `docs/plan/v1.4x-loss-layers-plan.md` §2 | ✅ 按各自 §5 行判定 | **V2**：SVT-AV1 软编已实现，`NIMRTC_VENDORED_SVT_AV1` 默认 OFF（发行策略，非缺口）。证据：`src/modules/av1/src/svt_av1_encoder.cpp`、`docs/plan/post-v1.4-gap-inventory.md` §2.4.2。**V3**：dav1d 默认值已决（keep OFF，文档化变体，§6 V3-1）。证据：`docs/plan/v1.4x-loss-layers-plan.md` §6。**V4**：本文。证据：本文「证据索引」 |
 
@@ -74,8 +74,11 @@
   —— 它们满足判定标准的门槛 1–6（各自的「诚实注记」除外，
   v1.1/v1.2 的 7 天稳定窗口未满足是已记录的历史事实）。
 - **已到 trunk、未发布**：v1.4.0 的全部内容 + 1.4.x Track R（R1–R7）。
-- **发布决策在 owner 手里**：`v1.4.0` tag 被 held；Gate C 的稳定窗口
-  收口后才能按 `RELEASING.md` §3.3 走发布闸门。
+- **发布决策在 owner 手里**：`v1.4.0` tag 被 held。Gate C 的稳定窗口
+  **已满足**（2026-12-05 复核），`scripts/check-release-freeze.sh` 亦退出 0
+  （8 项通过，1 项 `hardware` 跳过 —— 其最新 PASS 记录在较旧的提交上，
+  在 `--final-tag` 下会变成 FAIL，所以打 tag 前需要在被 tag 的提交上补跑
+  一次硬件 e2e）。所以闸门条件齐备，剩下的不是技术问题。
 - **树内不可达（见下一节）**：外部安全审计、AMF AV1、国密端到端、
   双机归档、OHOS 构建验证 —— 这些**不是**「没排期」，是被外部条件挡住。
 
@@ -175,5 +178,5 @@
 
 ---
 
-**文档版本**：2026-12-03 初稿（V4，`version/v8` 归属，1.4.x Lane V）。
+**文档版本**：2026-12-03 初稿（V4，`version/v8` 归属，1.4.x Lane V）；2026-12-05 更新 Gate C 现状。
 **下次复核**：`v1.4.0` tag 状态变化时，或 `main` 推进 ≥ 20 个提交时。

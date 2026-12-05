@@ -216,6 +216,15 @@
           "writes": [],
           "specPath": "specs/slices/v2-svt-av1-roundtrip.md",
           "state": "draft"
+        },
+        {
+          "id": "v1-4x-parallel-enablement",
+          "module": "未指定模块",
+          "title": "v1-4x-parallel-enablement",
+          "writes": [],
+          "specPath": "specs/slices/v1-4x-parallel-enablement.md",
+          "state": "draft",
+          "note": "1.4.x Lane V wave - the parallel-enablement slice: sinks the per-feature config keys (R1/R2/R4/R6) into their owner headers and leaves engine.hpp include-only. The slice ID used to be 'v1.4x-parallel-enablement'; the dot made it unregisterable through the CLI (the slice-ID pattern allows only letters, digits, underscore and hyphen), so the spec was renamed and the slice record was created and retro-acknowledged (ADR-148)."
         }
       ],
       "integrationTestDir": "tests/version/v8",

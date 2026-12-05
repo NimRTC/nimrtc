@@ -85,7 +85,7 @@ REPAIRS = {
         ("更高不\ufffd\ufffd\ufffd）".encode("utf-8"),
          "更高不解析）".encode("utf-8")),
     ],
-    "specs/slices/v1.4x-parallel-enablement.md": [
+    "specs/slices/v1-4x-parallel-enablement.md": [
         # "**本片不<X>** —— 三个理由：" -- the sentence says the slice does
         # *not* sink the stats fields.  The section heading above it is
         # "统计字段为什么本片不动", and the same file uses "不下沉" for

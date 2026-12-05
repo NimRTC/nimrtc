@@ -1,4 +1,4 @@
-# Slice: v1.4x-parallel-enablement
+# Slice: v1-4x-parallel-enablement
 
 ## Spec
 

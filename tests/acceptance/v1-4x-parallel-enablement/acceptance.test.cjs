@@ -1,7 +1,7 @@
-// 验收测试 — 切片 v1.4x-parallel-enablement（1.4.x Lane V 使能片）
+// 验收测试 — 切片 v1-4x-parallel-enablement（1.4.x Lane V 使能片）
 //
 // 门禁②要求：每一条验收标准对应一条「真正跑起来」的用例，不能是 todo/skip。
-// 本文件把 specs/slices/v1.4x-parallel-enablement.md §验收标准 的八条判据
+// 本文件把 specs/slices/v1-4x-parallel-enablement.md §验收标准 的八条判据
 // 逐条落成真实断言。
 //
 // 验证手段有三族：

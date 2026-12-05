@@ -181,6 +181,16 @@ def damaged_files(root: pathlib.Path) -> list:
             continue
         if set(path.relative_to(root).parts) & SKIP_DIRS:
             continue
+        # A sibling build directory (`build-svt-on`, `build-dav1d-on`, ...)
+        # is build output too, not a source tree -- `.gitignore` already
+        # treats the whole `build*/` family as artifacts.  SKIP_DIRS only
+        # lists the exact name "build", so a `build-*` sibling used to be
+        # scanned: its MSVC `.tlog` / `LastTest.log` files carry arbitrary
+        # bytes, the decoder turns those into U+FFFD, and the gate then
+        # reported damage that is not in any source file.  Skip any
+        # directory whose name starts with "build".
+        if any(part.startswith("build") for part in path.relative_to(root).parts):
+            continue
         if path.suffix.lower() in BINARY_SUFFIXES:
             continue
         try:

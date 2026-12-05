@@ -770,7 +770,7 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //     stream_id, std::uint32_t max_layer)
     //
     // v1.4x V5 parallel-enablement slice
-    // (specs/slices/v1.4x-parallel-enablement.md) bump:
+    // (specs/slices/v1-4x-parallel-enablement.md) bump:
     // +4 public headers (205 -> 209) -- the per-feature configuration
     // owner headers:
     //   - engine/fec_config.hpp (FecConfigKeys + FecConfig)

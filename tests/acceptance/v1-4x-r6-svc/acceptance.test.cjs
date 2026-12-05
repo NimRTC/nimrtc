@@ -28,7 +28,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..');
 const ENGINE_HEADER = 'src/engine/include/nimrtc/engine/engine.hpp';
 // The SVC configuration keys' **owner header** (v1.4x V5 moved them out of
 // `engine.hpp`; the flat fields are unchanged, only the declaration's
-// location moved — see `specs/slices/v1.4x-parallel-enablement.md`).
+// location moved — see `specs/slices/v1-4x-parallel-enablement.md`).
 // The criterion below is about the *values and the defaults*, so it is
 // asserted where the declarations now live.
 const SVC_HEADER = 'src/engine/include/nimrtc/engine/svc_config.hpp';

@@ -41,7 +41,7 @@
  *
  * @see docs/plan/v1.4x-loss-layers-plan.md §2 V5, §3.2.1
  * @see docs/adr/ADR-015-api-stability-policy.md
- * @see specs/slices/v1.4x-parallel-enablement.md
+ * @see specs/slices/v1-4x-parallel-enablement.md
  */
 
 #ifndef NIMRTC_ENGINE_SIMULCAST_CONFIG_HPP

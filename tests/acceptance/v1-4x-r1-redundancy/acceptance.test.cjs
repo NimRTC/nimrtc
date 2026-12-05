@@ -25,7 +25,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..');
 const ENGINE_HEADER  = 'src/engine/include/nimrtc/engine/engine.hpp';
 // The RED configuration keys' **owner header** (v1.4x V5 moved them out of
 // `engine.hpp`; the flat fields are unchanged, only the declaration's
-// location moved — see `specs/slices/v1.4x-parallel-enablement.md`).
+// location moved — see `specs/slices/v1-4x-parallel-enablement.md`).
 // The criterion below is about the *value and the default*, so it is
 // asserted where the declaration now lives.
 const REDUNDANCY_HEADER = 'src/engine/include/nimrtc/engine/redundancy_config.hpp';

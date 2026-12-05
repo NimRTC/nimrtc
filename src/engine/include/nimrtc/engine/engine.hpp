@@ -157,7 +157,7 @@
 // are **derived** from those flat fields and are read-only.
 //
 // @see docs/plan/v1.4x-loss-layers-plan.md §2 V5, §3.2.1
-// @see specs/slices/v1.4x-parallel-enablement.md
+// @see specs/slices/v1-4x-parallel-enablement.md
 #include <nimrtc/engine/fec_config.hpp>          // v1.4 R2 — FEC protection
 #include <nimrtc/engine/redundancy_config.hpp>   // v1.4 R1 — RFC 2198 RED
 #include <nimrtc/engine/simulcast_config.hpp>    // v1.4 R4 — RFC 8853 simulcast

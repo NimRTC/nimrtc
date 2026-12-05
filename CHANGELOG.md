@@ -137,6 +137,32 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   This does **not** affect the held `v1.4.0` release tag — see
   `docs/plan/release-status-v1.4.md`.
 
+- **The `v1.4.0` release window (Gate C) is satisfied** (re-checked
+  2026-12-05).  The collector is the authority:
+  `python tools/run_soak.py --summary --require --expect-ref "" \
+  --expect-ancestor-of HEAD --max-window-age-days 30` exits **0** with
+  `window satisfied: 7 consecutive green days on windows, linux-x86_64`.
+  `bash scripts/check-release-freeze.sh` exits **0** with
+  `OK: 8 check(s) passed, 1 skipped`.
+
+  The **creditability** question was checked, not assumed.  The plan's
+  operational rule 2 says an unpushed `main` makes every day measured on
+  it un-creditable, because the release gate checks ancestry against the
+  *tagged* tree — and `main` was 61 commits ahead of `origin/main`.  Every
+  commit the green days were measured on was verified to be an **ancestor
+  of `origin/main`**, so the window stands.
+
+  The one **SKIP** is `hardware`: its newest PASS record is on
+  `081e1956f501` (2026-11-25), not the tree being checked.  That is an
+  honest skip under the check's own rule, and it is **not** a false pass
+  — under `--final-tag` a stale or missing hardware record is a **FAIL**, so
+  the tag cut will need a hardware run on the tagged commit.
+
+  **What is still open is not the window**: the `v1.4.0` **tag** (held by
+  owner decision), Gate B's one remaining item (the archived two-machine
+  run, which needs a second physical host), and that hardware record.
+  See `docs/plan/release-status-v1.4.md`.
+
 - **SVT-AV1 软件 AV1 编码器落地，软件 AV1 往返可复现**（v2-svt-av1-roundtrip，V2）。
   计划 §2.4.2 的 B11（软件 AV1 编码）不再是「只有 stub」：vendored
   **SVT-AV1**（v4.3.0，`src/third_party/svt-av1/`）在 `NIMRTC_VENDORED_SVT_AV1=ON`

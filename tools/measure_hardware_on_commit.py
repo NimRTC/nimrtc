@@ -63,10 +63,40 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# The submodules whose local object store the tool can read.
-# `openh264` is a partial clone upstream, so its local store may not
-# carry the pinned commit; that is reported, not hidden.
+# The submodules whose local object store the tool can read.  Two of
+# them (`openh264` and `svt-av1`) are *partial* clones upstream, so
+# their stores carry no blobs and cannot be cloned from offline; the
+# tool reports those as skipped rather than as failures, because the
+# `hw-e2e` build leaves the plugins they back switched off.
 GITLINK_PREFIX = "src/third_party"
+
+# The CMake options that switch off the plugins backed by the
+# partial-clone submodules.  `NIMRTC_PLUGINS_OPENH264` and
+# `NIMRTC_PLUGINS_DAV1D` are explicit; the SVT-AV1 software encoder is
+# gated by `NIMRTC_VENDORED_SVT_AV1`, which defaults to OFF.
+#
+# These are the *same* flags the build below passes, so the self-test's
+# claim -- "every partial-clone submodule is one the build disables" --
+# is a claim about the build this tool actually performs, not about a
+# list maintained separately.
+HW_E2E_CMAKE_FLAGS = [
+    "-DNIMRTC_BUILD_TESTS=OFF",
+    "-DNIMRTC_BUILD_EXAMPLES=ON",
+    "-DNIMRTC_PLUGINS_NVENC=ON",
+    "-DNIMRTC_PLUGINS_NVDEC=ON",
+    "-DNIMRTC_PLUGINS_OPENH264=OFF",
+    "-DNIMRTC_PLUGINS_DAV1D=OFF",
+    "-DNIMRTC_VENDORED_SVT_AV1=OFF",
+]
+
+# The submodule paths whose plugins the `hw-e2e` build leaves off.  A
+# partial-clone store for any of these can be skipped without changing
+# what the measurement measures.
+PLUGIN_DISABLED_SUBMODULES = {
+    "src/third_party/openh264/src",   # NIMRTC_PLUGINS_OPENH264=OFF
+    "src/third_party/dav1d/src",       # NIMRTC_PLUGINS_DAV1D=OFF
+    "src/third_party/svt-av1/src",     # NIMRTC_VENDORED_SVT_AV1=OFF
+}
 
 
 def _run(args, cwd=None, check=False):
@@ -82,6 +112,39 @@ def _run(args, cwd=None, check=False):
 def _local_store(path: str) -> Path:
     """The main repo's object store for the submodule at `path`."""
     return REPO_ROOT / ".git" / "modules" / path
+
+
+def _is_partial_clone(store: Path) -> bool:
+    """Whether `store` is a *partial* clone (a promisor remote).
+
+    A submodule cloned with `--filter=blob:none` holds the commits but not
+    the blobs, and fetches the missing blobs on demand from a promisor
+    remote.  Cloning **from** such a store does not work offline: the
+    clone asks the store for blobs it does not have, the store tries to
+    fetch them over the network, and the clone dies with "possible
+    repository corruption on the remote side".
+
+    Two submodules in this repo are in that state upstream (`openh264`
+    and `svt-av1`), so the failure is expected rather than a defect --
+    but it still has to be *reported* as what it is, instead of as a
+    bare "FAILED to pin" that reads like the measurement is broken.
+    """
+    if not store.is_dir():
+        return False
+    # Ask git where the git dir is, rather than assuming `HEAD` sits at
+    # the top of `store`: for a submodule under `.git/modules/` the store
+    # *is* the git dir, but for a plain checkout it is `<store>/.git`.
+    probe = _run(["git", "-C", str(store), "rev-parse", "--git-dir"])
+    if probe.returncode != 0:
+        return False
+    gitdir = Path(probe.stdout.strip())
+    if not gitdir.is_absolute():
+        gitdir = (store / gitdir).resolve()
+    if not (gitdir / "HEAD").exists():
+        return False
+    out = _run(["git", "-C", str(store), "config", "--get",
+                "remote.origin.promisor"])
+    return out.returncode == 0 and out.stdout.strip() == "true"
 
 
 def _gitlink_commits(root: Path) -> dict:
@@ -185,7 +248,8 @@ def _materialise_submodules(worktree: Path) -> dict:
     pinned = _gitlink_commits(worktree)
     status = _run(["git", "-C", str(worktree), "submodule", "status"])
 
-    report = {"redirected": redirected, "pinned": [], "failed": []}
+    report = {"redirected": redirected, "pinned": [], "failed": [],
+              "partial": []}
     for line in status.stdout.splitlines():
         if not line.strip():
             continue
@@ -198,6 +262,12 @@ def _materialise_submodules(worktree: Path) -> dict:
             continue
         if _restore_checkout(sub, want):
             report["pinned"].append(path)
+        elif _is_partial_clone(_local_store(path)):
+            # The local store is a partial clone, so it cannot serve the
+            # blobs this submodule needs.  Expected upstream, and harmless
+            # for the measurement: the `hw-e2e` build disables exactly
+            # the plugins these two back.
+            report["partial"].append(path)
         else:
             report["failed"].append(path)
     return report
@@ -257,6 +327,9 @@ def measure(commit: str, worktree: Path, config: str, keep: bool) -> int:
         report = _materialise_submodules(worktree)
         for path in report["pinned"]:
             print(f"  pinned {path}")
+        for path in report["partial"]:
+            print(f"  skipped {path} -- its local store is a partial clone "
+                  "(no blobs); the hw-e2e build disables this plugin")
         for path in report["failed"]:
             print(f"  FAILED to pin {path}")
 
@@ -271,9 +344,7 @@ def measure(commit: str, worktree: Path, config: str, keep: bool) -> int:
         result = _run([
             "cmake", "-S", ".", "-B", "build",
             "-G", "Visual Studio 17 2022", "-A", "x64",
-            "-DNIMRTC_BUILD_TESTS=OFF", "-DNIMRTC_BUILD_EXAMPLES=ON",
-            "-DNIMRTC_PLUGINS_NVENC=ON", "-DNIMRTC_PLUGINS_NVDEC=ON",
-            "-DNIMRTC_PLUGINS_OPENH264=OFF", "-DNIMRTC_PLUGINS_DAV1D=OFF",
+            *HW_E2E_CMAKE_FLAGS,
         ], cwd=worktree)
         if result.returncode != 0:
             print(result.stdout[-2000:])
@@ -378,6 +449,56 @@ def self_test() -> int:
             encoding="utf-8").splitlines()
         check(len(lines) == 2,
               "two measurements of the same commit are two records")
+
+    # 4. A *partial* clone store is recognised as such.  Two submodules
+    #    in this repo are partial clones upstream, so their stores hold
+    #    no blobs and cannot be cloned from offline.  The tool has to
+    #    tell that case apart from a genuine pin failure: the first is
+    #    expected (the `hw-e2e` build disables those plugins), the
+    #    second would mean the measurement ran on the wrong tree.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Path(tmp) / "store"
+        store.mkdir()
+        _run(["git", "-C", str(store), "init", "-q"])
+
+        check(not _is_partial_clone(store),
+              "a plain store is not reported as a partial clone")
+
+        _run(["git", "-C", str(store), "config", "remote.origin.promisor",
+              "true"])
+        check(_is_partial_clone(store),
+              "a promisor store is recognised as a partial clone")
+
+        _run(["git", "-C", str(store), "config", "--unset",
+              "remote.origin.promisor"])
+        check(not _is_partial_clone(store),
+              "clearing the promisor flag makes it a plain store again")
+
+    # 5. The real repo's stores: every partial one must be a submodule
+    #    the `hw-e2e` build switches off, so skipping it cannot change
+    #    what the measurement measures.
+    partial = {p for p in _gitlink_commits(REPO_ROOT)
+               if _is_partial_clone(_local_store(p))}
+    check(partial <= PLUGIN_DISABLED_SUBMODULES,
+          "every partial-clone submodule is one the hw-e2e build disables "
+          f"(found: {sorted(partial)})")
+
+    # 6. The disabled-submodule list and the CMake flags that justify it
+    #    are kept in step: each entry names a plugin the build really
+    #    does switch off.  A list maintained separately is a list that
+    #    drifts, and a drift here would mean a skipped submodule whose
+    #    plugin was in fact compiled in.
+    flags = " ".join(HW_E2E_CMAKE_FLAGS)
+    for path, option in (
+        ("src/third_party/openh264/src", "NIMRTC_PLUGINS_OPENH264=OFF"),
+        ("src/third_party/dav1d/src", "NIMRTC_PLUGINS_DAV1D=OFF"),
+        ("src/third_party/svt-av1/src", "NIMRTC_VENDORED_SVT_AV1=OFF"),
+    ):
+        check(path in PLUGIN_DISABLED_SUBMODULES,
+              f"{path} is listed as disabled")
+        check(option in flags,
+              f"the build really passes {option}")
 
     print(f"self-test: {failures} failure(s)")
     return 1 if failures else 0

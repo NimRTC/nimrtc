@@ -509,6 +509,46 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **`tools/measure_hardware_on_commit.py` 把「本地 store 是 partial clone」
+  报成了「FAILED to pin」，看起来像是测量工具坏了。**
+  这个工具不联网，而是把每个 submodule 从主仓库的本地 object store
+  （`.git/modules/...`）clone 出来 —— 十三个 submodule 走网络只为记
+  一条测量记录既慢又脆（没有 ssh key 的机器上干脆做不成）。
+
+  但这个办法**只对完整的 store 成立**。本仓库里 `openh264` 和
+  `svt-av1` 两个 submodule 的本地 store 是 **partial clone**
+  （`remote.origin.promisor=true`，`filter=blob:none`）：它有 commit、
+  没有 blob，缺的时候向 promisor remote 现取。从这样的 store clone
+  会反过来向它要它没有的 blob，它再去联网取，于是 clone 以
+  *possible repository corruption on the remote side* 收场。
+
+  工具把这个**预期内**的状态报成了 `FAILED to pin <path>` ——
+  一句看起来像是「测量跑在了错误的树上」的话，而实际上它既不是失败，
+  也不影响这次测量：`hw-e2e` 的构建本来就
+  `-DNIMRTC_PLUGINS_OPENH264=OFF -DNIMRTC_PLUGINS_DAV1D=OFF`，
+  这两个 plugin 在测量里是关着的。
+
+  工具现在把三件事**分开**报：`pinned`（钉好了）、`skipped`（本地
+  store 是 partial clone，说明原因）、`FAILED to pin`（真的钉不上，
+  仍然保留为失败）。判定不靠猜 `HEAD` 文件在不在 —— submodule 的
+  git dir 就是 store 本身，而普通 checkout 的 git dir 是
+  `<store>/.git`，所以改成问 git 自己（`rev-parse --git-dir`）。
+
+  「被跳过的 plugin 在这次测量里是关着的」这件事，现在由**同一份**
+  CMake flags 列表同时喂给构建和自检：构建用的
+  `HW_E2E_CMAKE_FLAGS` 里写着 `-DNIMRTC_PLUGINS_OPENH264=OFF`、
+  `-DNIMRTC_PLUGINS_DAV1D=OFF`、`-DNIMRTC_VENDORED_SVT_AV1=OFF`
+  （SVT-AV1 软件编码器是 `NIMRTC_VENDORED_SVT_AV1` 门控的，**不是**
+  plugin 开关），自检则断言这份列表与
+  `PLUGIN_DISABLED_SUBMODULES` 逐项对得上 —— 两份分开维护的清单
+  迟早会漂，而这里漂了意味着「被跳过」的 submodule 它的 plugin
+  其实编进来了。
+
+  自检用例把这个判定**双向**钉住（promisor flag 加上就是、
+  去掉就不是），并且断言**这个仓库里每一个 partial clone 的
+  submodule 都在 `hw-e2e` 构建所禁用的那批里** —— 也就是说「跳过」
+  不可能改变这次测量所测的东西。
+
 - **`RELEASING.md` 的版本提升步骤指向了一个不存在的文件，并且漏掉了
   `--final-tag` 唯一会卡住的那件事。**
   §3.2 step 9 写着「在 `CMakeLists.txt`、

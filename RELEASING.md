@@ -263,7 +263,27 @@ sections 3.5 (security audit) and 3.6 (external comms window) are skipped.
    `CODEOWNERS` owner (§16.3 DoD).
 7. Update `CHANGELOG.md`: move entries from `## [Unreleased]` into a new
    `## [X.Y.Z] - YYYY-MM-DD` heading following
-   [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+   [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  **Use
+   `tools/release_changelog.py`, not a hand edit** — it regroups the
+   entries into the canonical order and *asserts that the entry multiset
+   is unchanged*, so the release step cannot silently drop or reword an
+   entry:
+
+   ```sh
+   python tools/release_changelog.py --version X.Y.Z --date YYYY-MM-DD \
+     --status-file /path/to/status.md
+   ```
+
+   The `### Status` paragraph is a multi-line markdown block, so pass it
+   through `--status-file` rather than `--status` — a long argument is
+   awkward to thread through a shell, and `--status-file` removes the
+   question.  `--check` reports whether the file is regroupable without
+   writing anything; `--self-test` exercises the tool.
+
+   > **The `--pre-release ""` in the version bump below is the same empty
+   > -argument trap as `--expect-ref=` in the soak gate (§3.2 step 5 and
+   > `docs/plan/soak-runbook.md` §5): bash takes `--pre-release ""`, but
+   > PowerShell drops the empty string. Use the equals form.
 8. Run `python tools/check_ci.py --release` (or equivalent) to verify:
    - `reuse lint` is clean (or a documented waiver exists in `cmake/REUSE.toml`).
    - `scancode-toolkit` reports no new licence conflicts vs. `NOTICE`.

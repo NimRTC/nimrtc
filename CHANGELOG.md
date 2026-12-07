@@ -509,6 +509,55 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **`RELEASING.md` 的版本提升步骤指向了一个不存在的文件，并且漏掉了
+  `--final-tag` 唯一会卡住的那件事。**
+  §3.2 step 9 写着「在 `CMakeLists.txt`、
+  `src/core/include/nimrtc/core/version.hpp`、以及 `Doxyfile`/`docs/api/`
+  的版本横幅里提升版本」—— 但 **`version.hpp` 根本不存在**
+  （`src/core/include/nimrtc/core/` 下只有 `api_version.hpp`），而这个
+  仓库**也没有** `Doxyfile`。于是照着文档做的人会去改一个不存在的
+  文件，并且**完全不会**去动真正承载版本的那三处。
+
+  更要命的是，文档从头到尾**没有提到 `--pre-release ""`**。而
+  `NIMRTC_API_VERSION_PRE_RELEASE` 恰恰是
+  `scripts/check-release-freeze.sh --final-tag` 唯一会硬 FAIL 的版本项：
+  在最终 tag 上，标签还留在 `"dev"`，`version` 这一项就 FAIL，
+  tag 根本切不下去。真正的用法是
+
+      python tools/bump_version.py --set X.Y.Z --pre-release ""
+
+  它把标签清空，并且**同时**重写三个站点（`api_version.hpp`、
+  `CMakeLists.txt` 的 `project(nimrtc VERSION ...)`、
+  `tests/api_version_expectations.hpp`），所以三处不会漂移 ——
+  `v1.1.0` → `v1.1.1` 那次手改（`059cc29`）就是这么漂的，
+  而漂移只以四个平台构建里一个 `static_assert` 失败的形式出现，
+  报不出真正的原因。
+
+  这一步现在改用工具，并且把三个**实测出来的坑**写进了文档：
+
+  1. **工具改的是「它自己所在的那个仓库」。** `bump_version.py` 的
+     `REPO_ROOT` 是 `Path(__file__).resolve().parent.parent`，**不是**
+     当前工作目录 —— 所以在别的目录里运行它，**并不会**把那个目录
+     当成目标，它改的仍然是本仓库。想在别处演练，就必须把工具连同
+     目录一起复制过去。
+  2. **行尾被改过就会匹配失败。** 工具用锚定在 `\n` 上的正则去匹配
+     `NIMRTC_API_VERSION_PRE_RELEASE` 上方那段文档注释，所以一份
+     CRLF 的工作副本匹配不上，bump 会带着「could not locate the
+     NIMRTC_API_VERSION_PRE_RELEASE doc comment」中止。
+     `.gitattributes` 把 `*.hpp` 钉死在 `eol=lf`，正常 checkout 不会
+     触发；只有文件行尾事先被弄坏才会。
+  3. **在 PowerShell 里必须用等号写法 `--pre-release=`。**
+     PowerShell 会把**空字符串参数丢掉**，于是
+     `--pre-release ""` 在 PowerShell 下直接被 argparse 拒绝：
+     *argument --pre-release: expected one argument*；而在 bash 下
+     同一条命令是好的。等号写法在**两个 shell 里都成立**，所以文档
+     现在统一写 `--pre-release=`。
+
+  同时补上了冻结检查清单的**两张漏掉的行**：脚本跑的是**八**项
+  （`sfu` / `api` / `api-symbols` / `vendor` / `version` / `submodules` /
+  `root` / `hardware`），而文档的表格只列了六项 —— 少掉的 `vendor`
+  和 `hardware` 恰好是最后才加上的两项，也正是 tag 日最要紧的两项。
+
 - **`tools/run_hardware_e2e.py` 把「按设计就该是脏的」GmSSL submodule
   读成了「树是脏的」，于是硬件记录永远不可能通过发布冻结检查。**
   ADR-082 把 GmSSL 的 `use_srtp` 改动以**版本化补丁**的形式存放在

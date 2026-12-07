@@ -190,8 +190,14 @@ sections 3.5 (security audit) and 3.6 (external comms window) are skipped.
    | `api` | Every public header under `src/<mod>/include/nimrtc/` carries a `NIMRTC_API_STABLE` / `NIMRTC_API_UNSTABLE` marker (ADR-015). |
    | `api-symbols` | Every *symbol* at namespace scope in a public header carries a marker (ADR-015 §Decision 1). Runs the same `scripts/api_freeze_scan.js` scanner CI runs on all four platforms, so the tag cut cannot disagree with the merge gate. Skipped with a note when `node` is not on `PATH`. |
    | `version` | `NIMRTC_API_VERSION_PRE_RELEASE` tracks the release stage, and is `""` under `--final-tag` (ADR-015 Verification table). |
+   | `vendor` | Every vendored submodule SHA matches the pin recorded in `src/third_party/vendor.json`. |
    | `submodules` | Every git submodule pin sits on an upstream remote branch. The `v0.14.0-rc.1` cycle pinned `src/third_party/msquic` at a local-only commit (`a88383e`) and had to be reverted (`ef6ff11`); such a pin breaks every clone but the author's. |
    | `root` | No scratch scripts, captured logs, TLS keylogs or CTest output at the project root. |
+   | `hardware` | A real hardware-codec evidence record exists for the commit being tagged. SKIP outside a final tag (the GPU runner's record may not be readable locally), but a hard FAIL under `--final-tag`: a missing, stale, or non-PASS record means the hardware-codec claim is unproven at tag-cut time. See `RELEASING.md` §3.3 step 12. |
+
+   The eight ids, in the order the script runs them, are `sfu`, `api`,
+   `api-symbols`, `vendor`, `version`, `submodules`, `root`, `hardware`.
+   `--list` prints them; `--only sfu,api` runs a subset.
 
    Pass `--no-network` on an offline machine to skip the submodule query
    (run it at least once with network before cutting the tag).
@@ -262,10 +268,53 @@ sections 3.5 (security audit) and 3.6 (external comms window) are skipped.
    - `reuse lint` is clean (or a documented waiver exists in `cmake/REUSE.toml`).
    - `scancode-toolkit` reports no new licence conflicts vs. `NOTICE`.
    - Dependabot PRs are merged or explicitly deferred.
-9. Bump the version in:
-   - `CMakeLists.txt` (`project(NimRTC VERSION X.Y.Z ...)`)
-   - `src/core/include/nimrtc/core/version.hpp`
-   - The `Doxyfile`/`docs/api/` version banner (if present)
+9. Bump the version. **Use the tool, not a hand edit** — it rewrites every
+   site that carries the version together, so the three sites cannot drift
+   apart (the `v1.1.0` → `v1.1.1` bump `059cc29` was done by hand and the
+   drift only surfaced as a `static_assert` failure inside four platform
+   builds):
+
+   ```sh
+   python tools/bump_version.py --set X.Y.Z --pre-release=
+   ```
+
+   > **Use the `--pre-release=` equals form, with no space.** In bash,
+   > `--pre-release ""` works too, but in **PowerShell the empty string
+   > argument is dropped** and argparse fails with *"argument
+   > --pre-release: expected one argument"*. The equals form works in
+   > both shells.
+
+   The `--pre-release=` is **not optional at a final tag**. It clears
+   `NIMRTC_API_VERSION_PRE_RELEASE` in
+   `src/core/include/nimrtc/core/api_version.hpp`, and that macro is the
+   only thing `scripts/check-release-freeze.sh --final-tag` blocks on:
+   with a stage label still in place the `version` check FAILs, so the tag
+   cut cannot proceed. The cycle is `"dev"` → `"alpha.N"` → `"beta.N"` →
+   `"rc.N"` → `""` (§2.2), and `""` is the label a final tag carries.
+
+   The tool rewrites three sites: the header above (the public API
+   contract, and the source of truth), the `project(nimrtc VERSION ...)`
+   call in `CMakeLists.txt`, and the pinned expectation in
+   `tests/api_version_expectations.hpp` that the version smoke test
+   compares against. Verify with `python tools/bump_version.py --check`,
+   which runs on every push and names any site that drifted.
+
+   > **The tool targets the repo it lives in.** `bump_version.py` resolves
+   > its files relative to its own location (`REPO_ROOT` is
+   > `Path(__file__).resolve().parent.parent`), **not** relative to the
+   > current directory. Running it from another directory does not redirect
+   > it at that directory's tree — it still rewrites this repo. Copy the
+   > tool along with a scratch tree if you want to rehearse a bump
+   > somewhere else.
+
+   > **Do not hand-edit the version sites**, and do not run the bump
+   > through an editor that rewrites line endings: the tool matches the
+   > doc comment above `NIMRTC_API_VERSION_PRE_RELEASE` with a pattern
+   > anchored on `\n`, so a CRLF working copy fails to match and the bump
+   > aborts with *"could not locate the NIMRTC_API_VERSION_PRE_RELEASE
+   > doc comment"*. `.gitattributes` pins `*.hpp` to `eol=lf`, so a normal
+   > checkout is fine; the failure only appears if the file's endings were
+   > mangled beforehand.
 10. Smoke-test the example binaries: `examples/loopback-p2p` must complete a
     full ICE+DTLS+SRTP+RTP handshake against itself and exit 0.
 

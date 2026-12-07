@@ -175,4 +175,94 @@ void shutdown_bwe_scheduler(
 
 ## 实施发现
 
-（实施结束时填写）
+3 个函数已搬进 `TransportManager`，`engine_transport.cpp` 侧只剩转发桩。
+
+### 一、初稿的依赖事实修正（规格 §依赖事实 那一节的结论）
+
+初稿称「这 3 个函数用到的 `impl_` 字段只有 `feedback`」——**实测不成立**，
+规格正文里那张表（`config_` / `on_error_` / `ice_t_` / `bwe_` /
+`net_feedback_` / `xr_report_` / `scheduler_`）才是对的。
+
+关键在于：**这些是 `NimRTCEngine` 的成员，不在 `Impl` 里**。`Impl` 装的是
+引擎**自己**的状态（传输会话、DTLS/SRTP 句柄、安全状态、反馈状态），
+而 BWE 这套是引擎对象上的成员。`TransportManager` 的 pimpl 装不下它们 ——
+它没有引擎对象的引用，也不该有。
+
+结论：按 A4b2 已验证的**参数传入**模式处理 —— 引擎成员由转发桩**带参**
+传进来，`TransportManager` 不持有它们的所有权。
+
+### 二、转发桩带参
+
+三个桩的实际形态：
+
+```cpp
+void NimRTCEngine::init_bwe_scheduler() noexcept {
+    // FEC state 的生命周期在 `engine_fec_state.hpp`（引擎自己的状态，
+    // 不归协作者），所以这个桩仍是一条转发 + 一行委派。
+    detail::init_engine_fec_state(fec_, config_, fec_profile_enabled());
+    impl_->transport_manager.init_bwe_scheduler(
+        config_, on_error_, ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
+}
+
+void NimRTCEngine::feed_bwe_from_net_feedback() noexcept {
+    impl_->transport_manager.feed_bwe_from_net_feedback(net_feedback_, bwe_);
+}
+
+void NimRTCEngine::shutdown_bwe_scheduler() noexcept {
+    detail::shutdown_engine_fec_state(fec_);
+    impl_->transport_manager.shutdown_bwe_scheduler(
+        ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
+}
+```
+
+**A4a 草拟的无参桩（`init_bwe_scheduler()`）搬不动** —— 无参就拿不到
+`config_` / `ice_t_` / 那些 `unique_ptr` 插件槽位。所以桩必须带参，
+这与 A4b2 的会话片是同一个模式。
+
+两类槽位的传法不同，理由是**谁能改写它**：
+
+- `std::unique_ptr<plugins::IX>&` —— **按引用**传。插件的创建 / 关闭 /
+  `reset` 都发生在被搬走的函数体里，必须能改写引擎自己那份。
+- `plugins::IICETransport* ice` —— **按指针值**传。`init_bwe_scheduler` 与
+  `shutdown_bwe_scheduler` 都只读它（`set_bwe` / `set_scheduler`），
+  引擎的 `ice_t_` 在本片不重新赋值。
+- `const EngineConfig&` / `const EngineErrorCallback&` —— 按 const 引用传。
+
+`feed_bwe_from_net_feedback` 只碰 `feedback`（走 A4b1 的 `feedback_state()`
+窄访问器）与 `net_feedback_` / `bwe_`，所以它不需要 `config` / `on_error` /
+`ice` —— 签名比另外两个窄。
+
+### 三、插件接口头的 include 是许可的
+
+`transport_manager.hpp` 里 include 了这些插件接口头：
+
+```cpp
+#include <nimrtc/plugins/bwe.hpp>             // plugins::IBwe
+#include <nimrtc/plugins/ice_transport.hpp>   // plugins::IICETransport
+#include <nimrtc/plugins/net_feedback.hpp>    // plugins::INetFeedback
+#include <nimrtc/plugins/scheduler.hpp>       // plugins::IScheduler
+#include <nimrtc/plugins/xr_report.hpp>       // plugins::IXrReport
+```
+
+这些是**纯接口**头 —— 它们只声明抽象基类，不含任何具体后端类型，
+所以**不违反 ADR-025**「header 不含具体后端类型」。这跟
+`ice::IceTransport` / `DtlsSessionWolfSSL` / libsrtp 那类具体后端是两回事：
+具体后端连**前置声明**都不许出现在 header 里，接口头则随便 include。
+
+这条界线值得写下来，因为它是本片唯一一处「include 了模块的头」——
+守则 `tools/check_engine_layering.py` 的 `ALWAYS_ALLOWED` 里含 `plugins`，
+正是为了让这批纯接口头合法。
+
+### 四、noexcept 纪律
+
+三个方法在 header 与 `.cpp` 两侧都统一标了 `noexcept`。
+
+**两侧必须一致**：MSVC 对「声明与定义不一致」的 `noexcept` 报
+**C2382**（`'x' : overriding function is noexcept` 系列的同类诊断）——
+声明带 `noexcept` 而定义不带（或反过来），编译就断。所以这不是风格偏好，
+是**编译期硬约束**。
+
+标 `noexcept` 的理由是这些方法由引擎的 `noexcept` 成员调用：
+`noexcept` 函数里调用可能抛异常的函数会直接 `std::terminate`，
+所以协作类这一侧必须自己兜住，不让异常逃出去。
+

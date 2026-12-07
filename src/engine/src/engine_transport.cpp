@@ -25,45 +25,11 @@ namespace nimrtc::engine {
 
 
 void NimRTCEngine::init_bwe_scheduler() noexcept {
-    // v1.4 R2 — FEC state.  Allocated at open, next to the scheduler the
-    // FEC drain observes.  The scheme is resolved through the seam: an
-    // explicit name wins; otherwise the whitelisted profiles fall back to
-    // the seam's default scheme.  The FEC payload type is derived from
-    // the session's dynamic payload types (video, the RTX retransmission
-    // type, audio, DTMF) — both ends compute it identically.
-    if (fec_ == nullptr) {
-        fec_ = new detail::FecState(config_.fec_overhead_percent);
-        const plugins::IRedundancyCodec* codec = nullptr;
-        if (!config_.fec_scheme_name.empty()) {
-            const plugins::IRedundancyCodecFactory* factory =
-                plugins::resolve_redundancy_codec(config_.fec_scheme_name);
-            codec = factory != nullptr ? factory->create() : nullptr;
-        } else if (fec_profile_enabled()) {
-            codec = plugins::resolve_default_fec_codec();
-        }
-        fec_->set_codec(codec);
-        const std::uint8_t video_pt =
-            config_.video_sender_tuning.payload_type;
-        const std::uint8_t rtx_pt =
-            config_.video_sender_tuning.rtx_payload_type != 0
-                ? config_.video_sender_tuning.rtx_payload_type
-                : static_cast<std::uint8_t>(video_pt + 1);
-        // The RED payload type is a session dynamic type too, and it must
-        // be in the taken set: the FEC payload type is derived as the
-        // lowest free dynamic type, so leaving RED out of the set lets
-        // the two collide.  On the receive side the FEC demux runs
-        // *first* (`route_inbound_rtp()`), so a RED packet arriving on
-        // a colliding type would be swallowed as a repair packet and the
-        // redundant audio would never reach the RED unwrapper.
-        //
-        // The array is sized for the four types; a zero entry (an
-        // unused type) is harmless -- `derive_fec_payload_type()` only
-        // compares against 96..127, and 0 is never in that range.
-        const std::array<std::uint8_t, 4> taken{
-            rtx_pt, config_.audio_codec.payload_type,
-            config_.dtmf_payload_type, config_.redundancy_payload_type};
-        fec_->set_video_payload_type(video_pt, taken);
-    }
+    // The FEC state is the engine's own (v1.4 R2 — FEC slice), so its
+    // lifecycle lives in `engine_fec_state.hpp`, not in the collaborator:
+    // this member stays a pure forwarding stub, which is the A4b3
+    // invariant (at most three lines of body, all of it delegation).
+    detail::init_engine_fec_state(fec_, config_, fec_profile_enabled());
     impl_->transport_manager.init_bwe_scheduler(
         config_, on_error_, ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
 }
@@ -98,8 +64,7 @@ void NimRTCEngine::feed_bwe_from_net_feedback() noexcept {
 
 
 void NimRTCEngine::shutdown_bwe_scheduler() noexcept {
-    delete fec_;
-    fec_ = nullptr;
+    detail::shutdown_engine_fec_state(fec_);
     impl_->transport_manager.shutdown_bwe_scheduler(
         ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
 }

@@ -78,7 +78,7 @@
   **已满足**（2026-12-05 复核），`scripts/check-release-freeze.sh` 亦退出 0
   （**8 项全部通过，0 跳过**，2026-12-07 复核）。`hardware` 项此前是唯一的
   跳过项，原因是它的最新 PASS 记录落在较旧的提交上；现在补齐了：
-  在被 tag 的提交 `b14eb5f7` 的干净 checkout 上补跑了一次真实硬件 e2e
+  在被 tag 的提交（`d671f410`）的干净 checkout 上补跑了一次真实硬件 e2e
   （`--require-hardware`，**PASS**，`encoder=nvenc hw=True`，RTX 3060 /
   driver 616.92，`mae=0.001 r=1.0`），该检查因此报
   `[PASS] hardware — the hardware-encode evidence is a PASS on this tree`。

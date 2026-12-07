@@ -537,11 +537,14 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   自检用例把这条机制**双向**钉住，而且钉的是**增量**而不是绝对值
   —— 否则一个手头有活儿的开发者就拿不到绿的自检。
 
-  **效果**（2026-12-07）：在被 tag 的提交 `b14eb5f7` 的干净 checkout
+  **效果**（2026-12-07）：在被 tag 的提交（`d671f410`）的干净 checkout
   上补跑了一次真实硬件 e2e（`--require-hardware`，**PASS**，
   `encoder=nvenc hw=True`，RTX 3060 / driver 616.92，
   `mae=0.001 r=1.0`），`check-release-freeze.sh` 现在报
   **`[PASS] hardware`** 且 **`OK: 8 check(s) passed`（0 跳过）**。
+
+  **注意**：硬件记录是**按提交**的 —— 它必须是在**真正被 tag 的那个
+  提交**上测出来的。tip 一动，记录就要在新 tip 上重测。
 
 - **`tools/check_v14x_plan_status.py` 的探针只看已跟踪的文件，看不见一片
   切片自己新建的文件。**

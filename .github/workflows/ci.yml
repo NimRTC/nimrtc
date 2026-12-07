@@ -924,10 +924,11 @@ jobs:
   # full history to locate the slice commits (findSliceCommits) -- a
   # shallow clone makes collectSliceChanges() return an empty set and the
   # criteria go green on nothing.  Those suites now live in their own
-  # `acceptance-gates` job (below), which keeps the full history; this
-  # one keeps a shallow clone and pays for it only on the files it
-  # actually reads.
-  # ---------------------------------------------------------------------------
+  # `acceptance-gates` job (below).  Both keep the full history now: the
+  # acceptance suites need it to locate the slice commits, and the
+  # version-address check needs it to prove that the commits the
+  # addresses name are reachable from the trunk.
+   # ---------------------------------------------------------------------------
   docs:
     name: docs / markdown links
     runs-on: ubuntu-22.04
@@ -939,22 +940,27 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-          # 浅克隆足够：docs job 只读工作树里的文件，不定位历史提交。
-          # 需要历史的那个 job 是 acceptance-gates（fetch-depth: 0）。
-          fetch-depth: 1
-          # The tags ARE needed, though.  `check_version_addresses.py`
-          # asks git for `refs/tags/plan-<id>/v<n>` -- the version
-          # addresses the plan files record (ADR-110) -- and a
-          # `actions/checkout` clone carries NO tags unless they are
-          # asked for: the default is `fetch-tags: false`, and the
-          # fetch it issues is `git fetch --no-tags ...`.
+          # The history IS needed, not just the tags.
           #
-          # The step was therefore green-on-paper and red in practice:
-          # every one of the five recorded addresses was reported as
-          # "no such ref" (run 47820059763, job 146631966207,
-          # 2026-12-07).  `fetch-tags: true` fetches every tag, which
-          # is the tag set of a repository with ~5 tags -- the plan
-          # addresses and the release tags -- and costs a few seconds.
+          # `check_version_addresses.py` asks git for
+          # `refs/tags/plan-<id>/v<n>` -- the version addresses the plan
+          # files record (ADR-110) -- and a `actions/checkout` clone
+          # carries NO tags unless they are asked for: the default is
+          # `fetch-tags: false`, and the fetch it issues is
+          # `git fetch --no-tags ...`.
+          #
+          # The history is needed for the SAME check's third rule: an
+          # address names a commit, and the check asks
+          # `git merge-base --is-ancestor <commit> HEAD` to prove the
+          # trunk contains it.  In a shallow clone that question has no
+          # answer -- the ancestor is simply not in the object store --
+          # and git answers "no", so every address is reported as
+          # "not reachable from HEAD" (run 47823638332, job
+          # 146644417853, 2026-12-07).
+          #
+          # So this job keeps the FULL history, like acceptance-gates
+          # does.  The cost is a few minutes of clone, paid once.
+          fetch-depth: 0
           fetch-tags: true
 
       # PyYAML is not part of the standard library, and the merge-gate

@@ -54,6 +54,40 @@ function runNode(rel, args = []) {
     });
 }
 
+/**
+ * 跑 `ctest -R <pattern>`。
+ *
+ * `test_dtls_gmssl_use_srtp` 会 shell out 调 `gmssl sm2keygen` / `gmssl certgen`
+ * 生成 SM2 证书，所以构建出来的 gmssl CLI 必须在 PATH 上 ——
+ * 否则 ctest 报「'gmssl' 不是内部或外部命令」，而那不是代码的缺陷。
+ * 与 CI 的 gmssl-vendored 腿做法一致（把 gmssl.exe 所在目录 prepend 到 PATH）。
+ */
+function runCtest(pattern) {
+    const gmsslBins = [
+        path.join(ROOT, 'build', 'gmssl-bin', 'Debug'),
+        path.join(ROOT, 'build', 'gmssl-bin'),
+        path.join(ROOT, 'build', 'gmssl-bin', 'Release'),
+    ].filter((p) => fs.existsSync(p));
+    const env = { ...process.env };
+    if (gmsslBins.length) {
+        // Windows 的环境变量名**大小写不敏感**，但 Node 的 `env` 对象
+        // 是**大小写敏感**的普通字典。进程里真实存在的键是 `Path`
+        // （不是 `PATH`），所以直接写 `env.PATH = ...` 会造出第二个键，
+        // 而子进程看到的 PATH 仍是旧值 —— 于是 gmssl 还是找不到。
+        // 所以先按大小写不敏感找出真正的键，再改它的值。
+        const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path');
+        if (pathKey) {
+            env[pathKey] = [...gmsslBins, env[pathKey]].filter(Boolean).join(path.delimiter);
+        } else {
+            env.PATH = gmsslBins.join(path.delimiter);
+        }
+    }
+    const r = spawnSync('ctest',
+        ['--test-dir', 'build', '-C', 'Debug', '-R', pattern, '--output-on-failure'],
+        { cwd: ROOT, encoding: 'utf8', timeout: 300000, env });
+    return { status: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
+}
+
 function run(cmd, args, timeout = 300000) {
     return spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', timeout });
 }
@@ -574,10 +608,8 @@ test('判据 13：PRF 的 IV 固定为 x * 2^16，且不把 sm4_ctr_encrypt_bloc
 // ---------------------------------------------------------------------------
 
 test('判据 14/16：SRTP 的 ctest 用例全绿（V4 / V6 往返 + 篡改拒绝）', () => {
-    const r = run('ctest', ['--test-dir', 'build', '-C', 'Debug', '-R', 'srtp', '--output-on-failure']);
-    if (r.error && r.error.code === 'ENOENT') return; // 环境无 ctest → 跳过
-    const out = `${r.stdout || ''}${r.stderr || ''}`;
-    assert.equal(r.status, 0, `ctest -R srtp 失败\n${out.slice(-3000)}`);
+    const r = runCtest('srtp');
+    assert.equal(r.status, 0, `ctest -R srtp 失败\n${r.out.slice(-3000)}`);
 });
 
 test('判据 15：V5 —— nonce 构造的钉死向量通过', () => {
@@ -701,10 +733,8 @@ test('判据 20：启用时 "gmssl-sm4" 工厂被注册', () => {
 });
 
 test('判据 21：现有 AES 套件的向量测试不受影响（srtp 相关用例全绿）', () => {
-    const r = run('ctest', ['--test-dir', 'build', '-C', 'Debug', '-R', 'srtp', '--output-on-failure']);
-    if (r.error && r.error.code === 'ENOENT') return;
-    const out = `${r.stdout || ''}${r.stderr || ''}`;
-    assert.equal(r.status, 0, `ctest -R srtp 失败\n${out.slice(-3000)}`);
+    const r = runCtest('srtp');
+    assert.equal(r.status, 0, `ctest -R srtp 失败\n${r.out.slice(-3000)}`);
     // SM4-GCM 用例是否出现在 ctest 输出里，取决于当前构建腿：
     //   · 开关 OFF 的默认腿 → 不应出现；
     //   · 开关 ON 的腿 → 应出现。
@@ -716,7 +746,7 @@ test('判据 21：现有 AES 套件的向量测试不受影响（srtp 相关用�
         const mm = cache.match(/^NIMRTC_ENABLE_SRTP_SM4_GCM:BOOL=(ON|OFF)/m);
         if (mm) sm4Enabled = mm[1] === 'ON';
     }
-    const hasSm4 = /sm4gcm/i.test(out);
+    const hasSm4 = /sm4gcm/i.test(r.out);
     if (sm4Enabled) {
         assert.ok(hasSm4, '开关为 ON 的构建里 ctest 应出现 sm4gcm 用例');
     } else {

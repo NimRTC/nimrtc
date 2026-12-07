@@ -109,6 +109,15 @@ HELPER_ARCHIVES = {
          "nimrtc_vendor_openh264_decoder",
          "nimrtc_vendor_openh264_common"],
         "src/third_party/openh264/CMakeLists.txt"),
+    # ADR-013 / ADR-081: the GmSSL vendor archive.  The DTLS seam links
+    # it PRIVATE via `nimrtc_link_gmssl`, so the installed
+    # `nimrtc_dtls_seam.lib` carries the `sm3_*` / `sm4_*` / `tls_*`
+    # references and the archive has to be behind them.  The wrapper
+    # compiles upstream's sources directly (upstream ships a Makefile),
+    # so cmake/NimRTCInstall.cmake installs it.
+    "nimrtc_link_gmssl": (
+        ["nimrtc_vendor_gmssl"],
+        "src/third_party/gmssl/CMakeLists.txt"),
 }
 
 # The helper call itself: `nimrtc_link_xxx(nimrtc_yyy)`.

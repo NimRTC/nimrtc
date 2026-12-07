@@ -222,6 +222,15 @@ set(_nimrtc_vendor_names
   nimrtc_vendor_portaudio
   nimrtc_vendor_dav1d
   nimrtc_vendor_libsamplerate
+  # v1.4 (ADR-013 / ADR-081): the GmSSL vendor archive.  The DTLS seam
+  # links it PRIVATE, so a consumer that chains `nimrtc_dtls_seam` needs
+  # the `sm3_*` / `sm4_*` / `tls_*` symbols behind it.  The wrapper
+  # compiles upstream's sources directly (upstream ships a Makefile, not
+  # CMake), so cmake/NimRTCInstall.cmake installs it -- but it still has
+  # to be chained here.  `find_library()` misses it in a GMSSL-OFF build
+  # (the wrapper declares an INTERFACE stub), and a miss is simply
+  # skipped -- the same shape as every other entry on this list.
+  nimrtc_vendor_gmssl
   yuv
   SvtAv1Enc
 )

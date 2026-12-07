@@ -227,8 +227,17 @@ unset(_short)
 #     wrapper, so likewise no upstream install() rules.  Without it the
 #     bundle's `nimrtc_audio_device.lib` misses 5 externals
 #     (src_new, src_delete, src_get_name, src_process, src_set_ratio).
+#
+# `nimrtc_vendor_gmssl` is the same shape again, and was MISSING here too:
+# the wrapper in src/third_party/gmssl/CMakeLists.txt compiles upstream's
+# sources directly (upstream ships a Makefile, not CMake), so it has no
+# upstream install() rules.  The DTLS seam links it PRIVATE
+# (`nimrtc_link_gmssl`), so the installed `nimrtc_dtls_seam.lib` carries
+# `sm3_*` / `sm4_*` / `tls_*` references with nothing behind them, and a
+# downstream host linking `nimrtc::engine` from a GMSSL-enabled bundle
+# fails with LNK2019 on every one of them.
 foreach(_vtgt opus nimrtc_vendor_portaudio nimrtc_vendor_dav1d
-               nimrtc_vendor_libsamplerate)
+               nimrtc_vendor_libsamplerate nimrtc_vendor_gmssl)
   if(TARGET "${_vtgt}")
     get_target_property(_vtype "${_vtgt}" TYPE)
     if(_vtype STREQUAL "STATIC_LIBRARY")

@@ -178,12 +178,22 @@ test('判据 7-14：状态迁移；验证方式：tick 接线静态 + 机器/活
         'N3 终态必须 fail(kIceFailed, 当前 N4 reason)');
 
     // (c) 静态：每次报告附上 N3 / N8 细节（判据 13 / 14 的接线）。
+    //     v1-transport-manager-*（A4b）把「往报告上贴 N3 / N8 上下文」的
+    //     实现搬进了 `TransportManager::attach_call_state_context`
+    //     （src/engine/src/transport_manager.cpp）—— engine_transport.cpp 里
+    //     的 fire_call_state 只剩「把成品的报告交给宿主回调」这个引擎动作。
+    //     判据盯的是**报告上带着这些字段**，所以两处都要看。
     const fire = transport.slice(
         transport.indexOf('void NimRTCEngine::fire_call_state'),
         transport.indexOf('void NimRTCEngine::on_transport_recv'));
+    assert.ok(fire.includes('attach_call_state_context'),
+        'fire_call_state 必须经 attach_call_state_context 贴上 N3 / N8 上下文');
+    const attach = manager.slice(
+        manager.indexOf('void TransportManager::attach_call_state_context'),
+        manager.indexOf('void TransportManager::update_ice_send_gate'));
     for (const needle of ['restart_count', 'remaining_budget', 'terminal',
                           'path_change_reason', 'old_pair', 'new_pair']) {
-        assert.ok(fire.includes(needle), `fire_call_state 必须附上 ${needle}`);
+        assert.ok(attach.includes(needle), `fire_call_state 必须附上 ${needle}`);
     }
 
     // (d) 机器级：判据 12 —— 同状态不重复报（连续两次同观察 → 第二次不发）。

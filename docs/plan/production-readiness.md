@@ -76,9 +76,16 @@
 - **已到 trunk、未发布**：v1.4.0 的全部内容 + 1.4.x Track R（R1–R7）。
 - **发布决策在 owner 手里**：`v1.4.0` tag 被 held。Gate C 的稳定窗口
   **已满足**（2026-12-05 复核），`scripts/check-release-freeze.sh` 亦退出 0
-  （8 项通过，1 项 `hardware` 跳过 —— 其最新 PASS 记录在较旧的提交上，
-  在 `--final-tag` 下会变成 FAIL，所以打 tag 前需要在被 tag 的提交上补跑
-  一次硬件 e2e）。所以闸门条件齐备，剩下的不是技术问题。
+  （**8 项全部通过，0 跳过**，2026-12-07 复核）。`hardware` 项此前是唯一的
+  跳过项，原因是它的最新 PASS 记录落在较旧的提交上；现在补齐了：
+  在被 tag 的提交 `b14eb5f7` 的干净 checkout 上补跑了一次真实硬件 e2e
+  （`--require-hardware`，**PASS**，`encoder=nvenc hw=True`，RTX 3060 /
+  driver 616.92，`mae=0.001 r=1.0`），该检查因此报
+  `[PASS] hardware — the hardware-encode evidence is a PASS on this tree`。
+  `--final-tag` 下唯一剩下的失败是 `version`
+  （`NIMRTC_API_VERSION_PRE_RELEASE = "dev"`），那是打 tag 流程自身的
+  版本号提升步骤（`RELEASING.md` §3.2 步骤 9），不是缺陷。
+  所以闸门条件齐备，剩下的不是技术问题。
 - **树内不可达（见下一节）**：外部安全审计、AMF AV1、国密端到端、
   双机归档、OHOS 构建验证 —— 这些**不是**「没排期」，是被外部条件挡住。
 

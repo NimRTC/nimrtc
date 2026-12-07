@@ -509,6 +509,40 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **`tools/run_hardware_e2e.py` 把「按设计就该是脏的」GmSSL submodule
+  读成了「树是脏的」，于是硬件记录永远不可能通过发布冻结检查。**
+  ADR-082 把 GmSSL 的 `use_srtp` 改动以**版本化补丁**的形式存放在
+  `src/third_party/gmssl/patches/`，由 `tools/apply_gmssl_patches.py`
+  在**构建时**施加 —— 所以这个 submodule **按设计**就是脏的，而
+  `git status --porcelain` 一定会报它。
+
+  `run_hardware_e2e.py` 用这个朴素读数填它的 `git_dirty` 标志，于是
+  任何构建过 GmSSL backend 的树，其硬件记录都被标成脏 —— 而
+  `scripts/check-release-freeze.sh` 明确拒绝脏记录：
+
+      elif [ "$hw_dirty" = "yes" ]; then
+          notes="the newest PASS hardware record is on a DIRTY tree ..."
+
+  于是 `hardware` 这一项**永远过不去**，在 `--final-tag` 下还会直接
+  FAIL。这就是冻结检查一直报 `[SKIP] hardware` 的原因：最新的 PASS
+  记录在较旧的提交上，而本来能匹配的那条是脏的。
+
+  修法是**复用** `run_soak.tree_is_dirty_beyond_patches()`，而不是另写
+  一份较弱的：那份代码已经用严谨的方式回答了同一个问题 ——
+  豁免**只**在 submodule 的 diff **恰好等于**补丁集时成立（做法是
+  在一份 scratch 拷贝里反向施加补丁再比对），所以 submodule 里的
+  一行随手改动**仍然**算脏。**被抄走的规则就是会漂移的规则**，所以
+  这里调用它而不是重写它。
+
+  自检用例把这条机制**双向**钉住，而且钉的是**增量**而不是绝对值
+  —— 否则一个手头有活儿的开发者就拿不到绿的自检。
+
+  **效果**（2026-12-07）：在被 tag 的提交 `b14eb5f7` 的干净 checkout
+  上补跑了一次真实硬件 e2e（`--require-hardware`，**PASS**，
+  `encoder=nvenc hw=True`，RTX 3060 / driver 616.92，
+  `mae=0.001 r=1.0`），`check-release-freeze.sh` 现在报
+  **`[PASS] hardware`** 且 **`OK: 8 check(s) passed`（0 跳过）**。
+
 - **`tools/check_v14x_plan_status.py` 的探针只看已跟踪的文件，看不见一片
   切片自己新建的文件。**
   探针用 `git grep` 搜索，而 `git grep` **只搜索已跟踪的文件** —— 一片

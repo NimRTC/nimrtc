@@ -296,10 +296,19 @@ python tools/fetch_soak_evidence.py --days 21 --out build/soak
 python tools/run_soak.py \
   --summary --require \
   --cut-date "$(git show -s --format=%cs v1.3.0)" \
-  --expect-ref "" \
+  --expect-ref= \
   --expect-ancestor-of v1.3.0 \
   --max-window-age-days 30
 ```
+
+> **Write `--expect-ref=`, with no space.** The empty `--expect-ref` has
+> to reach the collector as an empty *argument*, and the two shells spell
+> that differently: in bash `--expect-ref ""` is fine, but in
+> **PowerShell the empty string argument is dropped** and argparse fails
+> with *"argument --expect-ref: expected one argument"*. The equals form
+> `--expect-ref=` is empty in both shells, so it is the one to write.
+> (The same applies to `tools/bump_version.py --pre-release=` — see
+> `RELEASING.md` §3.2 step 9.)
 
 Three things are checked, and all three have to hold:
 
@@ -324,10 +333,10 @@ The third one matters as much as the first: a seven-day streak says
 the window *was* green, and says nothing about *when*. A window that
 closed in March is not evidence about a release cut in November.
 
-`--expect-ref ""` disables the branch-name rule on purpose — the
-window is measured on `main`, which moves, so the branch name is not
-the right test. The ancestry rule is the right one, and it is the
-stricter of the two in the only direction that matters.
+An empty `--expect-ref` (`--expect-ref=`) disables the branch-name rule
+on purpose — the window is measured on `main`, which moves, so the
+branch name is not the right test. The ancestry rule is the right one,
+and it is the stricter of the two in the only direction that matters.
 
 ### 4.3.2 Which rule judges which release
 
@@ -467,9 +476,9 @@ Useful flags: `--platform windows` fetches one platform's half only,
 
 The summary's `--expect-ref` rule excludes a day measured on any other
 tree and lists it under "days measured on another tree". The release
-gate passes `--expect-ref ""` and relies on `--expect-ancestor-of`
-instead (§4.3.1), because the window is measured on a branch that
-moves.
+gate passes an empty `--expect-ref` (`--expect-ref=`) and relies on
+`--expect-ancestor-of` instead (§4.3.1), because the window is measured
+on a branch that moves.
 
 Run the fetch **before** every `--summary --require`: the summary only
 sees what is in `build/soak/`.

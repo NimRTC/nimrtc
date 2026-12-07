@@ -139,7 +139,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 - **The `v1.4.0` release window (Gate C) is satisfied** (re-checked
   2026-12-05).  The collector is the authority:
-  `python tools/run_soak.py --summary --require --expect-ref "" \
+  `python tools/run_soak.py --summary --require --expect-ref= \
   --expect-ancestor-of HEAD --max-window-age-days 30` exits **0** with
   `window satisfied: 7 consecutive green days on windows, linux-x86_64`.
   `bash scripts/check-release-freeze.sh` exits **0** with
@@ -508,6 +508,31 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   零代码 / 零构建改动，不改写任何既有计划的 DoD。
 
 ### Fixed
+
+- **运行手册和发布状态页给的 soak 命令，在 Windows 的 PowerShell 上
+  直接跑不起来。**
+  这两处把命令写成 `--expect-ref ""` —— 为的是让 `--expect-ref` 这个
+  值**为空**，也就是**关掉**「分支名规则」，只留「祖先规则」
+  （`--expect-ancestor-of`）。
+
+  但 bash 和 PowerShell 对「空字符串参数」的处理不一样：bash 的
+  `--expect-ref ""` 传进去的就是一个空参数，**PowerShell 会把这个
+  空参数直接丢掉**，于是 argparse 报
+  *argument --expect-ref: expected one argument*，命令**根本跑不起来**。
+
+  等号写法 `--expect-ref=` 在**两个 shell 里都是空的**，所以文档现在
+  统一写等号形式，并在旁边写清楚为什么。这和
+  `RELEASING.md` §3.2 step 9 的 `--pre-release=` 是**同一个坑** ——
+  两处都在讲「tag 日之前必须把某个可选值置空」，而两处都踩了同一个
+  shell 差异。
+
+  `tools/run_soak.py` 的等号形式已经实测：与 `--expect-ref ""`
+  解析出的是**同一个**空值（`''`），门禁照样给出
+  `window satisfied: 7 consecutive green days on windows, linux-x86_64`
+  并退出 0。
+
+  CI 里的调用**不受影响** —— `release.yml` 和 `soak.yml` 都跑在
+  `shell: bash` 下，`--expect-ref ""` 在那里是对的，所以那两处没有改。
 
 - **`tools/measure_hardware_on_commit.py` 把「本地 store 是 partial clone」
   报成了「FAILED to pin」，看起来像是测量工具坏了。**

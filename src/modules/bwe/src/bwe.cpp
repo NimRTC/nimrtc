@@ -155,7 +155,40 @@ struct Bwe::Impl {
         last_reason_    = reason;
         decrease_start_ = now;
         state_          = State::kDecrease;
+        // The decrease is a bitrate change, so it starts the interval
+        // that bounds the next one.
+        last_change_time_ = now;
         arrival_trend_.invalidate();
+    }
+
+    /// True when at least `change_interval` has passed since the last
+    /// bitrate change.
+    ///
+    /// `BweConfig::change_interval` is documented as "the minimum
+    /// interval between two consecutive bitrate changes" — *any* change,
+    /// not just the additive one.  The decrease path did not consult it:
+    /// a loss event fired the multiplicative decrease as soon as it was
+    /// latched, however recently the target had last moved.
+    ///
+    /// That matters because the loss event is edge-triggered on the loss
+    /// *rate* crossing the threshold.  A link whose loss rate crosses
+    /// the threshold and falls back — which is what a link with
+    /// occasional losses looks like — retriggers the event on every
+    /// crossing, and each one halved the rate.  At a transport-cc
+    /// cadence of 100 ms that is five halvings per second: the estimate
+    /// reached the floor in one second, and the "one decrease per loss
+    /// event" rule (RFC 8698 §5.1) did not bound it, because every
+    /// crossing *was* a new event.
+    ///
+    /// The interval check makes the rate of change of the target
+    /// bounded, which is what the configuration says it is.
+    bool may_change(core::TimePoint now) const {
+        if (!last_change_time_.has_value() || config_.change_interval.count() <= 0) {
+            return true;
+        }
+        const auto elapsed =
+            std::chrono::duration_cast<core::Milliseconds>(now - *last_change_time_);
+        return elapsed.count() >= config_.change_interval.count();
     }
 
     void on_feedback(plugins::BweFeedback feedback) {
@@ -240,7 +273,15 @@ struct Bwe::Impl {
         }
 
         // ---- Apply multiplicative decrease on loss event -------------------
-        if (loss_event_pending_) {
+        //
+        // The decrease is bounded by `change_interval`, like every other
+        // bitrate change: the configuration says "the minimum interval
+        // between two consecutive bitrate changes", and the loss event
+        // is edge-triggered on the loss *rate* crossing the threshold.
+        // A link whose loss rate crosses the threshold and falls back
+        // retriggers the event on every crossing, so without the bound
+        // the estimate could be halved several times per second.
+        if (loss_event_pending_ && may_change(feedback.timestamp)) {
             // Compute new rate and clamp.
             const std::uint32_t new_rate = static_cast<std::uint32_t>(
                 current_bps_ * config_.decrease_factor);
@@ -266,6 +307,10 @@ struct Bwe::Impl {
             // yet, so it gets the same multiplicative decrease — but it is
             // reported separately, because a delay-driven back-off and a
             // loss-driven one need different diagnoses.
+            //
+            // It is not bounded by `change_interval`: a rising delay is
+            // fresh congestion information and must be acted on when it
+            // arrives, not held back until the probe clock allows.
             const std::uint32_t new_rate = static_cast<std::uint32_t>(
                 current_bps_ * config_.decrease_factor);
             const std::uint32_t before = current_bps_;
@@ -277,6 +322,19 @@ struct Bwe::Impl {
                 bwe_debug("BWE: transport-cc delay trend, decreased to %u bps",
                          current_bps_);
             }
+        } else if (loss_event_pending_) {
+            // A loss event is pending but the target moved too recently:
+            // the event is kept pending and fires as soon as the
+            // interval has passed.  Dropping it would lose the
+            // congestion signal entirely, and applying it now would
+            // break the bound the configuration states.
+            bwe_debug("BWE: loss event deferred (the target moved %d ms ago)",
+                     last_change_time_.has_value()
+                         ? static_cast<int>(std::chrono::duration_cast<
+                               core::Milliseconds>(feedback.timestamp -
+                                                   *last_change_time_)
+                                                 .count())
+                         : 0);
         } else {
             // ---- No loss event: cooldown check + additive increase ---------
             //

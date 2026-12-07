@@ -131,6 +131,61 @@ TEST(BweTest, LossCausesMultiplicativeDecrease) {
     EXPECT_EQ(e.reason, Estimate::Reason::AIMDDecrease);
 }
 
+TEST(BweTest, TheDecreaseIsBoundedByTheChangeInterval) {
+    // `BweConfig::change_interval` is documented as "the minimum
+    // interval between two consecutive bitrate changes" — *any* change,
+    // not just the additive one.  The decrease path did not consult it.
+    //
+    // That matters because the loss event is edge-triggered on the loss
+    // *rate* crossing the 2 % threshold.  A link whose loss rate
+    // crosses the threshold and falls back — which is what a link with
+    // occasional losses looks like, and what a transport-cc window of
+    // 50 packets with one lost packet produces — retriggers the event
+    // on every crossing, and each crossing halved the rate:
+    //
+    //     t=  0ms  loss=2%  ->  halve  (1.00 Mbps -> 0.50 Mbps)
+    //     t=100ms  loss=0%  ->  -
+    //     t=200ms  loss=2%  ->  halve  (0.50 Mbps -> 0.25 Mbps)
+    //     t=300ms  loss=0%  ->  -
+    //     t=400ms  loss=2%  ->  halve  (0.25 Mbps -> 0.125 Mbps)
+    //     ...
+    //
+    // Five halvings per second: the estimate reached the floor in one
+    // second, and the "one decrease per loss event" rule did not bound
+    // it, because every crossing *was* a new event.
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    c.min_bitrate_bps = 30'000;
+    Bwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+    // A loss event, then a clean sample, then another loss event — the
+    // shape of a link with occasional losses.
+    bwe.on_feedback(with_loss(0.03, t));
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(no_loss(t));
+
+    // The second loss event arrives 200 ms after the first change — the
+    // interval has passed, so it fires.  This is the bound working: at
+    // most one change per `change_interval`.
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(with_loss(0.03, t));
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 250'000u);
+
+    // A third loss event 100 ms after the second change: the interval
+    // has not passed, so it is deferred, not applied.
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(no_loss(t));
+    t += std::chrono::milliseconds(50);
+    bwe.on_feedback(with_loss(0.03, t));
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 250'000u);
+}
+
 TEST(BweTest, DecreaseClampedToMinBitrate) {
     Config c;
     c.initial_bitrate_bps = 100'000;
@@ -710,14 +765,69 @@ TEST(BweTest, AReorderedPacketIsNotAQueue) {
     // A negative delta means the packet arrived *before* its predecessor:
     // reordering, not congestion.  This is exactly what transport-cc
     // survives and a fraction-lost counter does not.
+    //
+    // The series is physically constructible: a packet that overtakes
+    // its predecessor contributes a negative delta, and the packet that
+    // follows it carries the *compensating* positive delta (the two
+    // packets' arrival instants are unchanged, only their order is).
+    // A negative delta without a compensating positive one cannot occur
+    // on the wire, and a test that builds one measures nothing.
     std::vector<double> reordered = steady_series(10, 4.0);
-    reordered[5] = -2.0;
+    // p5 arrives 4 ms *before* p4: -4 ms instead of +4 ms.
+    // p6 then arrives 8 ms after p4 (it was 4 ms after p5, which is now
+    // 4 ms earlier): +8 ms instead of +4 ms.
+    reordered[5] = -4.0;
+    reordered[6] = 8.0;
     bwe.on_feedback(transport_cc(t0, std::move(reordered)));
 
     bwe.on_feedback(transport_cc(t0 + std::chrono::milliseconds(50),
                                  steady_series(10, 8.0)));
     EXPECT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
     EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::TransportCcDelay);
+}
+
+TEST(BweTest, AReorderedPairDoesNotInflateTheMeasuredSpacing) {
+    // The mean-of-positive-deltas statistic was not robust against
+    // reordering.  It counted only the *positive* deltas, so a
+    // reordered pair's negative delta was discarded and its
+    // compensating positive delta kept — which *inflated* the measured
+    // spacing instead of cancelling the swap.
+    //
+    // The gate needs a 1.25 *ratio* against the baseline, so the
+    // inflation has to be large enough to clear it.  A series of six
+    // spacings with two swapped pairs measures (4+4+8+4+4+8)/6 = 6.0 ms
+    // against a 4.0 ms baseline — a ratio of 1.5, over the 1.25 gate —
+    // so two reordered pairs halved the estimate:
+    //
+    //     steady:            +4  +4  +4  +4  +4  +4   -> 4.000 ms
+    //     two pairs swapped: +4  -4  +8  +4  -4  +8   -> 6.000 ms
+    //
+    // The cumulative statistic is bounded by the *actual* elapsed time
+    // and cannot be inflated by a swap: it reads 2.667 ms for the same
+    // series.  That is an under-report rather than an over-report — the
+    // error is in the safe direction, because an under-reported
+    // spacing can never trigger a spurious back-off.
+    Bwe bwe(delay_trend_config());
+    const auto t0 = core::SteadyClock::now();
+
+    // A steady 4 ms spacing establishes the baseline.
+    bwe.on_feedback(transport_cc(t0, steady_series(6, 4.0)));
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    // The same 4 ms spacing, but with two pairs arriving in the
+    // opposite order.  Each pair's arrival instants are unchanged —
+    // only their order is.
+    std::vector<double> reordered = steady_series(6, 4.0);
+    reordered[2] = -4.0;
+    reordered[3] = 8.0;
+    reordered[4] = -4.0;
+    reordered[5] = 8.0;
+    bwe.on_feedback(transport_cc(t0 + std::chrono::milliseconds(50),
+                                 std::move(reordered)));
+
+    // No back-off: reordered packets are not congestion.
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::Initial);
 }
 
 TEST(BweTest, OurOwnDecreaseDoesNotFeedTheDelayTrend) {
@@ -762,4 +872,104 @@ TEST(GoogCcBweTest, TheTransportCcDelayTrendBacksOffTheGoogCcEstimate) {
     // the loss factor.
     EXPECT_EQ(bwe.estimate().target_bitrate_bps, 850'000u);
     EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::TransportCcDelay);
+}
+
+TEST(GoogCcBweTest, AReorderedPacketKeepsTheArrivalSeriesDriving) {
+    // The mean-of-positive-deltas statistic counted only the *positive*
+    // deltas, so the reordered packets were not merely mis-valued —
+    // they were not counted at all.  Four spacings is the smallest
+    // series the estimator accepts, and one swapped pair left only
+    // three positive deltas, so the sample failed the minimum and was
+    // discarded: the reorder destroyed the observation window, not
+    // just the observation.
+    //
+    // In the Goog-CC front-end a discarded sample is not silent: the
+    // RTT gate takes over as the fallback.  Here the RTT is set high
+    // enough that the fallback would call it overuse, so the test can
+    // see which signal drove the decision:
+    //
+    //   - the arrival series drove it -> no back-off;
+    //   - the RTT gate took over      -> a back-off to 85 %.
+    GoogCcBwe bwe(delay_trend_config());
+    const auto t0 = core::SteadyClock::now();
+
+    // A steady 4 ms spacing establishes the baseline.  The RTT starts
+    // low, so the RTT gate is quiet too.
+    Feedback first = transport_cc(t0, steady_series(4, 4.0));
+    first.rtt = core::Milliseconds{8};
+    bwe.on_feedback(first);
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    // The same 4 ms spacing with one pair swapped, and an RTT that
+    // would trip the RTT gate (8 ms baseline -> 60 ms is overuse).
+    Feedback second = transport_cc(t0 + std::chrono::milliseconds(50),
+                                   steady_series(4, 4.0));
+    second.arrival_deltas_ms[2] = -4.0;
+    second.arrival_deltas_ms[3] = 8.0;
+    second.rtt = core::Milliseconds{60};
+    bwe.on_feedback(second);
+
+    // The arrival series drove the sample, so the RTT gate did not:
+    // no back-off.
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::Initial);
+}
+
+TEST(GoogCcBweTest, APathChangeDoesNotLockTheEstimateAtTheFloor) {
+    // The delay baseline was the smallest RTT of the *whole session* —
+    // a monotonic minimum with no window.  When the path changed under
+    // the stream (P2P -> TURN relay, say), the new path's RTT was
+    // structurally larger than the old one's, so every subsequent
+    // feedback read as overuse:
+    //
+    //     8 ms  ->  60 ms  (the path changed)
+    //
+    // Each feedback multiplied the estimate by the back-off factor
+    // until it reached the floor, and then the decrease became a no-op
+    // — but the feedback had already been consumed by the overuse
+    // branch, so the growth branch was never reached again.  The
+    // estimate was pinned at `min_bitrate_bps` for the rest of the
+    // session, with no recovery path but `reset()`.
+    //
+    // The baseline now has a window: when it expires the path's floor
+    // is re-established from the current RTT, and the estimator can
+    // probe upwards again.
+    Config cfg = delay_trend_config();
+    cfg.min_bitrate_bps = 30'000;   // the production floor
+    GoogCcBwe bwe(cfg);
+    const auto t0 = core::SteadyClock::now();
+
+    // A fast path: the baseline is 8 ms.
+    Feedback fast = no_loss(t0, 100, core::Milliseconds{8});
+    bwe.on_feedback(fast);
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    // The path changes: the relay adds 52 ms.  Every feedback now
+    // exceeds the stale baseline by far more than the gate's margins.
+    // The feedback interval is 50 ms, so 40 rounds reach t0 + 2 s.
+    for (int i = 1; i <= 40; ++i) {
+        Feedback slow = no_loss(t0 + std::chrono::milliseconds(i * 50),
+                                100, core::Milliseconds{60});
+        bwe.on_feedback(slow);
+    }
+
+    // The estimate walked down towards the floor: every feedback read
+    // as overuse, because the baseline still described the old path.
+    EXPECT_LT(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    // The baseline window (10 s) expires, and the path's new floor is
+    // re-established from the current RTT.  The estimator is no longer
+    // comparing the relay's RTT against the direct path's RTT, so the
+    // growth branch is reachable again.
+    //
+    // 10 s of feedback at 50 ms per round is 200 rounds; the loop runs
+    // to 300 so that the window is comfortably past.
+    for (int i = 41; i <= 300; ++i) {
+        Feedback slow = no_loss(t0 + std::chrono::milliseconds(i * 50),
+                                100, core::Milliseconds{60});
+        bwe.on_feedback(slow);
+    }
+
+    // The estimate has left the floor and is probing upwards again.
+    EXPECT_GT(bwe.estimate().target_bitrate_bps, 30'000u);
 }

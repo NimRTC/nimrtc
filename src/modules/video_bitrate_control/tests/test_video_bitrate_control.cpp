@@ -351,6 +351,45 @@ TEST(ControllerTest, TheMaxStepBoundsOneMove) {
     EXPECT_EQ(t.controller().stats().level_index, 1u);
 }
 
+TEST(ControllerTest, TheMaxStepDoesNotOvershootTheTargetLevel) {
+    // The maximum step per interval bounds *how far* the ladder may
+    // move, not *how far past the target* it may go.
+    //
+    // The ladder is ordered best-first, so a *smaller* index is a
+    // better rung.  The branch that moves the index *down* (towards a
+    // better rung) ignored the target entirely: it always stepped a
+    // full `max_step` from the current index.  With a target one rung
+    // better and a `max_steps_per_interval` of 2, the ladder climbed two
+    // rungs — past the target — and every decision after it (the
+    // keyframe-cost budget above all) was made for the rung it had
+    // *skipped*.
+    //
+    // The ladder is 2M, 1M, 800k, 400k, 200k, best first.
+    VideoBitrateControllerConfig cfg = simple_config();
+    cfg.max_steps_per_interval = 2;
+    TestController t(cfg);
+
+    // A budget of 150k affords nothing, so the ladder walks all the way
+    // down to the worst rung (4).  With the step limit of 2 it takes
+    // two rounds to get there.
+    t.controller().on_bandwidth_estimate(150'000);
+    t.controller().on_bandwidth_estimate(150'000);
+    ASSERT_EQ(t.controller().stats().level_index, 4u);
+
+    // Now the link recovers to 400k, which affords rung 3 — one rung
+    // better than where the ladder is.  The step limit allows two
+    // rungs, so the ladder may move at most two; it must stop *at* the
+    // target rather than climbing past it.
+    //
+    // The pre-fix form climbed a full `max_step` from the current rung:
+    // rung 4 - 2 = rung 2, so the sender was told to spend the budget
+    // of a rung the link had already refused (800k > 400k) — and the
+    // decision that followed (the keyframe-cost budget) was made for
+    // that skipped rung.
+    t.controller().on_bandwidth_estimate(400'000);
+    EXPECT_EQ(t.controller().stats().level_index, 3u);
+}
+
 TEST(ControllerTest, TheHysteresisBandHoldsTheLadder) {
     VideoBitrateControllerConfig cfg = simple_config();
     cfg.hysteresis = 0.6;   // 60 %

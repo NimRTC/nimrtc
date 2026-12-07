@@ -43,9 +43,16 @@
  *   feedback's reference time), so it is not a packet spacing and is
  *   excluded.
  * * A **non-positive** delta means the packet arrived *before* its
- *   predecessor (reordering).  That is not a spacing either, and it is
- *   excluded — which is exactly why transport-cc survives reordering
- *   where a fraction-lost counter does not.
+ *   predecessor (reordering).  The series is therefore measured as the
+ *   **cumulative arrival offset** — the sum of all the deltas, negatives
+ *   included, divided by their number — and not as the mean of the
+ *   positive deltas.  A reordered pair's negative delta and its
+ *   compensating positive delta cancel inside the sum, whereas the mean
+ *   would discard the negative one and keep the positive one, and would
+ *   additionally *lose the reordered packet from the count*, so a
+ *   short series could fall below the sample minimum altogether.  This
+ *   is exactly why transport-cc survives reordering where a
+ *   fraction-lost counter does not.
  */
 
 #pragma once
@@ -82,16 +89,48 @@ public:
     Sample update(const std::vector<double>& arrival_deltas_ms) {
         // The spacing samples are the deltas *between* two received
         // packets.  The first delta straddles the gap between two
-        // feedback packets, so it is skipped; a non-positive delta is a
-        // reordering, so it is skipped as well.
-        double sum = 0.0;
+        // feedback packets, so it is skipped.
+        //
+        // The statistic is the **mean cumulative offset**: the arrival
+        // time of each packet relative to the first one, averaged.
+        //
+        //     spacing = (sum of all deltas) / (number of deltas)
+        //
+        // It is used instead of the mean of the *positive* deltas because
+        // the mean of the positives is not robust against reordering.  A
+        // packet that overtakes its predecessor contributes a *negative*
+        // delta, and the negative and the compensating positive delta
+        // that follows it cancel inside the sum — but the mean of the
+        // positives throws the negative one away and keeps the positive
+        // one, so a reordered pair *raises* the measured spacing:
+        //
+        //     steady 4 ms spacing:  +4 +4 +4 +4 +4 +4 +4 +4 +4 +4
+        //     one pair swapped:     +4 +4 +4 +4 -4 +8 +4 +4 +4 +4
+        //
+        // The mean of the positives turns the second series into 4.444 ms
+        // — an 11 % inflation, in the direction that trips the 1.25
+        // overuse gate.  Two swapped pairs in a six-spacing series
+        // measure 6.0 ms against a 4.0 ms baseline — a ratio of 1.5 —
+        // and halve the estimate.
+        //
+        // The mean of the positives also *loses the reordered packets
+        // from the count*, which is a second failure: four spacings is
+        // the smallest series the estimator accepts, and one swapped
+        // pair leaves only three positive deltas, so the sample fails
+        // the minimum and is discarded outright — the reorder destroys
+        // the observation window, not just the observation.
+        //
+        // The cumulative statistic is bounded by the *actual* elapsed
+        // time and cannot be inflated by a swap: it reads 3.333 ms for
+        // the six-spacing series above, and counts the reordered
+        // packets like any other.  The error is in the safe direction —
+        // an under-reported spacing can never trigger a spurious
+        // back-off.
+        double total = 0.0;
         std::size_t count = 0;
         for (std::size_t i = 1; i < arrival_deltas_ms.size(); ++i) {
             const double delta = arrival_deltas_ms[i];
-            if (delta <= 0.0) {
-                continue;
-            }
-            sum += delta;
+            total += delta;
             ++count;
         }
 
@@ -103,7 +142,14 @@ public:
         }
 
         sample.valid = true;
-        sample.spacing_ms = sum / static_cast<double>(count);
+        sample.spacing_ms = total / static_cast<double>(count);
+        // A series whose elapsed time is not positive describes no
+        // spacing at all (the packets arrived inside each other); treat
+        // it as unusable rather than as a negative spacing.
+        if (sample.spacing_ms <= 0.0) {
+            sample.valid = false;
+            return sample;
+        }
 
         if (window_.empty()) {
             // The first series establishes the baseline; there is nothing

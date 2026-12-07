@@ -377,7 +377,26 @@ void BitrateController::update() noexcept {
     if (wanted > level_index_) {
         wanted = std::min(wanted, level_index_ + max_step);
     } else if (level_index_ > wanted) {
-        wanted = (level_index_ >= max_step) ? (level_index_ - max_step) : 0;
+        // The step is bounded by `max_step`, but it must not go *past*
+        // the target: the ladder moves at most `max_step` rungs per
+        // interval, and it stops at the rung the budget asks for.
+        //
+        // The ladder is ordered best-first, so a *smaller* index is a
+        // *better* rung: this branch is the recovery direction, the
+        // one that climbs back towards quality as the link recovers.
+        //
+        // Without the second bound the step always climbed a full
+        // `max_step`, so a budget that afforded exactly one rung better
+        // was overshot by `max_step - 1` rungs.  The overshoot is not
+        // merely a wrong level: every decision after it — the
+        // keyframe-cost budget above all — was made for the *skipped*
+        // rung, and the sender was told to spend the budget of a rung
+        // the link had already refused.  (The default
+        // `max_steps_per_interval` is 1, so with the default the two
+        // forms coincide and the defect was invisible.)
+        const std::size_t floor_step =
+            (level_index_ >= max_step) ? (level_index_ - max_step) : 0;
+        wanted = std::max(wanted, floor_step);
     }
 
     // The floor holds after the step is bounded as well: the ladder may

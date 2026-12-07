@@ -586,6 +586,43 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   CI 里的调用**不受影响** —— `release.yml` 和 `soak.yml` 都跑在
   `shell: bash` 下，`--expect-ref ""` 在那里是对的，所以那两处没有改。
 
+- **`RELEASING.md` 的 CHANGELOG 步骤只说「把条目挪过去」，没有点名那个
+  专门用来做这件事的工具。**
+  工具是有的 —— `tools/release_changelog.py` —— 而且它**本来就是被认可的
+  那条路**：`v1.2.0` 的发布说明就是用它生成的，计划里也明确记着
+  「重排是脚本化的，不是手改的：脚本断言条目多重集不变，所以发布这一步
+  不可能悄悄丢掉或改写某一条」。但 §3.2 step 7 只写了「把 `## [Unreleased]`
+  里的条目挪到新的 `## [X.Y.Z]` 标题下」，读起来就是手改。
+
+  step 7 现在点名工具、给出命令，并说明多行的 `### Status` 段落应该走
+  `--status-file` 而不是 `--status`（长参数穿过 shell 很别扭，
+  `--status-file` 把这个问题消掉）。空参数的坑也在三处（soak 门禁、
+  版本提升、这里）交叉引用，免得同一件事在三个文件里写成三种样子。
+
+  命令已实测：`--check` 报告当前的 `[Unreleased]` 队列**可以重排**
+  （103 条、10 个分组 → 3 个规范分组），也就是说 CHANGELOG 这一步在
+  tag 的时候是**可以直接跑**的。
+
+- **tag 签名这条路，从没拿**真的**那把钥匙试过。**
+  `tools/verify_tag_signature.py` 的自检是 10/10，但用的是**合成**钥匙 ——
+  它证明的是**工具**能用，不是**这台机器**切得出一个签名 tag。
+
+  2026-12-07 实测：发布经理自己那把 SSH 签名钥匙（`gpg.format = ssh`，
+  `user.signingkey = C:/Users/Administrator/.ssh/nimrtc_signing_ed25519.pub`）
+  **端到端**可用 —— 一个临时 annotated tag 用 `git tag -s -a` 签出来，
+  `python tools/verify_tag_signature.py --tag <tag>` 判为
+  `signature verified`，principal `realdesktop@163.com`，钥匙
+  `ED25519 SHA256:3z9Lz53tKDBFwsXxiJMvFHhPm/jLdnJUrVaw/QVSxkA` ——
+  与 `RELEASING.md` §3.3 早就写着的指纹一致。临时 tag 已删除，**没有**
+  切任何发布 tag。
+
+  顺带把**历史**发布 tag 也读了一遍，每一次失败都是**那个 tag 本身的
+  事实**，而不是工具的毛病：`v1.0.0` 是 lightweight tag；`v1.0.1` 和
+  `v1.0.2` 是 annotated 但**没有签名**；`v1.3.0` 的 tag 对象把自己写成
+  `v1.3.0-staged`，而 ref 叫 `v1.3.0` —— 正是 `release.yml` 那个 shape
+  检查要抓的命名缺陷。`v1.1.0` / `v1.2.0` / `v1.3.1` **密码学验证通过**，
+  shape 检查也接受 `v1.3.1`。
+
 - **`tools/measure_hardware_on_commit.py` 把「本地 store 是 partial clone」
   报成了「FAILED to pin」，看起来像是测量工具坏了。**
   这个工具不联网，而是把每个 submodule 从主仓库的本地 object store

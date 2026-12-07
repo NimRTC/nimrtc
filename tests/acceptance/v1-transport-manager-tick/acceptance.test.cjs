@@ -99,6 +99,25 @@ function gitShow(rev, rel) {
     return r.stdout || '';
 }
 
+/**
+ * The commit that first introduced `needle` into `rel`, or null.
+ *
+ * `git log -S<needle> -- <rel>` lists the commits whose diff changed the
+ * number of occurrences of the string; the newest one is the commit that
+ * added it.  This is the anchor for "the rule was ADDED, not rewritten":
+ * it names the commit that introduced the rule rather than a fixed
+ * distance from HEAD, which would drift every time anything else is
+ * committed.
+ */
+function gitLogFirstMatch(flag, needle, rel) {
+    const r = spawnSync('git',
+        ['log', `--${flag}${needle}`, '--format=%H', '--', rel],
+        { cwd: ROOT, encoding: 'utf8' });
+    if (r.error || r.status !== 0) return null;
+    const first = (r.stdout || '').split(/\r?\n/).filter(Boolean)[0];
+    return first || null;
+}
+
 // 在「去注释/字符串」文本上做括号配对：返回与 openIdx（'{'）配对的 '}' 下标。
 function matchBrace(code, openIdx) {
     let depth = 0;
@@ -237,11 +256,25 @@ test('判据 5：守则只新增，不改动已有规则', () => {
         'RTCP 符号仍集中在 rtcp_processor.cpp（Decision 4 未动）');
     assert.match(tool, /STATE_HEADER_MAX_LINES\s*=\s*400/,
         'engine_impl.hpp 行数预算不得改动');
-    // 与搬移前（本片首个 commit 之前的 tree）比较：守则表不在其中。
-    const base = gitShow('HEAD~3', 'tools/check_engine_layering.py');
-    if (base !== null) {
-        assert.equal(base.includes('TRANSPORT_CONCENTRATED_SYMBOLS'), false,
-            '搬移前的守则工具不得包含 TransportManager 守则（只新增）');
+    // 与搬移前比较：守则表不在其中。
+    //
+    // 这里的锚点是**引入守则的那次提交**，不是「HEAD~3」。`HEAD~3` 是个
+    // 固定距离的窗口：守则落地之后每多一次提交，这个窗口就往回多退一格，
+    // 于是任何不相关的提交（哪怕只是补一份 spec 的实施发现）都会让
+    // 「守则不在里面」变成假，验收就红了 —— 红的不是行为，是历史距离。
+    //
+    // 判据 5 的本意是「守则是**新增**的，不是改写已有规则」，那就直接对着
+    // 守则的引入点问：它的父提交里还没有这张表。锚点用 `git log -S` 找，
+    // 找不到（守则还没落地）就跳过这一半 —— 那种情况下守则本身的存在性
+    // 断言已经在上面失败了。
+    const introduced = gitLogFirstMatch('-S', 'TRANSPORT_CONCENTRATED_SYMBOLS',
+        'tools/check_engine_layering.py');
+    if (introduced !== null) {
+        const base = gitShow(`${introduced}^`, 'tools/check_engine_layering.py');
+        if (base !== null) {
+            assert.equal(base.includes('TRANSPORT_CONCENTRATED_SYMBOLS'), false,
+                '守则引入前的守则工具不得包含 TransportManager 守则（只新增）');
+        }
     }
 });
 

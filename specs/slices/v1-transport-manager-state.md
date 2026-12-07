@@ -301,4 +301,55 @@ struct NimRTCEngine::Impl {
 
 ## 实施发现
 
-（实施结束时填写）
+> **本片已被放弃，从未按本规格交付。** 它在 `cd670b44` 被重做成
+> `v1-transport-manager-facade`（A4b1）并交付；本文件是那次重做留下的
+> **旧版本副本**，保留在树上只为记录设计演进的轨迹。
+
+### 一、为什么被放弃
+
+`4223ee2c` 把 A4 接线片拆成 6 片时，「状态搬移」这一片被命名为
+`v1-transport-manager-state`，规格设想的是把 `Impl` 里 5 个传输状态成员
+**搬进** `TransportManager` 的 pimpl。
+
+`cd670b44` 重做这一片时，这个设想被**推翻**：实测发现状态搬移需要一次改
+**9 个 TU**，且其中 `engine_media.cpp` / `engine_video_streams.cpp` 属于
+**媒体平面**（A1/A2 的写集）—— 写集只授权 `engine_transport.cpp`，
+撞上写集守卫后**没有合法的扩写集途径**（C9：写集是人批准的边界，
+agent 无权自扩）。
+
+于是设计改成「**注入引用**」：状态留在 `Impl` 不动，
+`TransportManager` 只做**门面**。这就是 `v1-transport-manager-facade`，
+也是 ADR-025 的原意：「共享状态按引用传递」，而不是「协作类拥有状态」。
+
+### 二、交付体的位置
+
+本规格描述的**行为**（5 个窄访问器、注入式构造、状态不搬家、
+`engine_impl.hpp` ≤ 400 行）**已全部由 `v1-transport-manager-facade` 交付**，
+其 §实施发现 是权威记录：
+
+- `specs/slices/v1-transport-manager-facade.md`
+- acceptance 套件：`tests/acceptance/v1-transport-manager-facade/acceptance.test.cjs`
+
+本规格**没有**对应的 acceptance 套件，也**没有**在
+`versions/plan-1795166129234.json` 里注册 —— 它不是一张活的切片，
+只是一份被取代的草案。
+
+### 三、落地的实测值（与 facade 片一致）
+
+- `engine_impl.hpp`：**389** 个换行符（上限 400，余量 11 行）。
+- `Impl` 的注入写法：**成员默认值初始化**
+  （`detail::TransportManager transport_manager{dtls, srtp, session, security, feedback};`），
+  `transport_manager` 声明为 `Impl` 的**最后一个成员**。
+- 5 个访问器全部返回**可写引用**，`unique_ptr` 槽位给的是引用而非拷贝。
+
+### 四、本规格里被推翻的具体条款
+
+| 本规格的条款 | 最终形态 |
+|---|---|
+| 目标 1：把 5 个状态成员搬进 `TransportManager` 的 pimpl | **未做** —— 状态留在 `Impl`，改用注入引用 |
+| 目标 2：`Impl` 里那 5 个成员被删除 | **未做** —— 成员原地不动，其它 8 个 TU 一行不改 |
+| 目标 3：`engine_impl.hpp` 行数 ≤ 400（净减） | **达成** —— 389 行，且是**净减** 11 行 |
+| Q2：`srtp_context()` 用前置声明还是 `void*` | **前置声明** —— 没退到 `void*` 备选 |
+| Q4：逐处把 `impl_->xxx` 改成 `impl_->transport_manager.xxx()` | **未做** —— 那属于后续 6 片 |
+| §五 第一步「先加成员、再删/压等量注释」 | **做了** —— 压的是成员上方的大段说明注释，ADR-014 的追溯凭据保留 |
+

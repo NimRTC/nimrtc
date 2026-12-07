@@ -294,4 +294,59 @@ int NimRTCEngine::tick() noexcept {
 
 ## 实施发现
 
-（实施结束时填写。）
+> **本片已被拆分，从未按本规格交付。** 本节按 tree 的实际形态记录它最终
+> 变成了什么，以及本规格里哪些判断被后续规格推翻。
+
+### 一、本片的归宿
+
+本规格（`v1-transport-manager-collaborator`）在 `af0014ec` 被拆成
+**A4a 骨架片**（`v1-transport-manager-scaffold`）与 **A4b 接线片**；
+`4223ee2c` 又把 A4b 再拆成 6 片（`state` / `bwe` / `session` / `pacing` /
+`ice` / `tick`），`cd670b44` 最后把 `state` 重做成 **facade 片**
+（`v1-transport-manager-facade`）。
+
+**本规格从未被实现过**：`versions/plan-1795166129234.json` 里没有
+`v1-transport-manager-collaborator` 这个 id，树下也没有对应的 acceptance
+套件。`docs/plan/v1.4-plan.md` 记录了这件事：A4「原本是一件、后来变成七片」，
+`v1-transport-manager-state` 那一半随本片一起被放弃。
+
+### 二、本规格里被推翻的判断
+
+**「搬 2587 行实现」这个前提是错的。** 规格 §现状核实 把
+`engine_transport.cpp` 的 2587 行当成整体搬移对象，但实测那 2587 行里
+**大部分是状态而非行为**（`engine_impl.hpp` 的 400 行 `Impl`）。
+把状态搬进 `TransportManager` 的 pimpl 需要一次改 **9 个 TU**
+（`engine.cpp` / `engine_control.cpp` / `engine_media.cpp` /
+`engine_signaling.cpp` / `engine_dtmf.cpp` / `engine_rtcp_xr.cpp` /
+`engine_timeline.cpp` / `engine_transport_stats.cpp` /
+`engine_video_streams.cpp`），且其中两个属于**媒体平面**（A1/A2 的地盘）——
+写集只授权了 `engine_transport.cpp`，撞上写集守卫后**没有合法的扩写集
+途径**。这就是拆分的第一动因。
+
+**「状态搬进协作者」被换成「注入引用」。** A4b1（facade）最终采用
+**状态留在 `Impl` 不动、`TransportManager` 只做门面**的方案：5 个成员
+（`dtls` / `srtp` / `session` / `security` / `feedback`）以**引用**注入，
+协作者只提供窄访问器。这既满足 ADR-025 的「共享状态按引用传递」，
+也让后续 6 片每片只碰 2 个文件。
+
+### 三、最终落到 tree 上的形态
+
+| 项 | 起点（`54263683`，本规格写规格时） | 终点（当前 tree） |
+|---|---|---|
+| `engine_transport.cpp` | 2587 行 | **1134 行** |
+| `transport_manager.cpp` | 44 行（A4a 骨架） | **2086 行** |
+| `engine_impl.hpp` | 400 行（余量为零） | **389 行** |
+| `tick()` 体行数 | 406 行 | **284 行** |
+| `TransportManager` 命名具体后端类型 | — | **唯一**（`transport_manager.cpp`） |
+
+`tick()` 的瘦身在 A4b6（`v1-transport-manager-tick`）交付，细节见该片的
+§实施发现。
+
+### 四、守则的落地
+
+规格 §三 计划的「`TransportManager` 守则」最终落在
+`tools/check_engine_layering.py` 的 `TRANSPORT_CONCENTRATED_SYMBOLS` 上，
+语义与本规格写的一致：具体传输后端类型（`ice::IceTransport` /
+`DtlsSessionWolfSSL` / `DtlsSession` / `SrtpContext`）只允许在
+`transport_manager.cpp` 里被命名。守则本身是 A4b6 引入的，不是本片。
+

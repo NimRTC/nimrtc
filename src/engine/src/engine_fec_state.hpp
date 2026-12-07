@@ -852,4 +852,33 @@ inline void shutdown_engine_fec_state(FecState*& slot) {
     slot = nullptr;
 }
 
+/**
+ * Feed one outbound media packet to the engine's FEC sender.
+ *
+ * This has to happen **before** the SRTP protect, because FEC protects
+ * the *plaintext* media: a repair packet carries the XOR of the members'
+ * bytes, and the peer reconstructs a lost member by XORing the repair
+ * with the members it received.  A group built from ciphertext would
+ * make the peer XOR ciphertext and get garbage.
+ *
+ * (The group used to be formed in the scheduler drain, where the packets
+ * were already encrypted under SRTP.  That is why the whole feature was
+ * gated off under SRTP: the only way to observe plaintext was to
+ * observe it before the encryption, and the drain is downstream of it.)
+ *
+ * The packet observed here is the *complete* RTP packet — header and
+ * payload — because the FEC header recovers the sequence number, the
+ * timestamp and the marker bit from the members (RFC 5109 §7.3), and
+ * the repair's XOR covers everything after the 12-byte fixed header.
+ *
+ * It lives here rather than in `engine_media.cpp` for the same reason
+ * the lifecycle helpers do: the video suite caps the engine-side video
+ * functions at 200 lines each, and this observation is a detail of the
+ * FEC state rather than part of the video send path's own logic.
+ */
+inline void observe_engine_fec_media(FecState*& slot, core::ByteSpan rtp) noexcept {
+    if (slot == nullptr || !slot->active()) return;
+    slot->observe_media(rtp);
+}
+
 } // namespace nimrtc::engine::detail

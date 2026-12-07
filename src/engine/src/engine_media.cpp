@@ -12,6 +12,9 @@
 // the group the repair protects is the group the peer can reconstruct.
 #include "engine_fec_state.hpp"
 
+// The shared DTLS / transport send gates (v1.4 — the media send policy).
+#include "engine_media_gates.hpp"
+
 // v1-device-policy D3: the default device policy ("auto" resolution).
 #include "engine_device_policy.hpp"
 
@@ -130,14 +133,13 @@ void NimRTCEngine::init_audio_modules() noexcept {
         });
     impl_->audio_pipeline.set_dtls_connected_checker(
         [this]() {
-            auto d = impl_->dtls.lock();
-            return d && d->is_connected();
+            return detail::dtls_audio_gate_open(impl_->dtls);
         });
     impl_->audio_pipeline.set_send_gate_blocked_checker(
         [this]() {
             update_ice_send_gate();
-            return impl_->session_state.ice_send_blocked.load(
-                std::memory_order_acquire);
+            return detail::transport_media_gate_blocked(
+                impl_->session_state.ice_send_blocked);
         });
     impl_->audio_pipeline.set_srtp_enabled_checker(
         [this]() {
@@ -1538,59 +1540,21 @@ void NimRTCEngine::send_video_rtp_packet(plugins::BufferView payload,
                                           bool count_bytes) noexcept {
     if (impl_ == nullptr) return;
 
-    // ---- The DTLS gate --------------------------------------------------
+    // ---- The DTLS and transport gates ----------------------------------
     //
-    // The audio path has always refused to send media before the DTLS
-    // handshake completed (`send_audio()` — see the `d_check` gate
-    // there).  The video path did not, and that was a real leak: ICE
-    // completes *before* DTLS, so in the window between the two the
-    // capture pump kept encoding frames and handed them to this
-    // function, which shipped them as **plaintext RTP** (no SRTP key
-    // was installed yet).
-    //
-    // The peer, also pre-DTLS and therefore unkeyed, parsed those
-    // plaintext packets as ordinary RTP, pushed them into the jitter
-    // buffer and asked the decoder to decode frames whose SPS/PPS/IDR
-    // had not arrived yet.  Two things followed from that:
-    //
-    //   1. the peer's sequence-number space was polluted with frames
-    //      it would never be able to render, and
-    //   2. every one of those decode attempts returned `kErrNotReady`
-    //      — which this engine used to mis-count as a *decoder error*,
-    //      i.e. as a dropped frame.
-    //
-    // That is exactly the "2 frames dropped" the remote-desktop run
-    // reported: the two drops were not a network loss, they were the
-    // first two plaintext frames of the session being counted as
-    // decoder failures.
-    //
-    // The gate mirrors the audio path's, and it is deliberately
-    // permissive about a *missing* DTLS session: a stack that has no
-    // DTLS at all (the raw-udp-arq profile, the shell) sends plaintext
-    // media on purpose, and the gate must not silence it.  Only a
-    // DTLS session that exists and has *not* reached `Connected` blocks
-    // the send.
-    auto d_gate = impl_->dtls.lock();
-    if (d_gate && !d_gate->is_connected()) {
+    // See `engine_media_gates.hpp` for why both gates exist and what they
+    // mean.  The video path used to carry its own copy of the policy,
+    // which had already drifted from the audio path's.
+    if (!detail::dtls_video_gate_open(impl_->dtls)) {
         return;
     }
 
-    // Q5: the transport gate.
-    //
-    // Same reason as the audio path: the DTLS session stays `Connected`
-    // after the ICE consent expires, so without this the video keeps
-    // being encoded and SRTP-protected for a transport that refuses
-    // every packet.  The gate is only set for a transport that *was*
-    // connected and then stopped, so a stream that starts before the
-    // first connectivity check is unaffected.
-    //
     // The gate is refreshed here as well as in `tick()`: this callback
     // runs on the encoder's thread, and a gate only the engine thread
     // could update would leave a window in which the video path sees a
     // stale "connected".
     update_ice_send_gate();
-    if (impl_->session_state.ice_send_blocked.load(
-            std::memory_order_acquire)) {
+    if (detail::transport_media_gate_blocked(impl_->session_state.ice_send_blocked)) {
         return;
     }
 
@@ -1670,27 +1634,11 @@ void NimRTCEngine::send_video_rtp_packet(plugins::BufferView payload,
 
     // ---- FEC: observe the plaintext media (v1.4 R2) ---------------------
     //
-    // This is where the FEC sender's group is formed, and it has to be
-    // *here* — before the SRTP protect below — because FEC protects the
-    // **plaintext** media.  A repair packet carries the XOR of the
-    // members' bytes; the peer reconstructs a lost member by XORing the
-    // repair with the members it received.  If the group were built
-    // from ciphertext, the peer would XOR ciphertext and get garbage.
-    //
-    // (The group used to be formed in the scheduler drain, where the
-    // packets were already encrypted under SRTP.  That is why the whole
-    // feature was gated off under SRTP: the only way to observe
-    // plaintext was to observe it before the encryption, and the drain
-    // is downstream of it.)
-    //
-    // The packet observed here is the *complete* RTP packet — header
-    // and payload — because the FEC header recovers the sequence
-    // number, the timestamp and the marker bit from the members
-    // (RFC 5109 §7.3), and the repair's XOR covers everything after the
-    // 12-byte fixed header.
-    if (fec_ != nullptr && fec_->active()) {
-        fec_->observe_media(core::ByteSpan{rtp_pkt.data(), rtp_pkt.size()});
-    }
+    // The observation has to happen *here* — before the SRTP protect
+    // below — because FEC protects the plaintext media.  See
+    // `observe_engine_fec_media()` in engine_fec_state.hpp for why.
+    detail::observe_engine_fec_media(fec_,
+                                     core::ByteSpan{rtp_pkt.data(), rtp_pkt.size()});
 
     // ---- SRTP protect (if DTLS is connected) ---------------------------
     //

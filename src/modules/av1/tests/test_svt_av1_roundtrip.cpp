@@ -45,8 +45,23 @@ namespace vf      = nimrtc::video_frame;
 
 namespace {
 
-constexpr std::uint32_t kWidth  = 320;
-constexpr std::uint32_t kHeight = 240;
+/* The frame geometry the round trip uses.
+ *
+ *  `[[maybe_unused]]` is needed because these two constants are read
+ *  ONLY by the round-trip test body, and that body is compiled in only
+ *  when `NIMRTC_PLUGINS_SVT_AV1_ON` and `NIMRTC_PLUGINS_DAV1D_ON` are
+ *  both visible.  In the default build (both OFF) the file compiles the
+ *  option-off test instead, and the constants are never read -- which
+ *  Clang's -Wunused-const-variable and GCC's -Wunused-const-variable
+ *  reject under -Werror.  That is how the five Linux CI legs failed
+ *  (run 47820059763, 2026-12-07).
+ *
+ *  (Unlike a *data member*, a namespace-scope variable is exactly what
+ *  `[[maybe_unused]]` is for, and both GCC and Clang honour it here --
+ *  the same treatment `test_nvcodec_zero_copy.cpp` gives its ramp
+ *  constants.) */
+[[maybe_unused]] constexpr std::uint32_t kWidth  = 320;
+[[maybe_unused]] constexpr std::uint32_t kHeight = 240;
 
 /** The `svt_av1` encoder backend row, or nullptr when the vendored
  *  SVT-AV1 build is not compiled into this binary.

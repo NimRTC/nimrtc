@@ -942,6 +942,20 @@ jobs:
           # 浅克隆足够：docs job 只读工作树里的文件，不定位历史提交。
           # 需要历史的那个 job 是 acceptance-gates（fetch-depth: 0）。
           fetch-depth: 1
+          # The tags ARE needed, though.  `check_version_addresses.py`
+          # asks git for `refs/tags/plan-<id>/v<n>` -- the version
+          # addresses the plan files record (ADR-110) -- and a
+          # `actions/checkout` clone carries NO tags unless they are
+          # asked for: the default is `fetch-tags: false`, and the
+          # fetch it issues is `git fetch --no-tags ...`.
+          #
+          # The step was therefore green-on-paper and red in practice:
+          # every one of the five recorded addresses was reported as
+          # "no such ref" (run 47820059763, job 146631966207,
+          # 2026-12-07).  `fetch-tags: true` fetches every tag, which
+          # is the tag set of a repository with ~5 tags -- the plan
+          # addresses and the release tags -- and costs a few seconds.
+          fetch-tags: true
 
       # PyYAML is not part of the standard library, and the merge-gate
       # guard below parses the workflow files with it.  The runner image

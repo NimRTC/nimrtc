@@ -6,6 +6,7 @@
 - [ ] I have added or updated tests for any new public API
 - [ ] All tests pass locally: `cmake --build --preset asan && ctest --preset tests`
 - [ ] This PR addresses a single, focused change (one feature or bug fix per PR)
+- [ ] If this change replaces a protocol/specification criterion with an approximation: I have stated **under what input the two are not equivalent**, and that input is a test in this PR
 
 ## What type of PR is this? (check all that apply)
 

@@ -509,6 +509,58 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **拥塞控制纵向（`bwe` / `net_feedback` / `video_bitrate_control` /
+  `pacing`）有四条缺陷，全部是同一个形状：把协议规定的判据换成了
+  在正常路径上等价的近似式。**
+  四条里没有一条是缺功能、缺线程安全、缺 RAII —— 它们都是在
+  **链路特征发生持久变化**时失效，而测试套件里几乎全是
+  「输入→输出」的用例，恰好覆盖不到那里。
+
+  1. **`GoogCcBwe` 的 RTT 基线是全会话单调最小值，路径一变就永久锁死
+     在 `min_bitrate`。**
+     `min_rtt_` 没有窗口、没有老化：P2P 掉到 TURN 中继（RTT 8ms→60ms，
+     这正是本仓库 `selected_path_is_relayed()` 承认的预期路径）之后，
+     此后每个 feedback 都判 overuse，一路降到 30 kbps；到下限后
+     `apply_decrease` 内部的 `next != current_bps_` 不再成立，但 overuse
+     分支**已经吞掉了这次 feedback**，增长分支永远进不去。歌声停了，
+     没有恢复路径，只有 `reset()`。
+     基线现在有 **10 秒窗口**（`kRttBaselineWindow`），窗口过期后路径的
+     新底噪可以重新确立，路径变化不再锁死估计。
+
+  2. **延迟趋势把「一个乱序包对」算成拥塞，直接砍半。**
+     `ArrivalTrend` 的统计量是「丢掉负 delta、对剩余取均值」，而真实换位
+     `p5/p6` 互换产生的序列是 `+2s, −s, +s`：丢掉 `−s` 之后保留的均值
+     是 `1.5s`，虚高 50%，超过 `kOveruseRatio 1.25` → `overuse` →
+     `×0.5`。公网 1–2% 乱序率下就是「掉一半、爬回、再掉一半」的锯齿。
+     统计量现在改成**累计到达偏移**（`Σdelta / n`）—— 换位在里面完全抵消，
+     而且乱序包不再被踢出样本计数（此前短序列会跌破采样下限被整条丢弃）。
+     附带修正了 `test_bwe.cpp` 里一条物理上不可能构造的用例
+     （把中间项改成 `−2.0` 而左右仍是 `4.0`）—— 负 delta 必配一个
+     补偿性正 delta，原用例恰好把错误钉成了「通过」。
+
+  3. **`BitrateController::choose_level()` 下调方向无视目标档位。**
+     `wanted = level_index_ - max_step` 永远降满 `max_step`，无视配置里的
+     目标档位。预算只够降 1 档而 `max_steps_per_interval=2` 时会降 2 档，
+     且随后的 keyframe 预算在为这个**被越过**的档位做决策。上行方向写对了
+     （`min(wanted, level+max_step)`），下行漏了 `max(wanted, ...)`。
+     现在下行被 `max(wanted, floor_step)` 夹住。
+
+  4. **乘性下降不受 `change_interval` 约束，可达每秒多次。**
+     配置把 `change_interval` 记为「两次连续码率变化之间的最小间隔」，
+     但丢包路径没有查它；丢包事件是**边沿触发**（丢包率跨过阈值的时刻），
+     所以一条丢包率在阈值附近震荡的链路**每次跨越都重新触发** —— 每秒
+     5 次减半，一秒内触底。下降路径现在受 `may_change()` 闸门约束；
+     延迟趋势的 overuse 下降仍然立即生效（延迟上升是新的拥塞信号）。
+
+  每条修复都配了一条在修复前会失败的用例，并且逐条做过**变异验证**
+  （把修复前的代码放回去，确认对应用例确实失败）。四条合计新增 5 条用例：
+
+  - `GoogCcBweTest.APathChangeDoesNotLockTheEstimateAtTheFloor`
+  - `GoogCcBweTest.AReorderedPacketKeepsTheArrivalSeriesDriving`
+  - `BweTest.AReorderedPairDoesNotInflateTheMeasuredSpacing`
+  - `BweTest.TheDecreaseIsBoundedByTheChangeInterval`
+  - `ControllerTest.TheMaxStepDoesNotOvershootTheTargetLevel`
+
 - **运行手册和发布状态页给的 soak 命令，在 Windows 的 PowerShell 上
   直接跑不起来。**
   这两处把命令写成 `--expect-ref ""` —— 为的是让 `--expect-ref` 这个

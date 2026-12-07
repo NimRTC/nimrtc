@@ -149,6 +149,16 @@ set(_nimrtc_install_shorts
   video_stats
   video_rtcp_feedback
   rtx
+  # v1.4 R1/R2 (redundancy + FEC slices, Q2-a): the engine links both
+  # modules PRIVATE (the codecs are reached only through the
+  # `plugins::IRedundancyCodec` seam), so both archives belong on the
+  # flat chain — a downstream host that pulls `nimrtc::engine` needs the
+  # RED / ULPFEC / FlexFEC registrars to be present, otherwise the
+  # resolution at packet time finds no factory.
+  # Neither module links another `nimrtc::X` module (only core/plugins),
+  # so their position on the flat chain is free of ordering constraints.
+  redundancy
+  fec
   video_pipeline
   video_sink
   # v1-install-tree-module-closure (ADR-041): the render-clock module

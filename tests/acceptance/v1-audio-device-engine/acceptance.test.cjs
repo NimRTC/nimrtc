@@ -348,13 +348,28 @@ test('判据 10：3A 参考对齐；验证方式：单元测试（有 sink 用 p
     assert.ok(gtestOk(res.out, 'EngineAudioDevice.RenderDeliveredUsesFrameSamplesWithoutSink'),
         gtestMissing(res.out, 'EngineAudioDevice.RenderDeliveredUsesFrameSamplesWithoutSink'));
 
-    const media = readText(path.join(ROOT, 'src/engine/src/engine_media.cpp'));
-    assert.match(media, /audio_sink->played_samples\(\)/,
+    // v1-audio-pipeline-collaborator（A1）把音频帧路径搬进了
+    // `detail::AudioPipeline`（src/engine/src/audio_pipeline.cpp），而 tick
+    // 侧的进度上报搬进了 `src/engine/src/engine_audio_pump.cpp`。
+    // 判据盯的是**行为**（有 sink 报 played 增量、无 sink 报帧样本数），
+    // 所以两条路径都要看：帧路径在 pipeline，tick 路径在 pump。
+    const pipeline = readText(path.join(ROOT, 'src/engine/src/audio_pipeline.cpp'));
+    const pump = readText(path.join(ROOT, 'src/engine/src/engine_audio_pump.cpp'));
+
+    // (a) 帧路径：有 sink 时读 sink 的实际消费样本数，报 played 增量；
+    //     无 sink 时保持今天行为（传帧样本数）。
+    assert.match(pipeline, /audio_sink->played_samples\(\)/,
         '有 sink 时必须读 sink 的实际消费样本数');
-    assert.match(media, /set_render_delivered\(delivered\)/,
+    assert.match(pipeline, /set_render_delivered\(delivered\)/,
         '有 sink 时 set_render_delivered 必须传 played 增量');
-    assert.match(media, /set_render_delivered\(samples_per_ch\)/,
+    assert.match(pipeline, /set_render_delivered\(samples_per_ch\)/,
         '无 sink 时保持今天行为（传帧样本数）');
+
+    // (b) tick 路径：同一套语义 —— 累计值取差，报给 3A 的是增量。
+    assert.match(pump, /played_samples\(\)/,
+        'tick 侧的播放进度上报必须读 sink 的累计消费样本数');
+    assert.match(pump, /set_render_delivered\(/,
+        'tick 侧的播放进度上报必须走 set_render_delivered');
 });
 
 // ---------------------------------------------------------------------------

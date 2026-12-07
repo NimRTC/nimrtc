@@ -166,7 +166,13 @@ test('判据 7-14：状态迁移；验证方式：tick 接线静态 + 机器/活
         'poll_call_state 必须排在 poll_ice_recovery 之后');
 
     // (b) 静态：reconnecting 由 N3 重连点进入；终态由 N3 终态进入 kIceFailed。
-    assert.match(transport, /enter_reconnecting\(\)/,
+    //     v1-transport-manager-*（A4b）把重连点搬进了
+    //     `src/engine/src/transport_manager.cpp` —— engine_transport.cpp 里
+    //     只剩引擎侧的回调入口。判据盯的是「N3 重连点进入 kReconnecting」
+    //     这个**行为**，所以两处都要看。
+    const manager = readText(path.join(ROOT,
+        'src/engine/src/transport_manager.cpp'));
+    assert.match(manager, /enter_reconnecting\(\)/,
         'execute_ice_recovery_restart 必须在重连时进入 kReconnecting');
     assert.match(transport, /fail_call_state\(CallFailure::kIceFailed/,
         'N3 终态必须 fail(kIceFailed, 当前 N4 reason)');

@@ -178,12 +178,15 @@ test('判据 4-7：open() 拉取时机 —— 问一次 / 失败不配 TURN / �
 // ---------------------------------------------------------------------------
 test('判据 8-10：N3 重连点 —— 重启后重新问 / 凭据不同则更新 / 失败则保留旧的；验证方式：接线静态 + 活引擎单测 + 机器级单测', () => {
     // (a) 判据 8：execute_ice_recovery_restart 在 ICE 重启之后重新拉取。
-    const transport = readText(path.join(ROOT,
-        'src/engine/src/engine_transport.cpp'));
-    const restartAt = transport.indexOf('ice_t_->restart();');
-    const refreshAt = transport.indexOf('refresh_turn_credentials();');
+    //     v1-transport-manager-*（A4b）把 N3 的重连点搬进了
+    //     `src/engine/src/transport_manager.cpp` —— engine_transport.cpp 里
+    //     只剩引擎侧的回调入口。
+    const manager = readText(path.join(ROOT,
+        'src/engine/src/transport_manager.cpp'));
+    const restartAt = manager.indexOf('ice->restart();');
+    const refreshAt = manager.indexOf('refresh_turn_credentials();');
     assert.ok(restartAt >= 0 && refreshAt >= 0,
-        '重连路径必须同时出现 ice_t_->restart() 与 refresh_turn_credentials()（判据 8）');
+        '重连路径必须同时出现 ICE restart 与 refresh_turn_credentials()（判据 8）');
     assert.ok(refreshAt > restartAt,
         'refresh_turn_credentials() 必须在 ICE 重启之后（判据 8：agent 重建后重读配置）');
 

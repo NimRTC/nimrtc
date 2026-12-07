@@ -140,13 +140,19 @@ test('判据 8-12：报告什么；验证方式：接线静态 + 活引擎单测
     const transport = readText(path.join(ROOT,
         'src/engine/src/engine_transport.cpp'));
     const engineCpp = readText(path.join(ROOT, 'src/engine/src/engine.cpp'));
+    // v1-transport-manager-*（A4b）把 N3 的重连点搬进了
+    // `src/engine/src/transport_manager.cpp` —— engine_transport.cpp 里只剩
+    // 引擎侧的回调入口。判据盯的是**行为**（记账 / 填 old-new / 转发），
+    // 所以两处都要看。
+    const manager = readText(path.join(ROOT,
+        'src/engine/src/transport_manager.cpp'));
 
     // (a) 判据 8/9 的接线：N3 重启前记账、重启后取新 pair、报告里填 old/new。
-    assert.match(transport, /path_change\.note_before\(current_pair\(\)\)/,
+    assert.match(manager, /path_change\.note_before\(current_pair\(\)\)/,
         'execute_ice_recovery_restart 必须在重启前记账当前 pair');
-    assert.match(transport, /report\.old_pair = before;/,
+    assert.match(manager, /report\.old_pair = before;/,
         'fire_ice_recovery_report 必须把记账的 pair 填进 old_pair');
-    assert.match(transport, /report\.new_pair = now_pair;/,
+    assert.match(manager, /report\.new_pair = now_pair;/,
         'fire_ice_recovery_report 必须把当下的 pair 填进 new_pair');
 
     // (b) 判据 10 的接线：手动重启同样记账，reason "manual"。
@@ -157,11 +163,11 @@ test('判据 8-12：报告什么；验证方式：接线静态 + 活引擎单测
 
     // (c) 判据 11 的接线：对端重启转发处报 PeerRestartReport，reason "peer-restart"，
     //     且旧的 set_on_ice_restart 照常触发。
-    assert.match(transport, /if \(on_ice_restart_\) on_ice_restart_\(\);/,
+    assert.match(manager, /if \(on_ice_restart\) on_ice_restart\(\);/,
         '对端重启必须照常触发旧的 set_on_ice_restart');
-    assert.match(transport, /report\.reason = "peer-restart";/,
+    assert.match(manager, /report\.reason = "peer-restart";/,
         '对端重启报告 reason 必须为 "peer-restart"');
-    assert.match(transport, /on_peer_restart_\(report\);/,
+    assert.match(manager, /on_peer_restart\(report\);/,
         '对端重启必须触发 set_on_peer_restart');
 
     // (d) 判据 8/9：活引擎 —— N3 自动重启带 old（重启前）/ new（重启后）。

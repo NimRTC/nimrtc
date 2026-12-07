@@ -105,6 +105,13 @@ set(_nimrtc_module_shorts
   video_rtcp_feedback
   rtp
   rtx
+  # v1.4 R1/R2 (redundancy + FEC slices, Q2-a): the engine links both
+  # modules PRIVATE, so the installed config must chain their archives
+  # too — otherwise the host's `plugins::IRedundancyCodec` resolution finds
+  # no factory for the "red" / ULPFEC / FlexFEC ids.  Neither module links
+  # another `nimrtc::X` module, so the position is unconstrained.
+  redundancy
+  fec
   video_sink
   video_sync
   audio_device

@@ -216,10 +216,13 @@ test('判据 3："auto" 走策略，且空值语义不变；验证方式：单�
     assert.ok(gtestOk(res.out, 'EngineDevicePolicy.AutoResolvesToThePolicyScreenBackend'), gtestMissing(res.out, 'EngineDevicePolicy.AutoResolvesToThePolicyScreenBackend'));
     assert.ok(gtestOk(res.out, 'EngineDevicePolicy.AutoContentHintRoutesCameraDirection'), gtestMissing(res.out, 'EngineDevicePolicy.AutoContentHintRoutesCameraDirection'));
 
-    const media = readText(path.join(ROOT, 'src/engine/src/engine_media.cpp'));
-    assert.match(media, /resolved\s*==\s*"auto"/,
+    // v1-video-pipeline-collaborator（A1）把视频采集的装配搬进了
+    // `src/engine/src/video_pipeline.cpp` —— engine_media.cpp 里已经没有
+    // "auto" 解析块了。判据盯的是「引擎识别 "auto" 并经策略解析」。
+    const pipeline = readText(path.join(ROOT, 'src/engine/src/video_pipeline.cpp'));
+    assert.match(pipeline, /resolved\s*==\s*"auto"/,
         '引擎必须识别 video_capture_name == "auto"');
-    assert.match(media, /resolve_auto_capture_backend\(/,
+    assert.match(pipeline, /resolve_auto_capture_backend\(/,
         '引擎必须经策略解析 "auto"');
 });
 
@@ -235,12 +238,13 @@ test('判据 4：策略没兑现时不是错误；验证方式：单元测试 + 
 
     // 静态：auto 解析失败 → warn + 无设备；kVideoCapturePluginMissing 只属于
     // 显式未知 id 的路径，且出现在 auto 解析块之后 —— 用切片排除它。
-    const media = readText(path.join(ROOT, 'src/engine/src/engine_media.cpp'));
-    const start = media.indexOf('if (resolved == "auto")');
-    const end = media.indexOf('if (!resolved.empty())', start);
+    // （A1 之后这个块住在 src/engine/src/video_pipeline.cpp。）
+    const pipeline = readText(path.join(ROOT, 'src/engine/src/video_pipeline.cpp'));
+    const start = pipeline.indexOf('if (resolved == "auto")');
+    const end = pipeline.indexOf('if (!resolved.empty())', start);
     assert.ok(start >= 0 && end > start,
-        'engine_media.cpp 缺 auto 解析块（判据 3/4 的切片锚点失效）');
-    const autoBlock = media.slice(start, end);
+        'video_pipeline.cpp 缺 auto 解析块（判据 3/4 的切片锚点失效）');
+    const autoBlock = pipeline.slice(start, end);
     assert.match(autoBlock, /continuing without a capture device/,
         'auto 解析失败必须 warn（降级为无设备）');
     assert.ok(!autoBlock.includes('kVideoCapturePluginMissing'),

@@ -368,6 +368,36 @@ sections 3.5 (security audit) and 3.6 (external comms window) are skipped.
     sh scripts/check-release-freeze.sh --only hardware --final-tag
     ```
 
+    **Measuring locally, on a machine that has the encoder.**  The
+    self-hosted GPU runner is not the only way to produce the record.
+    On a developer machine with an NVENC-capable GPU,
+    `tools/measure_hardware_on_commit.py` does the whole job: it
+    materialises a throwaway worktree at the target commit, restores
+    the submodules from the local object stores, applies the ADR-082
+    GmSSL patch, builds `hw-e2e`, runs the harness with
+    `--require-hardware`, and appends the record to
+    `build/hardware/`.
+
+    ```bash
+    python tools/measure_hardware_on_commit.py --commit <the-tagged-commit-sha>
+    python tools/read_hardware_evidence.py <the-tagged-commit-sha>
+    sh scripts/check-release-freeze.sh --only hardware --final-tag
+    ```
+
+    `--require-hardware` makes a host **without** a hardware encoder
+    *fail* the run rather than skip it — so a PASS from this path is a
+    measurement, never a skip.
+
+    **A hardware record is per-commit.**  Tagging a commit does not
+    change its SHA, so a record measured on commit `X` stays valid
+    once `X` is tagged — but any commit landed *after* the measurement
+    moves the tip to `Y ≠ X`, and the record then says nothing about
+    the tree being tagged.  So the order of operations is:
+
+    > land every remaining commit  →  measure  →  tag
+
+    Measuring and then committing invalidates the measurement.
+
     The `hardware` check in the freeze checklist is what the release
     workflow runs, and under `--final-tag` a missing record is a
     **FAIL**, not a skip: at tag-cut time there is no later CI run to

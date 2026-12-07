@@ -231,6 +231,14 @@ set(_nimrtc_vendor_names
   # (the wrapper declares an INTERFACE stub), and a miss is simply
   # skipped -- the same shape as every other entry on this list.
   nimrtc_vendor_gmssl
+  # Same shape as the GmSSL entry above: the libvpx wrapper compiles
+  # upstream's sources directly (upstream ships a hand-rolled `configure`
+  # script), so cmake/NimRTCInstall.cmake installs it -- but it still has
+  # to be chained here.  The vp9 module links it PRIVATE, so a consumer
+  # that chains `nimrtc_vp9` needs the `vpx_*` symbols behind it.  The
+  # option is OFF by default, so a default build misses it at
+  # find_library() time and the entry is simply skipped.
+  nimrtc_vendor_libvpx
   yuv
   SvtAv1Enc
 )

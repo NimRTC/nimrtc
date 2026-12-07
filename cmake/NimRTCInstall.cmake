@@ -236,8 +236,19 @@ unset(_short)
 # `sm3_*` / `sm4_*` / `tls_*` references with nothing behind them, and a
 # downstream host linking `nimrtc::engine` from a GMSSL-enabled bundle
 # fails with LNK2019 on every one of them.
+#
+# `nimrtc_vendor_libvpx` is the same shape a THIRD time: the wrapper in
+# src/third_party/libvpx/CMakeLists.txt compiles upstream's sources
+# directly (upstream ships a hand-rolled `configure` script, not CMake),
+# so it has no upstream install() rules either.  The vp9 module links it
+# PRIVATE via `nimrtc_link_libvpx`, so with
+# NIMRTC_VENDORED_LIBVPX=ON the installed `nimrtc_vp9.lib` carries the
+# `vpx_*` references with nothing behind them.  (It was MISSING here
+# until 2026-12-07: the option is OFF by default, so the default build
+# never noticed the hole.)
 foreach(_vtgt opus nimrtc_vendor_portaudio nimrtc_vendor_dav1d
-               nimrtc_vendor_libsamplerate nimrtc_vendor_gmssl)
+               nimrtc_vendor_libsamplerate nimrtc_vendor_gmssl
+               nimrtc_vendor_libvpx)
   if(TARGET "${_vtgt}")
     get_target_property(_vtype "${_vtgt}" TYPE)
     if(_vtype STREQUAL "STATIC_LIBRARY")

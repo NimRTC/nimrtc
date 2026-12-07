@@ -1,0 +1,26 @@
+self-hosted-runner:
+  # The repository's hardware leg runs on a self-hosted Windows box with an
+  # encoder-capable GPU.  `.github/workflows/hardware.yml` selects it with
+  # `runs-on: [self-hosted, windows, gpu-nvenc]`.
+  #
+  # The label *is* the contract: a hosted runner never picks the job up, so a
+  # green check that means "nothing ran" cannot happen.  `actionlint` does not
+  # know the label and reports it as unknown, so it is declared here.
+  labels:
+    - gpu-nvenc
+
+# Configuration variables in array of strings defined in your repository or
+# organization. `null` means disabling configuration variables check.
+# Empty array means no configuration variable is allowed.
+config-variables: null
+
+# Configuration for file paths. The keys are glob patterns to match to file
+# paths relative to the repository root. The values are the configurations for
+# the file paths. Note that the path separator is always '/'.
+# The following configurations are available.
+#
+# "ignore" is an array of regular expression patterns. Matched error messages
+# are ignored. This is similar to the "-ignore" command line option.
+paths:
+#  .github/workflows/**/*.yml:
+#    ignore: []

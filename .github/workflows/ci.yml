@@ -836,9 +836,16 @@ jobs:
         # a subproject, so meson + ninja are build prerequisites here.  The
         # APM source tree itself is cloned by tools/fetch_webrtc_apm.py.
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y ninja-build python3 \
-            python3-pip pkg-config && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y ninja-build python3 \
+              python3-pip pkg-config; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           python3 -m pip install --user --upgrade pip
           python3 -m pip install --user "cmake>=3.25" "meson>=1.10"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -1044,10 +1051,19 @@ jobs:
       # types) and the shell inside `run:` blocks with `shellcheck`.
       # It is pinned to a released version so the check does not change
       # its verdict under the tree.
+      #
+      # No `args:` on purpose.  The Docker action's ENTRYPOINT is the
+      # `actionlint` executable and the `args:` are handed to it as
+      # literal argv entries -- there is no shell between the action and
+      # the executable, so `args: .github/workflows/*.yml` arrives as the
+      # 4-byte string ".github/workflows/*.yml" and the tool dies with
+      # `could not read ".github/workflows/*.yml": no such file or
+      # directory` (run 47794313697, job 146544116100, 2026-12-07).
+      # Run with no arguments, actionlint finds the nearest
+      # `.github/workflows` directory itself, which is the same set of
+      # files the glob was reaching for.
       - name: Lint the workflow files
         uses: docker://rhysd/actionlint:1.7.7
-        with:
-          args: .github/workflows/*.yml
 
       # The tree's sources are UTF-8.  A tool opened them with a
       # Chinese code page (GBK) and saved them back, and the damage
@@ -1587,8 +1603,15 @@ jobs:
       # --listening-port -- have the same meaning in both).
       - name: Install coturn and OpenSSL
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y coturn openssl && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y coturn openssl; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           turnserver --help 2>&1 | head -1 || true
 
       # The certificate, the CA and the credential.  `gen-certs.sh` is
@@ -1725,14 +1748,21 @@ jobs:
         # Installing them here is what makes the "Leaf compile proof"
         # step below meaningful.
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y ninja-build python3 \
-            libx11-dev libxfixes-dev libpipewire-0.3-dev libspa-0.2-dev \
-            libegl1-mesa-dev libgles2-mesa-dev \
-            libwayland-dev libwayland-bin libwayland-egl-backend-dev \
-            wayland-protocols \
-            libxtst-dev \
-            pkg-config && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y ninja-build python3 \
+              libx11-dev libxfixes-dev libpipewire-0.3-dev libspa-0.2-dev \
+              libegl1-mesa-dev libgles2-mesa-dev \
+              libwayland-dev libwayland-bin libwayland-egl-backend-dev \
+              wayland-protocols \
+              libxtst-dev \
+              pkg-config; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           python3 -m pip install --user --upgrade pip
           python3 -m pip install --user "cmake>=3.25"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -1895,7 +1925,11 @@ jobs:
       - name: SDK sample -- two-process call behind a real TLS-only relay
         run: |
           set -euo pipefail
-          for i in 1 2 3 4 5; do sudo apt-get install -y coturn openssl && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y coturn openssl; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           # The certificate, the CA and the credential.
           bash ./examples/turn-server/gen-certs.sh
           # The deployment's own configuration, with the container's
@@ -2120,8 +2154,15 @@ jobs:
 
       - name: Install ninja + clang + Python (CMake via pip)
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y ninja-build clang python3 && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y ninja-build clang python3; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           clang --version
           python3 -m pip install --user --upgrade pip
           python3 -m pip install --user "cmake>=3.25"
@@ -2231,8 +2272,15 @@ jobs:
 
       - name: Install clang + ninja
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y clang ninja-build python3 && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y clang ninja-build python3; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           clang --version
 
       - name: Install CMake
@@ -2415,8 +2463,15 @@ jobs:
         # not have.  `g++` (not `g++-aarch64-linux-gnu`) is the native
         # arm64 package on this image.
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y ninja-build python3 g++ && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y ninja-build python3 g++; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           python3 -m pip install --user --upgrade pip
           python3 -m pip install --user "cmake>=3.25"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"

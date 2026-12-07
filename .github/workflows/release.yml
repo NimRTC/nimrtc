@@ -1352,9 +1352,9 @@ jobs:
               echo
               echo "> ⚠️ **This is an UNSIGNED pre-1.0 Tech Preview release.**"
               echo "> The release assets are published without detached GPG"
-              echo "> signatures because the `GPG_PRIVATE_KEY` / `GPG_FINGERPRINT`"
+              echo "> signatures because the \`GPG_PRIVATE_KEY\` / \`GPG_FINGERPRINT\`"
               echo "> secrets are not configured in this repository."
-              echo "> Verify integrity using the per-platform `.sha256` files only."
+              echo "> Verify integrity using the per-platform \`.sha256\` files only."
               echo "> Signed releases resume with v1.0.0 (see RELEASING.md §3.3)."
             } >> dist/release_notes.md
           else

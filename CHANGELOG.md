@@ -509,6 +509,80 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **The `docs` CI job's `actionlint` step never linted anything: it died
+  on a literal glob before it started.**
+  The step was `uses: docker://rhysd/actionlint:1.7.7` with
+  `args: .github/workflows/*.yml`.  The Docker action's ENTRYPOINT is the
+  `actionlint` executable and `args:` are handed to it as literal argv
+  entries — there is no shell between the action and the executable, so
+  the glob arrives as the 20-byte string `.github/workflows/*.yml` and
+  the tool exits 3 with
+  `could not read ".github/workflows/*.yml": no such file or directory`
+  (run `47794313697`, job `146544116100`, 2026-12-07).
+
+  The step now runs with no arguments: actionlint finds the nearest
+  `.github/workflows` directory itself, which is the same set of files
+  the glob was reaching for.
+
+  **Fixing the glob exposed three latent defects that the dead step had
+  been hiding** — the lint never ran, so nothing in the workflows had
+  been checked:
+
+  1. **`hardware.yml` names a runner label actionlint does not know.**
+     The hardware leg runs on `runs-on: [self-hosted, windows,
+     gpu-nvenc]`; the `gpu-nvenc` label is a custom one, so actionlint
+     reported it as an unknown runner label.  It is declared now in a new
+     `.github/actionlint.yaml` under `self-hosted-runner.labels`.  The
+     label *is* the contract — a hosted runner never picks the job up,
+     so a green check that means "nothing ran" cannot happen — and
+     declaring it keeps actionlint's verdict honest.
+
+  2. **Six `apt` retry loops had the shape
+     `for i in 1 2 3 4 5; do <cmd> && break || <fallback>; done`.**
+     shellcheck reported `SC2034` (`i` appears unused — it is: nothing
+     reads it) and `SC2015` (`A && B || C` is not if-then-else; `C` may
+     run when `A` is true — and it does, on every failed attempt).  The
+     loops are rewritten as an explicit `if`, which is what the code
+     meant: retry up to five times, sleep 15 s between attempts.
+
+  3. **`ci-retry.yml` expanded `${FORCE_FLAG}` unquoted.**
+     `FORCE_FLAG` is `--force` on the manual-dispatch path and empty on
+     the automatic one.  An empty expansion must disappear from the argv
+     entirely — argparse rejects an empty argument — and an unquoted
+     expansion is word-split.  It is now an argv array
+     (`retry_args+=(--force)`), which expands to nothing when empty under
+     bash 4.4+.
+
+- **The pre-1.0 "unsigned release" footer in `release.yml` silently lost
+  two of its lines.**
+  The footer is built with `echo "> ..."` — double quotes — and two of
+  its lines contained **unescaped backticks**:
+  `the \`GPG_PRIVATE_KEY\` / \`GPG_FINGERPRINT\`` and
+  `the per-platform \`.sha256\` files only.`  Inside double quotes bash
+  performs command substitution on backticks, so the shell ran the
+  commands `GPG_PRIVATE_KEY`, `GPG_FINGERPRINT` and `.sha256`, printed
+  `command not found` to stderr, and put the **empty** strings into the
+  release body.  The published body therefore said
+  `> signatures because the  / ` and
+  `> Verify integrity using the per-platform  files only.`
+
+  The backticks are now escaped.  The same file already had the rule
+  written down for the ```bash``` block below it ("these lines are
+  single-quoted on purpose… observed on the v1.0.2 draft"), but the two
+  lines here did not follow it.
+
+- **`test_svt_av1_roundtrip.cpp` did not compile with GCC's
+  `-Werror=unused-variable`.**
+  The file declares `constexpr std::uint8_t kStartCode[4]` and then
+  compares the start code **byte by byte against literals**, so the
+  constant is never read.  MSVC does not warn about it; GCC does, and
+  the five Linux CI legs (`linux-gcc / x86_64`, `linux-gcc / aarch64`,
+  `linux-sanitizers / asan-ubsan`, `linux-sanitizers / tsan.clang`,
+  `linux-fuzz / clang`) all build with `-Werror`, so all five failed
+  (run `47794313697`, 2026-12-07).  The constant is now what the
+  comparison uses — `std::equal(std::begin(kStartCode),
+  std::end(kStartCode), data)` — which is both the fix and clearer.
+
 - **拥塞控制纵向（`bwe` / `net_feedback` / `video_bitrate_control` /
   `pacing`）有四条缺陷，全部是同一个形状：把协议规定的判据换成了
   在正常路径上等价的近似式。**

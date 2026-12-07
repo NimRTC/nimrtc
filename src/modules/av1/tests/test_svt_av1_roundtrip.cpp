@@ -125,14 +125,18 @@ bool annex_b_to_low_overhead(const std::uint8_t* data, std::size_t size,
                              std::vector<std::uint8_t>& out) noexcept {
     out.clear();
     if (!data || size == 0) return false;
-    if (size < 4 || !(data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1)) {
+    if (size < 4) {
         out.assign(data, data + size);
         return true;
     }
     constexpr std::uint8_t kStartCode[4] = {0x00, 0x00, 0x00, 0x01};
+    if (!std::equal(std::begin(kStartCode), std::end(kStartCode), data)) {
+        out.assign(data, data + size);
+        return true;
+    }
     auto find_start = [&](std::size_t from, std::size_t& prefix_len) -> std::size_t {
         for (std::size_t j = from; j + 3 < size; ++j) {
-            if (data[j] == 0 && data[j + 1] == 0 && data[j + 2] == 0 && data[j + 3] == 1) {
+            if (std::equal(std::begin(kStartCode), std::end(kStartCode), data + j)) {
                 prefix_len = 4;
                 return j;
             }

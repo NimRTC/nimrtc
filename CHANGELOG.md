@@ -44,6 +44,15 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **丢包率改在**观测窗口**上测量，并做指数平滑（v1-bwe-loss-window）。**
+  `plugins::NetFeedbackConfig` 新增两个字段：`loss_observation_window`
+  （默认 500 ms = RFC 8698 §5.1.2 的 `LOGWIN`）与 `loss_smoothing_alpha`
+  （默认 0.1 = `ALPHA`）；`plugins::NetFeedbackSnapshot` 新增
+  `tc_loss_ratio` 与 `has_tc_loss_ratio`；`plugins::BweFeedback` 新增
+  `windowed_loss_rate` 与 `has_windowed_loss_rate`。**公共面纯 additive**
+  （ADR-015）：不新增公共头，manifest 与分类基线（209）不变，不产窗口化
+  比率的调用方（自定义 `INetFeedback`、既有单测）行为逐字不变。
+
 - **V3 — dav1d 的默认姿态已决定：保持 OFF，作为文档化的 opt-in variant**
   （v3-dav1d-default-posture）。
   `NIMRTC_PLUGINS_DAV1D` 的默认值**保持 OFF**（决策本身不改），并把这个
@@ -508,6 +517,84 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   零代码 / 零构建改动，不改写任何既有计划的 DoD。
 
 ### Fixed
+
+- **The install tree's vendored-closure acceptance was asserting a
+  property of the *configuration*, not of the code.**
+  The tree-side criterion asserts that three vendored archives are in
+  the staged bundle's `lib/`.  Each of them is gated behind an option
+  that defaults **OFF**: `NIMRTC_PLUGINS_DAV1D`,
+  `NIMRTC_VENDORED_LIBSAMPLERATE`, `NIMRTC_VENDORED_LIBYUV`.  With an
+  option off, the wrapper declares an empty **INTERFACE** stub — the
+  archive is never *built*, so it is never installed, so the criterion
+  **must** fail.
+  Measured: with all three options off, the rebuilt and restaged tree
+  has **none** of `nimrtc_vendor_dav1d.lib` /
+  `nimrtc_vendor_libsamplerate.lib` / `yuv.lib`, and the criterion
+  reports `nimrtc_vendor_dav1d.lib 必须在暂存安装树的 lib/ 里`.
+  The CI platform legs do pass `-DNIMRTC_PLUGINS_DAV1D=ON`, but **the
+  three install-tree acceptance suites do not run in CI at all** — CI
+  wires up the slice's *tool* (`--self-test` and the report), not the
+  acceptance file.  So the criterion's actual state is: *whoever
+  happened to turn the options on is the one who sees green.*
+  **Not fixed here, and deliberately so.**  Fixing it means either
+  building the three archives unconditionally — changing the default
+  build's size and dependency surface, which is out of this slice's
+  write set — or restating the criterion as "assert the archive is in
+  the tree **when the option is on**", which admits that it measures
+  the configuration.  Both change the acceptance file's *meaning*, so
+  the call belongs to the owner.
+
+
+- **一次丢包不再等于一次乘性下降 —— 判据从「逐次 feedback 的瞬时比率」换成
+  「窗口化 + 平滑后的比率」（v1-bwe-loss-window）。**
+  改前 `transport_manager.cpp` 每次 feedback 算一次
+  `tc_packets_lost / (tc_packets_received + tc_packets_lost)` 并直接喂给
+  BWE 的 2% 阈值：**一条只带两个包的 feedback 丢一个就是 50%**，阈值被跨过
+  → 一次减半。而 2% 阈值低于它自己的分辨率 —— 20 包/窗丢 1 个是 5%（阈值的
+  2.5 倍），丢 20% 也是同一档。
+  改后：丢包率在**时间窗口**（500 ms）上测量、**指数平滑**（`ALPHA = 0.1`）
+  —— 这是 RFC 8698 §5.1.2（NADA）的原文判据；**重叠的 `base_seq` 区间只算
+  一次**（transport-wide-cc 草案 §3.1：base seq 可回退，重叠部分必须标成
+  “not received”，重复计入会把每个乱序包算成一次丢包）；**窗口未满不算数**
+  （`has_tc_loss_ratio` 为假，BWE 不判定）。BWE 的边沿触发比的是**窗口化**
+  比率，没有它才回落到逐次比率。
+  用例：`src/modules/net_feedback/tests/test_net_feedback.cpp`（窗口未满 /
+  够包才测 / 平滑 / 重叠不重复 / 窗口滚动 / 非正窗口禁用）与
+  `src/modules/bwe/tests/test_bwe.cpp`（单包丢失不降 / 持续丢失仍降 /
+  判定用窗口化比率 / 无窗口化比率时回落）。验收套件：
+  `tests/acceptance/v1-bwe-loss-window/acceptance.test.cjs`。
+  **同时修掉一处误引**：代码里那句「RFC 8698 §5.1：一次丢包事件一次减半，
+  2% 阈值」在 RFC 8698 里**不存在** —— RFC 8698 是 NADA，§5.1 是接收端
+  小节，它**没有 2% 阈值也没有「减半」**；「一次丢包事件一次减半」出自
+  TFRC（**RFC 5348 §5.2**），而 2% 阈值是**本仓库自己的调参**（在 50 包的
+  窗口上 1 个包 ≈ 2%，是可判定的最小粒度），现已如实标注。
+
+- **Goog-CC 的 REMB 覆写不再在持续丢包期间抬高估计。**
+  该分支原只查 `loss_event_pending_`（边沿触发的闩锁），而闩锁在减半施加
+  之后**立刻清空**、持续丢包期间不会重新置位 —— 于是 `!loss_event_pending_`
+  恒真：丢包还在继续，REMB 就把速率抬回去。结果是**减半有界、抬升无界**，
+  100 ms 级振荡。改后该分支同时查 `is_lossy`：**只有「对端报告没有丢包」的
+  样本才采纳 REMB**；链路仍然有损时，乘性下降拥有速率的决定权。AIMD 前端
+  （`bwe.cpp`）带同一条规则 —— 两个前端必须一致，否则换个前端就换了行为。
+  用例：`GoogCcBweTest.SustainedLossDoesNotLetTheRembOverrideTheEstimate` /
+  `GoogCcBweTest.ACleanSampleStillTakesTheRembOverride`（两条都做过变异
+  验证：去掉 `!is_lossy` 时前者变红）。
+
+- **`net_feedback` 的序号记账从 O(n²) 改成 O(1)。**
+  改前 collector 对每条 feedback 的每个包**线性扫描**已记账的序号集合 ——
+  反馈里的包数是接收端在途包数（高码率下几百个），10-20 次/秒的
+  transport-cc 节奏意味着每秒几百万次比较，而这条路径本该是引擎最便宜的
+  一条。改后用**按序号直接索引的滑动窗口位图**（`kSeqWindow = 4096`，槽位
+  带 tag 以识别回收）：反馈之间的重叠区间只算一次，测试是 O(1)。
+
+- **GMSSL 后端做控制通道时现在会得到一个显式错误，而不是一个挂死的通道。**
+  `control_transport()` 原来只判 `dtls.lock()` 非空 —— 而 GMSSL 后端**没有**
+  app-data 能力，于是控制通道挂在那里，既不报错也不工作。改后 DTLS seam
+  多一个 `supports_app_data()`（`IDtlsSession` 上的 virtual，默认 false），
+  引擎用它判能力：后端扛不住 app data 时**明确报错**。用例：
+  `tests/test_engine_control_channel.cpp`
+  `EngineControlChannel.ADtlsBackendThatCannotCarryAppDataIsAHardError`
+  （变异验证：判据换回裸 `dtls.lock()` 时变红）。
 
 - **The vendored-closure checker could not see two of the three ways a
   module reaches a vendored archive — and a fourth archive was missing

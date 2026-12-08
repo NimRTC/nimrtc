@@ -241,6 +241,31 @@ wrapper 挪了目录，检查跟着走。
     `nimrtc_vendor_libsamplerate.lib` / `yuv.lib`。
 11. 暂存的 `NimRTCConfig.cmake` **链**这三个归档。
 
+> **树侧判据是「配置」的属性，不是「代码」的属性**（2026-12-08 实测）。
+>
+> 这三个归档各自被一个**默认 OFF** 的开关门着：
+>
+> | 归档 | 开关 | 默认 |
+> |---|---|---|
+> | `nimrtc_vendor_dav1d` | `NIMRTC_PLUGINS_DAV1D` | **OFF** |
+> | `nimrtc_vendor_libsamplerate` | `NIMRTC_VENDORED_LIBSAMPLERATE` | **OFF** |
+> | `yuv` | `NIMRTC_VENDORED_LIBYUV` | **OFF** |
+>
+> 开关关着的时候 wrapper 声明的是**空的 INTERFACE 桩** —— 归档**根本没被
+> 构建**，于是当然不会被安装，于是判据 10 **必然失败**。实测：把三个开关
+> 都关掉重建再暂存，树里 `nimrtc_vendor_dav1d.lib` /
+> `nimrtc_vendor_libsamplerate.lib` / `yuv.lib` **三个都不在**，
+> 判据 5 报
+> `nimrtc_vendor_dav1d.lib 必须在暂存安装树的 lib/ 里`。
+>
+> 所以这条判据**只在「构建了这些归档的配置」下有意义**。CI 的三个平台
+> leg 都带 `-DNIMRTC_PLUGINS_OPENH264=ON -DNIMRTC_PLUGINS_DAV1D=ON`，
+> 但**这三片安装树验收根本没有在 CI 里跑**（CI 只接了本片的**工具**
+> `--self-test` 与报告两步，验收文件本身只在本地的
+> `v1-install-tree-module-closure` 执行腿里被间接触发）。
+> 于是这条判据的实际状态是：**谁恰好把开关打开，谁就绿** ——
+> 它测的是配置，不是代码。
+
 ### 四、边界与回归
 
 12. `src/engine/` **不**被修改。
@@ -319,4 +344,29 @@ SvtAv1Enc）。
 - **验证**：工具在真实树上绿；把 libvpx 那一条拿掉就**红**；合成直接链的
   树也**红**。安装守卫（`if(TARGET ...)` + `STATIC_LIBRARY` 检查）让新条目
   在选项关闭时是 no-op，所以默认 bundle 不变。
+
+## 实施记录（2026-12-08）
+
+- **树侧判据（10/11）测的是配置，不是代码。** 见上面 §三 的方框：三个
+  归档各自被一个**默认 OFF** 的开关门着，关着的时候 wrapper 声明的是空
+  INTERFACE 桩，归档根本没被构建，于是也不会被安装，于是判据**必然**
+  失败。实测把三个开关都关掉重建暂存，三个 `.lib` 全都不在树里，判据
+  报 `nimrtc_vendor_dav1d.lib 必须在暂存安装树的 lib/ 里`。
+  CI 的平台 leg 带 `-DNIMRTC_PLUGINS_DAV1D=ON`，但**这三片安装树验收
+  根本没在 CI 里跑**（CI 只接了工具本身），所以这条判据的实际状态是
+  「谁恰好把开关打开谁就绿」。
+  **这不是一条可以现在就修掉的缺陷** —— 修它要么把三个归档改成无条件
+  构建（改默认构建的体积与依赖面，**越界**），要么把判据改成
+  「**开关开着时**才断言归档在树里」（承认它测的是配置）。
+  两条都要改**验收文件的语义**，属于产品决定，**留给 owner 拍**。
+- **`nimrtc_vendor_libvpx` 的 wrapper 有三个桩形状，不是两个**：开关关
+  (`if(NOT NIMRTC_VENDORED_LIBVPX)`)、submodule 缺席
+  (`if(NOT EXISTS ...)`)、**没有 perl**（`find_program(... perl)`）——
+  上游的 `rtcd.pl` 生成器需要 perl，缺了就退化成空桩。工具的
+  「填充与否」判定读的是 `if(NOT EXISTS ...)` 守卫，所以第三种（缺 perl）
+  它**看不见**：它会认为 libvpx **被构建了**，于是要求归档在安装清单里
+  —— 而实际构建里它是空桩，归档**不存在**，也就没有缺口要报。
+  这个方向是**保守的**（宁可多查，不可漏查），所以目前**不是缺陷**，
+  但「libvpx 在清单里」这条断言在**缺 perl 的机器**上是在断言一个
+  **永远不会出现在树里**的归档 —— 那条断言要等 perl 才有意义。
 

@@ -97,6 +97,7 @@ BWE 的 `loss_rate`。**feedback 之间的连续性完全没有进入判据**。
 - `src/modules/net_feedback/tests/test_net_feedback.cpp`（改：新用例）
 - `src/modules/bwe/src/bwe.cpp`（改：阈值判定改用窗口化丢包率；修引用）
 - `src/modules/bwe/src/goog_cc_bwe.cpp`（改：同上；修引用）
+- `src/modules/bwe/src/loss_criterion.hpp`（新增：判据只有一份实现，两个前端共用）
 - `src/modules/bwe/tests/test_bwe.cpp`（改：新用例）
 - `src/engine/src/transport_manager.cpp`（改：不再逐次 feedback 算瞬时比率）
 - `tests/acceptance/v1-bwe-loss-window/acceptance.test.cjs`（新增）
@@ -434,8 +435,57 @@ BWE 的丢包事件判定改成：
 
 两个前端带**同一条**规则 —— 换个前端就换了行为，这条在拥塞链路上不可接受。
 
-### 五之二、能力声明与实现必须同源（这条是实施中踩出来的真缺陷）
+### 五之一之二、丢包阈值低于它自己的分辨率（本片第三条，也是本片最后一条）
 
+上面 §五之一 修的是「REMB 绕过变更速率有界」，是**频率**上的洞。本片原来
+的判据还有**分辨率**上的洞，而这一条是外部审阅点名的：
+
+> **丢包阈值低于它自己的分辨率。** `loss_rate` 是单窗口比率，分辨率 1/N；
+> 20 包/窗时丢 1 个就是 5%，是 2% 阈值的 2.5 倍，丢 20% 也是同一档。
+> `a3ada72d` 只限住了频率，没修分辨率 —— 一个抖动包换 20 秒糊画。
+
+实施时把这条查到底，得到三个结论：
+
+**一、本片（`5b0b5f24`）已经把「单窗口比率」换掉了，但没换掉「比率」。**
+§五 换掉的是**测量的范围**（逐次 feedback → 观测窗口），这条换掉的是**判据
+的分辨率**。两者不是一回事：窗口化之后，判据仍然是「比率 ≥ 2%」，而 **N 个
+包的比率分辨率就是 1/N**，所以 2% 阈值比它的测量**更细**：
+
+| 窗口内丢包 | 窗口内总包 | 比率 | 相对 2% 阈值 |
+|---|---|---|---|
+| 1 | 50 | 2 % | 正好压在阈值上 |
+| 1 | 20 | 5 % | 2.5 倍 |
+| 20 | 100 | 20 % | 10 倍 |
+
+**三种情况落在同一档**，判据无法区分。后果是**一个抖动包**（乱序、单次队列
+溢出都能造成）就足以换掉整个拥塞区间的带宽。
+
+**二、修的不是阈值的「值」，是判据「用上了什么」。** 换一个百分比（1%？5%？
+10%？）只是挪动「哪一种情况先跨过」，**任何一个百分比都分辨不了**「一个包被
+抖掉了」和「五分之一的窗口掉了」—— 百分比是一个**不含分辨率**的陈述。
+分辨它们的是**计数**：比率是把信息扔掉的那个测量，**计数**才是把两种情况
+分开的那一个。
+
+所以判据变成**两条**：
+
+1. 窗口化比率 ≥ 2 %；
+2. **窗口内丢掉的包数 > 1**。
+
+一个包是测量能分辨的**最细区别**，按构造就是噪声；**两个包**才是一「串」，
+一串才是拥塞。阈值本身（2 %）与 `kMinWindowPackets`（50）都没动。
+
+**三、计数必须与比率描述同一批包，所以计数由采集器报。** `net_feedback` 侧
+把窗口的**去重后**计数（`tc_window_packets_lost` / `tc_window_packets_total`）
+与比率一起报出来，引擎把它送进 `BweFeedback::windowed_packets_lost` /
+`windowed_packets_total`。如果计数取的是**最后一次 feedback** 的，它与窗口
+的比率就不是同一批包 —— 判据在拿两个测量互相比较。
+
+**四、判据只有一份实现**（`src/modules/bwe/src/loss_criterion.hpp`），两个前端
+共用。这条与 §五之一 是同一个理由：**前端是宿主的选择**，换个前端就换了行为，
+在拥塞链路上不可接受。**没有计数时**（自定义 `INetFeedback`、手搓
+`BweFeedback` 的既有调用方）回落到「只看比率」，逐字保持它们一直以来的行为。
+
+### 五之二、能力声明与实现必须同源（这条是实施中踩出来的真缺陷）
 上面那条 `supports_app_data()` 的修复**自己带出了第二个缺陷**，而且它比
 第一个更难看见，值得单列：
 
@@ -484,6 +534,10 @@ app data —— 这正是「扛不住就明确报错」这条修复要暴露的�
 | 延迟的 REMB 被丢弃（`pending_remb_bps_ = 0`） | `BweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed`、`GoogCcBweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed` |
 | 抬升判据去掉 `remb > current_bps_` | `BweTest.ARembBetweenTheSmoothedValueAndTheTargetDoesNotLowerIt` |
 | Goog-CC 的守卫换回 `!delay_overuse` | `GoogCcBweTest.ARembDoesNotUndoTheRttDrivenBackOff` |
+| **判据去掉计数条件**（`packets_lost < kMinLossPackets` 不再拒绝） | `BweTest.ASingleLostPacketInAWindowIsNotCongestion`、`BweTest.TheCountAndTheRatioMustAgree`、`GoogCcBweTest.ASingleLostPacketInAWindowIsNotCongestion`、`GoogCcBweTest.TheCountAndTheRatioMustAgree`、`GoogCcBweTest.TheTwoFrontEndsJudgeTheSameWindowTheSameWay`（5 条） |
+| **采集器不报窗口计数**（`tc_window_packets_*` 置 0） | 上面那 5 条 + `NetFeedback.TheWindowReportsItsLostPacketCount`、`NetFeedback.TheWindowsCountsAreTheDeduplicatedOnes`（7 条） |
+| **引擎把计数清零**（不送进 `BweFeedback`） | `TransportManagerBwe.FeedBweCarriesTheWindowsCounts`（1 条） |
+| **Goog-CC 前端只比比率**（不复用共享判据） | 10 条（含 `GoogCcBweTest.ASingleLostPacketInAWindowIsNotCongestion`、`GoogCcBweTest.TheTwoFrontEndsJudgeTheSameWindowTheSameWay`、`GoogCcBweTest.LossCausesMultiplicativeDecrease`） |
 
 ### 七、验收套件
 

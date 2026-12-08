@@ -124,7 +124,7 @@ test('判据 4：三个缺过的归档既在安装清单里、也在安装后的
     }
 });
 
-test('判据 5：暂存出来的真实安装树里，三个归档在 lib/ 里且 config 链了它们', () => {
+test('判据 5：暂存出来的真实安装树里，**建出来的**归档在 lib/ 里且 config 链了它们', () => {
     // 执行腿：没有暂存好的安装树就跳过（不是静默 PASS）。
     const libdir = path.join(STAGED_PREFIX, 'lib');
     const cfgPath = path.join(libdir, 'cmake', 'NimRTC', 'NimRTCConfig.cmake');
@@ -132,15 +132,122 @@ test('判据 5：暂存出来的真实安装树里，三个归档在 lib/ 里且
         return; // 没有暂存树 —— 源侧判据 4 已覆盖，本腿需要构建产物。
     }
 
-    for (const arch of VENDORED_ARCHIVES) {
-        assert.ok(fs.existsSync(path.join(libdir, `${arch}.lib`)),
-            `判据 5：${arch}.lib 必须在暂存安装树的 lib/ 里`);
+    // ---- 判据 5 是「配置」的属性，不是「代码」的属性 --------------------
+    //
+    // 三个归档各自被一个**默认 OFF** 的开关门着（见本片规格 §三 的方框）：
+    //
+    //   | 归档                          | 开关                       | 默认 |
+    //   |-------------------------------|----------------------------|------|
+    //   | `nimrtc_vendor_dav1d`         | `NIMRTC_PLUGINS_DAV1D`      | OFF  |
+    //   | `nimrtc_vendor_libsamplerate`  | `NIMRTC_VENDORED_LIBSAMPLERATE` | OFF |
+    //   | `yuv`                         | `NIMRTC_VENDORED_LIBYUV`    | OFF  |
+    //
+    // 开关关着的时候 wrapper 声明的是**空的 INTERFACE 桩** —— 归档**根本没被
+    // 构建**，于是当然不会被安装，于是「`.lib` 必须在 `lib/` 里」这条断言
+    // **必然失败**。实测：把三个开关都关掉重建再暂存，树里三个 `.lib`
+    // **三个都不在**。
+    //
+    // 所以判据的形状必须是**条件式**的：
+    //
+    //   - 归档**被构建了**（构建树里有它）-> **必须**在暂存树的 `lib/` 里；
+    //     少了它，下游宿主链接它的消费者会撞上 LNK2019 —— 这正是本条
+    //     判据要抓的东西；
+    //   - 归档**根本没被构建** -> **不断言**它在树里（它不在才是对的）。
+    //
+    // 「被构建了没有」是从**构建树**读出来的，不是从开关名读出来的：
+    // 读开关名要维护一张选项表，那正是会悄悄烂掉的东西。
+
+    const buildDir = path.join(ROOT, 'build');
+
+    function wasBuilt(arch) {
+        // 构建树里的副本；暂存树不算（那只是 bundle）。
+        const hits = [];
+        const walk = (dir) => {
+            let entries;
+            try {
+                entries = fs.readdirSync(dir, { withFileTypes: true });
+            } catch {
+                return;
+            }
+            for (const e of entries) {
+                const p = path.join(dir, e.name);
+                if (e.isDirectory()) {
+                    if (e.name === '_install') continue; // 暂存树不是构建树
+                    walk(p);
+                } else if (e.name === `${arch}.lib` || e.name === `${arch}.a`) {
+                    hits.push(p);
+                }
+            }
+        };
+        walk(buildDir);
+        return hits.length > 0;
     }
 
+    for (const arch of VENDORED_ARCHIVES) {
+        const inBundle = fs.existsSync(path.join(libdir, `${arch}.lib`)) ||
+            fs.existsSync(path.join(libdir, `${arch}.a`));
+        const built = wasBuilt(arch);
+
+        if (built) {
+            assert.ok(inBundle,
+                `判据 5：${arch} 在构建树里（被构建了），所以它必须在暂存安装树的 lib/ 里 —— ` +
+                '少了它，下游宿主链接它的消费者会撞上 LNK2019');
+        }
+        // 没被构建 -> 它的缺席是配置在说话，不是缺陷。不断言它必须在，
+        // 也不断言它必须不在 —— 判据 5b 的工具那条腿管「少了被建过的
+        // 归档」，这里的职责只是「不把没建的当缺陷」。
+    }
+
+    // config 侧的链是无条件的：暂存的 NimRTCConfig.cmake 把 vendored 名字
+    // 平铺在 `_nimrtc_vendor_names` 里，`find_library()` 找不到就静默跳过
+    // —— 所以「链了」这一半在所有配置下都成立，可以无条件断言。
     const cfg = fs.readFileSync(cfgPath, 'utf8');
     for (const arch of VENDORED_ARCHIVES) {
         assert.ok(cfg.includes(arch),
             `判据 5：暂存的 NimRTCConfig.cmake 必须链 ${arch}`);
+    }
+});
+
+// 判据 5b：**工具自己**看暂存树，并且看的是「配置无关」的那一层。
+//
+// 判据 5 是「配置」的属性（开关关着时归档不存在），而工具的 `--root`
+// 模式是「代码」的属性：它问的是「暂存树里少了**被构建过的**归档吗」。
+// 两者互补 —— 判据 5 盯住那三个具体的归档，工具盯住全部 14 个，
+// 而且工具在暂存树少归档时**必须报红**。
+test('判据 5b：工具以 --root 看暂存树，必须绿；且它能抓住「树里少一个归档」', () => {
+    const libdir = path.join(STAGED_PREFIX, 'lib');
+    const cfgPath = path.join(libdir, 'cmake', 'NimRTC', 'NimRTCConfig.cmake');
+    if (!fs.existsSync(cfgPath)) {
+        return; // 没有暂存树 —— 需要构建产物。
+    }
+
+    const r = runPy(['tools/check_install_tree_vendor_closure.py',
+        '--root', STAGED_PREFIX]);
+    assert.equal(r.status, 0,
+        `判据 5b：工具对暂存树必须跑绿：\n${r.out}`);
+    assert.match(r.out, /staged tree .*: nimrtc_av1 consumes nimrtc_vendor_dav1d/,
+        '判据 5b：工具必须报出暂存树里 av1 消费 dav1d 归档这一事实');
+
+    // 负向：把一个**被构建过**的归档从暂存树里挪走，工具**必须**报红。
+    // 这是整条判据的价值所在 —— 一个只会说「绿」的工具证明不了任何事。
+    //
+    // 用 dav1d：它被 av1 模块 PRIVATE 链着，模块归档里带着 `dav1d_*`
+    // 引用，所以它是「暂存树少归档 -> 下游 LNK2019」的确切形状。
+    const staged = path.join(libdir, 'nimrtc_vendor_dav1d.lib');
+    if (!fs.existsSync(staged)) {
+        return; // 那个配置下 dav1d 不在树里 —— 无从挪走。
+    }
+    const hidden = staged + '.acceptance-hidden';
+    fs.renameSync(staged, hidden);
+    try {
+        const red = runPy(['tools/check_install_tree_vendor_closure.py',
+            '--root', STAGED_PREFIX]);
+        assert.notEqual(red.status, 0,
+            `判据 5b：暂存树少了 nimrtc_vendor_dav1d.lib，工具必须报红：\n${red.out}`);
+        assert.match(red.out, /nimrtc_vendor_dav1d is missing from the bundle/,
+            '判据 5b：报红的消息必须点名缺失的归档');
+    } finally {
+        fs.renameSync(hidden, staged);
     }
 });
 

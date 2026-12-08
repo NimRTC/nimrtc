@@ -726,6 +726,39 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   passes.  A gate that quietly degrades into doing nothing is worse
   than no gate at all.
 
+- **The Goog-CC front-end could raise its target on a report that said the
+  link was congested.**
+  The AIMD front-end guarded its REMB override on the link itself — a
+  REMB is adopted only on a report that said there was **no** loss — and
+  the Goog-CC front-end did not.  Its guard consulted only
+  `loss_event_pending_`, which is **edge-triggered**: it is set when the
+  loss rate crosses the threshold from below and cleared as soon as the
+  multiplicative decrease has been applied.  So the *second* still-lossy
+  report arrives with the latch already down, and the override adopts
+  the receiver's (stale, higher) estimate — a bounded reduction
+  fighting an unbounded increase, walking the sender straight back into
+  the wall it had just been throttled away from.
+
+  Measured: with the Goog-CC estimator the saturated-link benchmark's
+  `estimate_did_not_climb_while_congested` invariant failed on roughly
+  **one run in five** (the AIMD estimator: zero in 12+ runs), because
+  whether the latch happened to be down depended on the loss pattern's
+  timing.  The guard now also consults `is_lossy`, so the two
+  front-ends agree — or the choice between them would change the
+  behaviour on a lossy link.
+
+  Two regression tests: `SustainedLossDoesNotLetTheRembOverrideTheEstimate`
+  (the defect) and `ACleanSampleStillTakesTheRembOverride` (the
+  counterpart, so the guard cannot become a ratchet that never takes the
+  receiver's estimate into account).  Mutation-verified: with the
+  `&& !is_lossy` guard removed the first test fails at every one of its
+  20 samples, the estimate climbing to 1.6 Mbps while the link reported
+  20 % loss.
+
+  Note that CI's E6 benchmark leg runs the **default** `aimd`
+  estimator, so this path is not gated by CI in either direction; a
+  goog-cc leg would be worth adding.
+
 - **Nothing in CI could have caught a vendored archive going missing
   from the staged bundle.**
   The vendored closure is load-bearing: a consumer that pulls the av1

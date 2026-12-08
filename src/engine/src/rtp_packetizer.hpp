@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 #include <nimrtc/core/bytes.hpp>
 
@@ -69,6 +70,28 @@ struct RtpPacketSpec {
      *  on the caller's clock basis.  Ignored when
      *  `abs_send_time_ext_id == 0`. */
     std::uint32_t abs_send_time_24mhz = 0;
+
+    /** The RTP Stream Identifier of the simulcast layer this packet
+     *  belongs to, or empty for a non-simulcast packet.
+     *
+     *  RFC 8853 §5.5: the layers named in `a=rid` / `a=simulcast` are
+     *  related on the RTP level *only* through this identifier — the
+     *  SDP names alone do not bind a packet to a layer.  RFC 8852 §3.3
+     *  defines the element: the payload is the rid itself, ASCII
+     *  encoded and not null terminated.
+     *
+     *  Ignored when `rid_ext_id == 0` (the extension was not
+     *  negotiated). */
+    std::string_view rid{};
+
+    /** The negotiated extension id for the RTP Stream Identifier.
+     *
+     *  RFC 5285 §6: the extension id is negotiated per direction, so it
+     *  is the *peer's* number (the id it advertised in its SDP for
+     *  `urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id`), not a
+     *  constant.  0 means "not negotiated" — the element is then not
+     *  emitted at all. */
+    std::uint16_t rid_ext_id = 0;
 };
 
 /** Builds outbound RTP packets.

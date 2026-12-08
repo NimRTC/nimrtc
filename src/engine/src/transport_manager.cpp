@@ -266,6 +266,12 @@ void TransportManager::feed_bwe_from_net_feedback(
             // the estimator judges on.
             fb.windowed_loss_rate    = snap.tc_loss_ratio;
             fb.has_windowed_loss_rate = snap.has_tc_loss_ratio;
+            // The window's **counts** travel with the ratio: a ratio
+            // over N packets resolves to 1/N, so the ratio alone cannot
+            // tell one jittered packet from a fifth of the window
+            // dropped.  The count is what tells them apart.
+            fb.windowed_packets_lost  = snap.tc_window_packets_lost;
+            fb.windowed_packets_total = snap.tc_window_packets_total;
             break;
 
         case plugins::NetFeedbackSource::kLossRtt:

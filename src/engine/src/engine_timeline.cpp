@@ -111,7 +111,76 @@ void NimRTCEngine::observe_timeline(const rtp::PacketView& pv) noexcept {
 }
 
 
+void NimRTCEngine::observe_rtp_stream_id(const rtp::PacketView& pv) noexcept {
+    // The peer's extension id: 0 means the peer never advertised the
+    // RTP Stream Identifier, so there is nothing to look for.
+    const std::uint16_t ext_id =
+        impl_->video_state.remote_rid_ext_id.load(std::memory_order_acquire);
+    if (ext_id == 0 || !pv.extension.has_value()) {
+        return;
+    }
+
+    // An SSRC whose rid is already known never walks the block again:
+    // the rid of a stream does not change (RFC 8852 §3 scopes the value
+    // by source identifier and media session, not per packet).
+    auto it = impl_->video_state.inbound_rid_by_ssrc.find(pv.ssrc);
+    if (it != impl_->video_state.inbound_rid_by_ssrc.end()) {
+        return;
+    }
+
+    auto elem = rtp::find_extension_element(pv.extension->data,
+                                            pv.extension->type,
+                                            ext_id);
+    if (!elem) {
+        return;  // NotFound (the peer sent no stream id) or malformed.
+    }
+
+    // The payload is the rid itself: ASCII encoded and *not* null
+    // terminated (RFC 8852 §3.3).  RFC 8852 §3 constrains the value to
+    // alphanumerics, and the one-byte header form caps the element data
+    // at 16 bytes (RFC 8285 §4.2) — the same limit the RFC 8851 §10
+    // rid grammar implies.
+    const core::ByteSpan e = elem.value();
+    if (e.empty() || e.size() > rtp::kRtpStreamIdMaxLen) {
+        return;
+    }
+    // Only alphanumerics are accepted (RFC 8852 §3: "the only allowed
+    // byte values for these IDs are decimal 48 through 57, 65 through 90,
+    // and 97 through 122").  A value with anything else in it is not a
+    // stream id, and recording it would put a non-rid into the stats.
+    for (const std::uint8_t c : e) {
+        const bool alnum = (c >= '0' && c <= '9') ||
+                           (c >= 'A' && c <= 'Z') ||
+                           (c >= 'a' && c <= 'z');
+        if (!alnum) return;
+    }
+
+    const std::string rid(reinterpret_cast<const char*>(e.data()), e.size());
+    impl_->video_state.inbound_rid_by_ssrc.emplace(pv.ssrc, rid);
+    impl_->video_state.inbound_rids.push_back(rid);
+    core::log::Logger::instance().info(
+        "engine[simulcast]: ssrc " + std::to_string(pv.ssrc) +
+        " carries the stream id '" + rid + "'");
+}
+
+
 void NimRTCEngine::handle_rtp(const rtp::PacketView& pv) noexcept {
+    // ---- The RTP Stream Identifier (RFC 8852 §3.3) ----------------------
+    //
+    // RFC 8853 §5.5: the simulcast layers are related on the RTP level
+    // *only* through this element — the `a=rid` / `a=simulcast` lines
+    // name the layers, but the packet says which layer it belongs to.
+    //
+    // The observation is cheap and bounded: the element is looked for
+    // once per SSRC, and after that the SSRC's rid is known and the
+    // lookup is skipped.  (The per-SSRC map is the gate: an SSRC that
+    // is already mapped never walks the extension block again.)
+    //
+    // The extension id is the one the *peer* advertised (RFC 5285 §6
+    // negotiates it per direction); 0 means it was never negotiated, and
+    // then there is nothing to look for.
+    observe_rtp_stream_id(pv);
+
     // ---- Cross-end timeline capture reconstruction (ADR-017) -----------
     //
     // Runs before the media demux below and independently of it: both the

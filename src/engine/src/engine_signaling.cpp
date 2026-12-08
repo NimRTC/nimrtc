@@ -792,6 +792,43 @@ std::string NimRTCEngine::create_offer() noexcept {
                 sdp::MediaDescription::Simulcast sc;
                 sc.send_rids = rids;
                 video.simulcast = std::move(sc);
+
+                // ---- The RTP Stream Identifier extmap ---------------------
+                //
+                // a=extmap:2 urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id
+                //
+                // The `a=rid` / `a=simulcast` lines name the layers, but
+                // they do **not** bind a packet to a layer.  RFC 8853 §5.5
+                // requires the layers to be related on the RTP level
+                // through the RTP Stream Identifier, and RFC 8852 §4.3
+                // registers the extension URI for it.  Without this
+                // extmap the peer cannot parse the element, so it cannot
+                // tell which of the m-line's SSRCs belongs to which layer
+                // — the very thing the rid lines were added for.
+                //
+                // RFC 5285 §6 negotiates the id per direction: the id a
+                // sender uses on the wire is the one it advertised itself.
+                // So advertising 2 here means "packets I send carry the
+                // stream id under id 2", and the id we parse the peer's
+                // packets with is the one *it* advertised (resolved in
+                // `process_remote_sdp`).
+                //
+                // Id 2 is the id Chrome has used for this extension on its
+                // video m-lines for years, and it does not collide with
+                // the other ids that share the m-section: abs-send-time
+                // (4) and — on the audio m-line — ssrc-audio-level (1).
+                // All of them fit the RFC 8285 one-byte form, so a packet
+                // carrying both the stream id and abs-send-time stays a
+                // single 0xBEDE block (RFC 8285 §4.1.2 forbids mixing the
+                // one-byte and the two-byte header form in one packet).
+                sdp::MediaDescription::ExtMap rid_em;
+                rid_em.id        = static_cast<int>(rtp::kRtpStreamIdDefaultLocalId);
+                rid_em.direction = sdp::Direction::SendRecv;
+                rid_em.uri       = std::string(rtp::kRtpStreamIdUri);
+                video.extmap.push_back(std::move(rid_em));
+                impl_->video_state.local_rid_ext_id.store(
+                    rtp::kRtpStreamIdDefaultLocalId,
+                    std::memory_order_release);
             }
         }
 
@@ -2021,6 +2058,94 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
         }
     }
 
+    // ---- The peer's RTP Stream Identifier extension id ------------------
+    //
+    // RFC 5285 §6: the extension id is negotiated per direction.  The id
+    // the peer advertised in ITS description is the id it will send
+    // under, so that is the id we parse their inbound packets with.
+    //
+    // This runs for BOTH descriptions — an offer (we are the answerer)
+    // and an answer (we are the offerer) — because in both cases the
+    // peer's description carries the id it will use when it sends to us.
+    // It is read from the FIRST m-section that advertises it and then
+    // reused for the remaining ones, the same way the abs-send-time id
+    // is resolved.
+    //
+    // The extension only matters when the peer actually sends simulcast:
+    // without `a=rid` / `a=simulcast` there is no layer to attribute, so
+    // the element would carry nothing.  The peer advertising the extmap
+    // is therefore the trigger — not our own configuration.
+    //
+    // The state is RE-SOLVED on every description rather than latched
+    // once: a renegotiation can withdraw the extension, and a stale id
+    // would then be a number the peer never agreed to.
+    {
+        impl_->video_state.remote_rid_ext_id.store(0, std::memory_order_release);
+        for (const auto& rm : remote.media) {
+            if (rm.type == sdp::MediaType::Application) continue;
+            for (const auto& em : rm.extmap) {
+                if (em.uri != rtp::kRtpStreamIdUri) continue;
+                if (em.direction == sdp::Direction::Inactive) continue;
+                // Direction semantics: SendOnly means the peer sends and
+                // we receive, so its packets carry the element.  SendRecv
+                // means both.  RecvOnly means the peer only receives, so
+                // it will not send us the element.
+                const bool peer_sends =
+                    em.direction == sdp::Direction::SendRecv ||
+                    em.direction == sdp::Direction::SendOnly;
+                if (!peer_sends) continue;
+                if (em.id <= 0 || em.id > 255) continue;
+                impl_->video_state.remote_rid_ext_id.store(
+                    static_cast<std::uint16_t>(em.id),
+                    std::memory_order_release);
+                core::log::Logger::instance().info(
+                    "engine[simulcast]: peer advertised the RTP stream "
+                    "identifier under extension id " + std::to_string(em.id));
+                break;
+            }
+            if (impl_->video_state.remote_rid_ext_id.load(
+                    std::memory_order_acquire) != 0) break;
+        }
+    }
+
+    // ---- Did the peer REJECT our RTP Stream Identifier? ------------------
+    //
+    // RFC 5285 §6: "An answerer that has no desire to receive the
+    // extension or does not understand the extension SHOULD remove it
+    // from the SDP answer."  So an answer that does NOT carry the
+    // extension we offered is a *rejection* — and a rejected extension
+    // must not be sent.
+    //
+    // We are the offerer here (the remote description was our answer), so
+    // the rejection is visible: our offer advertised the extension, and
+    // the peer's answer either echoes it or drops it.  When the peer
+    // dropped it, our own outbound packets must stop carrying the
+    // element — otherwise the peer receives an extension it never
+    // agreed to, which is exactly the failure the negotiation exists to
+    // prevent.
+    if (remote_is_answer &&
+        impl_->video_state.local_rid_ext_id.load(
+            std::memory_order_acquire) != 0) {
+        bool accepted = false;
+        for (const auto& rm : remote.media) {
+            if (rm.type != sdp::MediaType::Video) continue;
+            for (const auto& em : rm.extmap) {
+                if (em.uri != rtp::kRtpStreamIdUri) continue;
+                if (em.direction == sdp::Direction::Inactive) continue;
+                accepted = true;
+                break;
+            }
+            if (accepted) break;
+        }
+        if (!accepted) {
+            impl_->video_state.local_rid_ext_id.store(0, std::memory_order_release);
+            core::log::Logger::instance().warn(
+                "engine[simulcast]: the peer rejected the RTP stream "
+                "identifier extension (it is not in their answer) — our "
+                "packets will no longer carry the element");
+        }
+    }
+
     // ---- An answer needs no answer ---------------------------------------
     //
     // We are the offerer and the peer answered: the ICE credentials, the
@@ -2643,6 +2768,53 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
             ast.direction = sdp::Direction::SendRecv;
             ast.uri       = std::string(rtp::kAbsSendTimeUri);
             am.extmap.push_back(ast);
+        }
+
+        // Echo the RTP Stream Identifier extmap back on the video
+        // m-section.
+        //
+        // RFC 5285 §6: an answer that omits an extension the offer
+        // advertised is a *rejection* of that extension, and the peer
+        // then never parses it.  So when the peer offered the stream
+        // id, the answer must carry it.
+        //
+        // The id in the answer MUST be the id the offer used:
+        // "Identifiers values in the valid range MUST NOT be altered
+        // (remapped)" (RFC 5285 §6).  So the answer echoes the id the
+        // peer advertised — NOT the id we would have chosen ourselves.
+        //
+        // When we are the *offerer* (the remote description was our
+        // answer), the peer already echoed our own advertised id, and
+        // `local_rid_ext_id` is the id we advertised — so the same
+        // value is correct in both directions.
+        //
+        // The id we publish is also the id our own outbound packets
+        // carry, so the SDP and the wire agree by construction.
+        if (rm.type == sdp::MediaType::Video &&
+            !rm.rids.empty()) {
+            // The id the peer advertised for this extension, if any.
+            std::uint16_t peer_rid_id = 0;
+            for (const auto& em : rm.extmap) {
+                if (em.uri != rtp::kRtpStreamIdUri) continue;
+                if (em.id <= 0 || em.id > 255) continue;
+                peer_rid_id = static_cast<std::uint16_t>(em.id);
+                break;
+            }
+            const std::uint16_t answer_rid_id =
+                peer_rid_id != 0
+                    ? peer_rid_id
+                    : (impl_->video_state.local_rid_ext_id.load(
+                           std::memory_order_acquire) != 0
+                           ? impl_->video_state.local_rid_ext_id.load(
+                                 std::memory_order_acquire)
+                           : rtp::kRtpStreamIdDefaultLocalId);
+            impl_->video_state.local_rid_ext_id.store(
+                answer_rid_id, std::memory_order_release);
+            sdp::MediaDescription::ExtMap rid_em;
+            rid_em.id        = static_cast<int>(answer_rid_id);
+            rid_em.direction = sdp::Direction::SendRecv;
+            rid_em.uri       = std::string(rtp::kRtpStreamIdUri);
+            am.extmap.push_back(std::move(rid_em));
         }
 
         if (ice_t_) {

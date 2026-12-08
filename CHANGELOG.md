@@ -759,6 +759,47 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   estimator, so this path is not gated by CI in either direction; a
   goog-cc leg would be worth adding.
 
+- **The saturated-link benchmark's congestion guard was measuring the wrong
+  thing, and it went red on a link that was behaving correctly.**
+  The benchmark's `estimate_did_not_climb_while_congested` invariant is
+  the regression guard for the AIMD defect the benchmark itself
+  uncovered: the estimator must never raise its target on a report that
+  said the link was congested.  It decided that on the estimator's
+  **`reason`** field — and `reason` is **sticky**: it names the last
+  *change*, so it survives a report that changed nothing.
+
+  The shape that broke it is the normal shape of a congested link.  A
+  loss event arrives and the estimator's `change_interval` bound
+  **defers** the multiplicative decrease (the target moved too recently).
+  The estimator then correctly does **not** resume its additive increase
+  — the link is congested, and the guard it carries says so — but
+  `reason` still names the previous clean report's `aimd_increase`.
+  The benchmark read that as a raise that never happened and failed the
+  run.  Measured on the Windows leg of PR #216: the flagged report's
+  target had **not** moved up, and the very next report carried the
+  multiplicative decrease (a 741 kbps cut) that proves the congestion
+  signal was honoured.  The Linux leg of the same run was green, so the
+  failure was a function of the loss pattern's timing.
+
+  Two other candidate signals were wrong for the same kind of reason:
+  the reported estimate is an **exponentially smoothed** value, so it
+  drifts upwards by a few bits after a decrease without the estimator
+  having raised anything; and the before/after pair therefore cannot say
+  whether the target was raised either.
+
+  The verdict now comes from the estimator itself.
+  `plugins::BweEstimate` gains an additive `raised_target` field, set
+  only on the reports where the target actually moved up, and both
+  front-ends (AIMD and Goog-CC) report it.  The guard is decided on
+  that field, which is exact by construction.
+
+  A report that carries **no** `raised_target` field is now a **hard
+  error** rather than a report that raised nothing: the absence means
+  the artifact came from a binary that predates the field, and treating
+  that as "no raise" would turn the guard into a no-op that always
+  passes.  A gate that quietly degrades into doing nothing is worse
+  than no gate at all.
+
 - **The vendored closure's missing-archive hole has three candidate
   fixes, and all three are now measured rather than guessed.**
   The cheapest one turns out to be **one line**, because the reason CI's
@@ -899,6 +940,73 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   用例：`GoogCcBweTest.SustainedLossDoesNotLetTheRembOverrideTheEstimate` /
   `GoogCcBweTest.ACleanSampleStillTakesTheRembOverride`（两条都做过变异
   验证：去掉 `!is_lossy` 时前者变红）。
+
+- **The REMB override bypassed the very bound that had just been added to
+  the loss path — the decrease was bounded and the raise was not.**
+  `BweConfig::change_interval` is documented as "the minimum interval
+  between two consecutive bitrate changes", and the bound was added to
+  the **loss** path a few commits earlier (the loss event is edge-
+  triggered, so a link whose loss rate oscillated around the threshold
+  retriggered the decrease on every crossing).  The **REMB override** is
+  a raise, and it moved the target on *every* clean report that carried
+  a REMB — it never consulted the interval at all.  A peer that sends
+  REMB every 50 ms therefore moved the target 20 times per second, and
+  the bound was worth nothing on the raise path: the estimate oscillated
+  at the receiver's cadence.
+
+  Three defects, one shape — a path that changes the target without
+  consulting the state of the link:
+
+  1. **The raise was unbounded.**  It now observes `change_interval`, and
+     a REMB that arrives too soon is **deferred**, not discarded: "the
+     interval has not passed" is not "the receiver is wrong", and a REMB
+     that was dropped is a REMB the estimator will not see again until
+     the peer happens to send another one.  The deferred raise lands on
+     the first clean report that follows the interval.
+  2. **A "raise" could lower the target.**  The guard compared the
+     candidate against the **smoothed** value only.  The smoothed value
+     is an exponentially weighted average that *trails* the current
+     target, so after a raise it was still *below* the target — and a
+     REMB between the two passed the test.  The override then set the
+     target to a number **below** the one the raise had just installed,
+     undoing the response it was supposed to respect.  The candidate is
+     now compared against **both** the smoothed value and the current
+     target.
+  3. **The Goog-CC front-end's congestion guard was inert on the path it
+     guarded least.**  It consulted the **delay trend**
+     (`delay_overuse`) rather than the **congestion verdict** (`overuse`).
+     On the transport-cc path the two are the same thing — the trend *is*
+     the verdict — but on the **loss/RTT** path the verdict comes from
+     the RTT gate, and `delay_overuse` is always false there.  So the
+     guard did nothing on that path, and a REMB was adopted while the
+     estimator itself had just called the path congested.
+
+  A REMB raise is also now recorded as a **change** (`last_change_time_`)
+  and as the **end of the probe's run** (`last_probe_time_`), so the
+  additive increase does not claim the probe time on top of a REMB
+  raise.
+
+  Both front-ends carry the same rules — the choice between them must
+  not change the behaviour on a lossy link.  New cases:
+  `BweTest.TheRembRaiseIsBoundedByTheChangeInterval` /
+  `BweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed` /
+  `BweTest.ARembBetweenTheSmoothedValueAndTheTargetDoesNotLowerIt` /
+  `GoogCcBweTest.TheRembRaiseIsBoundedByTheChangeInterval` /
+  `GoogCcBweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed` /
+  `GoogCcBweTest.ARembDoesNotUndoTheRttDrivenBackOff`.
+
+  **变异验证**（四条，全部做过）：
+
+  | 变异 | 变红的用例 |
+  |---|---|
+  | REMB 抬升去掉 `may_change()` 闸门 | 上面 4 条（两个前端的「有界」与「延迟落地」） |
+  | 延迟的 REMB 被丢弃（`pending_remb_bps_ = 0`） | 两条 `ADeferredRembIsAppliedOnceTheIntervalHasPassed` |
+  | 抬升判据去掉 `remb > current_bps_` | `BweTest.ARembBetweenTheSmoothedValueAndTheTargetDoesNotLowerIt` |
+  | Goog-CC 的守卫换回 `!delay_overuse` | `GoogCcBweTest.ARembDoesNotUndoTheRttDrivenBackOff` |
+
+  两条既有用例（`RembMayRaiseButNeverUndoesATransportCcSample`）原先把
+  三条 feedback 压在 10/20 ms 内 —— 那是**旧行为**（抬升不受约束）才成立的
+  形状；它们现在按 200 ms 的 `change_interval` 布点，断言的性质不变。
 
 - **`net_feedback` 的序号记账从 O(n²) 改成 O(1)。**
   改前 collector 对每条 feedback 的每个包**线性扫描**已记账的序号集合 ——

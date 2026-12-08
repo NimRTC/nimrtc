@@ -800,6 +800,50 @@ struct VideoState {
      *  send / tick that needs it). */
     detail::VideoSimulcastNegotiation simulcast;
 
+    // ---- The RFC 8853 / RFC 8852 RTP Stream Identifier ------------------
+    //
+    // The `a=rid` / `a=simulcast` lines name the layers, but they do not
+    // bind a *packet* to a layer: RFC 8853 §5.5 requires the layers to be
+    // related on the RTP level through the RTP Stream Identifier
+    // extension (RFC 8852 §3.3), and RFC 8852 §4.3 says the extension is
+    // what "identifies the RTP stream" a rid refers to.  Without it the
+    // peer sees three named layers and cannot tell which packets belong
+    // to which one.
+    //
+    // The two ids below are *per direction* (RFC 5285 §6): the id we use
+    // on the wire is the one we advertised, and the id we parse the
+    // peer's packets with is the one the peer advertised.
+
+    /** The extension id *we* advertise for the RTP Stream Identifier.
+     *
+     *  It is the id our own outbound packets carry, so it has to be
+     *  published atomically: the negotiation runs on the signalling
+     *  thread and the packet path reads it on the encoder's thread.
+     *
+     *  0 means "not negotiated" — the element is then not emitted and the
+     *  peer cannot attribute our layers. */
+    std::atomic<std::uint16_t> local_rid_ext_id{0};
+
+    /** The extension id the *peer* advertised for the RTP Stream
+     *  Identifier — the id its inbound packets carry, and the one we
+     *  parse them with.  0 means "the peer never advertised it". */
+    std::atomic<std::uint16_t> remote_rid_ext_id{0};
+
+    /** The rid each inbound SSRC was seen carrying.
+     *
+     *  The mapping is what turns the peer's packets into layers: an
+     *  SSRC alone says "a source", and the rid says "which layer of the
+     *  simulcast ladder".  Recorded from the RTP Stream Identifier
+     *  element (RFC 8852 §3.3) on the packets themselves.
+     *
+     *  Keyed by SSRC; the value is the rid string. */
+    std::map<std::uint32_t, std::string> inbound_rid_by_ssrc;
+
+    /** The rids the peer's SSRCs advertised, in the order they were first
+     *  seen.  Used by the stats projection so the host can see the
+     *  peer's ladder without reading the per-SSRC map. */
+    std::vector<std::string> inbound_rids;
+
     // ---- The SVC receive gate (r6-svc-receive-vp9) ----------------------
     //
     // The receive-side VP9 SVC layer selection: the requested maximum

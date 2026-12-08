@@ -141,6 +141,79 @@ const InboundRtpStats* find_entry(const std::vector<InboundRtpStats>& list,
     return nullptr;
 }
 
+/** Build an RTP packet carrying an RTP Stream Identifier element.
+ *
+ *  The element rides in the RFC 8285 one-byte header form (profile
+ *  0xBEDE): one header byte, `[id << 4 | len - 1]`, then the rid
+ *  itself (RFC 8852 §3.3 — the payload is the rid, ASCII encoded and
+ *  *not* null terminated).
+ *
+ *  The header is written by hand, for the same reason `make_rtp()` is:
+ *  the point is the *engine's* accounting, not the RTP module's
+ *  encoding choices. */
+std::vector<std::uint8_t> make_rtp_with_rid(std::uint32_t ssrc,
+                                             std::uint16_t seq,
+                                             std::uint32_t timestamp,
+                                             std::uint8_t pt,
+                                             std::size_t payload_bytes,
+                                             std::string_view rid,
+                                             std::uint16_t ext_id) {
+    if (rid.empty() || rid.size() > 16 || ext_id < 1 || ext_id > 14) return {};
+
+    // The extension block: the element header byte, the rid, then zero
+    // padding up to the 32-bit boundary (RFC 8285 §4.1).  A 1-byte rid
+    // needs 2 bytes of block, so one padding byte completes the word.
+    std::vector<std::uint8_t> block;
+    block.push_back(static_cast<std::uint8_t>(
+        (static_cast<std::uint32_t>(ext_id) << 4) |
+        static_cast<std::uint32_t>(rid.size() - 1u)));
+    block.insert(block.end(), rid.begin(), rid.end());
+    while ((block.size() % 4u) != 0u) block.push_back(0x00);
+
+    std::vector<std::uint8_t> out;
+    out.reserve(12 + 4 + block.size() + payload_bytes);
+
+    // Byte 0: version 2 (bits 6-7) plus the extension bit (bit 4).
+    out.push_back(0x90);
+    out.push_back(static_cast<std::uint8_t>(pt & 0x7F));
+    out.push_back(static_cast<std::uint8_t>((seq >> 8) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>(seq & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((timestamp >> 24) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((timestamp >> 16) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((timestamp >> 8) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>(timestamp & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((ssrc >> 24) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((ssrc >> 16) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((ssrc >> 8) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>(ssrc & 0xFF));
+
+    // The extension header: the profile and the length in 32-bit words.
+    out.push_back(0xBE);
+    out.push_back(0xDE);
+    out.push_back(static_cast<std::uint8_t>((block.size() / 4u) >> 8));
+    out.push_back(static_cast<std::uint8_t>(block.size() / 4u));
+    out.insert(out.end(), block.begin(), block.end());
+
+    out.insert(out.end(), payload_bytes, 0x00);
+    return out;
+}
+
+/** A peer's offer that advertises the RTP Stream Identifier extension
+ *  under id 2 (RFC 8852 §4.3 registers the URI). */
+std::string peer_offer_with_rid_extmap() {
+    return
+        "v=0\r\n"
+        "o=- 1 1 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 102\r\n"
+        "c=IN IP4 0.0.0.0\r\n"
+        "a=rtpmap:102 H264/90000\r\n"
+        "a=rid:f send\r\n"
+        "a=simulcast:send f\r\n"
+        "a=extmap:2 urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id\r\n";
+}
+
 // ---------------------------------------------------------------------------
 // Fixture
 // ---------------------------------------------------------------------------
@@ -486,6 +559,90 @@ TEST_F(EngineInboundRtpStats, TheEntryKeepsItsTotalsAfterTheSourceStops) {
               before.inbound_rtp_streams.front().packets_received);
     EXPECT_EQ(after.inbound_rtp_streams.front().bytes_received,
               before.inbound_rtp_streams.front().bytes_received);
+
+    engine.close();
+}
+
+// ============================================================================
+// 9. The RTP Stream Identifier (RFC 8852 §3.3)
+// ============================================================================
+
+// The peer tells us which simulcast layer a source carries — but only if
+// we agreed on the extension first.
+//
+// RFC 5285 §6 negotiates the extension id per direction, so the engine
+// only looks for the element when the peer's SDP advertised it.  Without
+// that advertisement there is nothing to look for: the id the element
+// would carry is a number the peer never gave us, and guessing one would
+// read a random byte out of the extension block.
+TEST_F(EngineInboundRtpStats, TheInboundRidIsOnlyReadWhenThePeerAdvertisedIt) {
+    EngineConfig cfg = make_config();
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    // The peer never advertised the extension: the engine must not
+    // attribute a layer to the source.
+    const auto pkt = make_rtp_with_rid(kPeerVideoSsrc, 1, 0, kVideoPt, 40,
+                                       "f", 2);
+    ASSERT_FALSE(pkt.empty());
+    feed(engine, pkt);
+
+    const auto s = engine.stats();
+    ASSERT_EQ(s.inbound_rtp_streams.size(), 1u);
+    EXPECT_TRUE(s.inbound_rtp_streams.front().rid.empty())
+        << "without a negotiated extension id there is no rid to report — "
+           "the engine must not invent one";
+
+    engine.close();
+}
+
+// With the extension negotiated, the source's rid is reported.
+//
+// This is the receive-side half of the simulcast story: the offer names
+// the layers, and the RTP Stream Identifier says which packets belong to
+// which one.  A host that receives simulcast cannot otherwise tell the
+// layers apart (RFC 5956 puts them on different SSRCs, but the SSRCs
+// carry no layer name).
+TEST_F(EngineInboundRtpStats, TheInboundRidIsReportedWhenThePeerAdvertisedIt) {
+    EngineConfig cfg = make_config();
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    // The peer's offer advertises the extension under id 2 and sends
+    // the layer "f".
+    ASSERT_TRUE(engine.process_remote_sdp(peer_offer_with_rid_extmap())
+                    .has_value());
+
+    const auto pkt = make_rtp_with_rid(kPeerVideoSsrc, 1, 0, kVideoPt, 40,
+                                       "f", 2);
+    ASSERT_FALSE(pkt.empty());
+    feed(engine, pkt);
+
+    const auto s = engine.stats();
+    ASSERT_EQ(s.inbound_rtp_streams.size(), 1u);
+    EXPECT_EQ(s.inbound_rtp_streams.front().rid, "f")
+        << "the source's rid must be reported — it is what tells the host "
+           "which simulcast layer arrived";
+
+    engine.close();
+}
+
+// The rid is a property of the *source*, not of the packet: a second
+// packet from the same SSRC keeps the same rid.
+TEST_F(EngineInboundRtpStats, TheInboundRidIsAPropertyOfTheSource) {
+    EngineConfig cfg = make_config();
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+    ASSERT_TRUE(engine.process_remote_sdp(peer_offer_with_rid_extmap())
+                    .has_value());
+
+    feed(engine, make_rtp_with_rid(kPeerVideoSsrc, 1, 0, kVideoPt, 40, "f", 2));
+    feed(engine, make_rtp_with_rid(kPeerVideoSsrc, 2, 3000, kVideoPt, 40, "f", 2));
+
+    const auto s = engine.stats();
+    ASSERT_EQ(s.inbound_rtp_streams.size(), 1u);
+    EXPECT_EQ(s.inbound_rtp_streams.front().rid, "f");
+    EXPECT_EQ(s.inbound_rtp_streams.front().packets_received, 2u);
 
     engine.close();
 }

@@ -95,6 +95,17 @@ struct InboundSource {
 
     /** The source's current playout delay, in milliseconds. */
     std::uint32_t playout_delay_ms = 0;
+
+    /** The RTP Stream Identifier this source's packets carry.
+     *
+     *  RFC 8852 §3.3 defines the element; RFC 8853 §5.5 makes it the
+     *  *only* thing that binds a simulcast packet to a layer.  An SSRC
+     *  alone says "a source"; the rid says "which layer of the peer's
+     *  ladder".
+     *
+     *  Empty when the peer never advertised the extension, or when the
+     *  source's packets carry no such element. */
+    std::string rid;
 };
 
 /** The inbound RTP bookkeeping: one entry per source. */

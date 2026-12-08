@@ -121,6 +121,23 @@ struct GoogCcBwe::Impl {
     // the per-report question.
     bool raised_this_report_ = false;
 
+    // The receiver's opinion, held while the `change_interval` bound
+    // forbids adopting it.
+    //
+    // A REMB is the receiver's estimate of the **maximum** bitrate the
+    // path currently sustains (ADR-018 Decision 3): it is a hint about
+    // capacity, not an observation of the current state.  So it may
+    // raise the estimate and may never lower it — it is compared
+    // against **both** the smoothed value and the current target before
+    // it is adopted — and a REMB that arrives too soon after the last
+    // change is **deferred** rather than discarded, because the
+    // receiver's opinion does not expire because the estimator was busy.
+    //
+    // Zero means "no opinion pending" — a REMB of zero is below the
+    // floor and is clamped to `min_bitrate_bps` anyway, so the zero
+    // carries no information.
+    std::uint32_t pending_remb_bps_ = 0;
+
     // Minimum observed RTT (delay baseline) — the smallest RTT seen
     // *within the current baseline window*.
     //
@@ -327,21 +344,76 @@ struct GoogCcBwe::Impl {
         // AIMD front-end (`bwe.cpp`) carries the same rule; the two
         // front-ends must agree, or the choice between them changes the
         // behaviour on a lossy link.
+        //
+        // The guard is the **whole** congestion verdict, not just the
+        // delay trend: `overuse` is the delay signal's verdict (the RTT
+        // gate on the loss/RTT path, the arrival-series trend on the
+        // transport-cc path), and `delay_overuse` is only the
+        // transport-cc half of it.  The branch consulted `delay_overuse`
+        // alone, so on the **loss/RTT** path — where the congestion
+        // verdict comes from the RTT gate — a REMB was adopted while the
+        // path was congested.  That is the same defect the loss guard
+        // fixed, one branch over: the receiver's stale opinion walked
+        // the sender back into a path the estimator itself had just
+        // called congested.
+        //
+        // ---- And the raise is a *change*, so it observes the interval ------
+        //
+        // The REMB override is a **raise**, and `change_interval` is
+        // documented as "the minimum interval between two consecutive
+        // bitrate changes" — *any* change.  The override did not consult
+        // it: every clean report that carried a REMB moved the target to
+        // the receiver's number, so a peer sending REMB every 50 ms moved
+        // the target 20 times per second and the bound that had just
+        // been added to the loss path was worth nothing on the raise
+        // path.  The decrease was bounded and the raise was not, so the
+        // estimate oscillated at the receiver's cadence.
+        //
+        // A REMB that cannot be adopted yet is **deferred**, not
+        // discarded: the receiver's opinion does not expire because the
+        // estimator was busy, and dropping it would make the estimator
+        // ignore the receiver until the peer happened to send another
+        // one.
         if (feedback.remb_bps.has_value() && !loss_event_pending_ &&
-            !delay_overuse && !is_lossy) {
+            !overuse && !is_lossy) {
             std::uint32_t remb = static_cast<std::uint32_t>(
                 static_cast<double>(*feedback.remb_bps) * kRembTrustFactor);
             remb = std::clamp(remb, config_.min_bitrate_bps,
                               config_.max_bitrate_bps);
-            if (remb > smoothed_bps_) {
-                current_bps_ = remb;
-                last_reason_ = plugins::BweEstimate::Reason::REMBOverride;
-                raised_this_report_ = true;
-                last_change_time_ = feedback.timestamp;
-                // The target jumped: the send spacing follows it, so the
-                // arrival-trend baseline describes a different operating
-                // point now.
-                arrival_trend_.invalidate();
+
+            // Remember the receiver's opinion, even when it cannot be
+            // adopted yet: "the interval has not passed" is not "the
+            // receiver is wrong".
+            pending_remb_bps_ = remb;
+
+            // The candidate must clear **both** the smoothed value and
+            // the current target.  `smoothed_bps_` alone was not
+            // enough: the smoothed value trails the current target, so
+            // after a multiplicative decrease the smoothed value was
+            // still *above* the target, and a REMB between the two
+            // passed the `remb > smoothed_bps_` test — the override then
+            // set the target to a number **below** the one the decrease
+            // had just installed.  A "raise" that lowers the target is
+            // not a raise, and it undid the congestion response it was
+            // supposed to respect.
+            if (remb > smoothed_bps_ && remb > current_bps_) {
+                if (may_change(feedback.timestamp)) {
+                    current_bps_ = remb;
+                    last_reason_ = plugins::BweEstimate::Reason::REMBOverride;
+                    raised_this_report_ = true;
+                    last_change_time_ = feedback.timestamp;
+                    // A raise is the end of the probe's run: the probe's
+                    // elapsed time is measured against this clock, so a
+                    // REMB raise consumes the probe time rather than
+                    // letting the multiplicative probe claim it on top.
+                    last_probe_time_ = feedback.timestamp;
+                    pending_remb_bps_ = 0;
+                    // The target jumped: the send spacing follows it, so the
+                    // arrival-trend baseline describes a different operating
+                    // point now.
+                    arrival_trend_.invalidate();
+                }
+                // Otherwise the raise is deferred, not dropped.
             }
         }
 
@@ -429,6 +501,38 @@ struct GoogCcBwe::Impl {
             }
         }
 
+        // ---- The deferred REMB --------------------------------------------
+        //
+        // A REMB that arrived too soon after the last change was **held**
+        // rather than dropped (see the REMB block above).  It is applied
+        // here, once the interval has passed.
+        //
+        // It is applied *after* the loss and delay paths on purpose: the
+        // link's own signals decide the rate first, and the receiver's
+        // opinion is adopted on top of that.  A REMB that was held while
+        // the link was congested is therefore applied on a clean report —
+        // and if the link is *still* congested on this report, the
+        // pending opinion is dropped, because the receiver's estimate
+        // was made against a path that has since changed.
+        if (pending_remb_bps_ > 0 && !is_lossy && !overuse &&
+            may_change(feedback.timestamp)) {
+            const std::uint32_t remb = pending_remb_bps_;
+            if (remb > smoothed_bps_ && remb > current_bps_) {
+                current_bps_ = remb;
+                last_reason_ = plugins::BweEstimate::Reason::REMBOverride;
+                raised_this_report_ = true;
+                arrival_trend_.invalidate();
+                last_change_time_ = feedback.timestamp;
+                last_probe_time_ = feedback.timestamp;
+            }
+            pending_remb_bps_ = 0;
+        } else if (is_lossy || overuse) {
+            // The link is congested: the receiver's opinion was made
+            // against a path we have since changed, so it does not carry
+            // over.
+            pending_remb_bps_ = 0;
+        }
+
         smoothed_bps_ = static_cast<std::uint32_t>(
             config_.smoothing_alpha * static_cast<double>(current_bps_) +
             (1.0 - config_.smoothing_alpha) *
@@ -472,6 +576,7 @@ struct GoogCcBwe::Impl {
         decrease_start_ = std::nullopt;
         last_reason_ = plugins::BweEstimate::Reason::Initial;
         raised_this_report_ = false;
+        pending_remb_bps_ = 0;
         min_rtt_.reset();
         min_rtt_at_ = core::TimePoint{};
         last_loss_rate_ = 0.0;

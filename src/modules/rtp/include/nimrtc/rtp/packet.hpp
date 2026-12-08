@@ -5,6 +5,7 @@
 // see ADR-015 / docs/plan/v0.13-plan.md). Per-symbol sweep is
 // a v0.13.x follow-up.
 #include <nimrtc/core/api_version.hpp>
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -56,6 +57,41 @@ NIMRTC_API_STABLE inline constexpr std::uint16_t kExtProfileTwoByte = 0x1000;
 
 /** Highest element id that fits the RFC 5285 one-byte form. */
 NIMRTC_API_STABLE inline constexpr std::uint16_t kExtProfileOneByteMaxId = 14;
+
+/** The RTP Stream Identifier header extension URI (RFC 8852 §4.3).
+ *
+ *  This is the extension that binds a *rid* — the name the SDP gives a
+ *  simulcast layer (`a=rid:<id> send`, RFC 8851) — to the RTP packets
+ *  that carry that layer.  RFC 8853 §5.5 requires simulcast streams to
+ *  be related on the RTP level through RtpStreamId (RFC 8852); without
+ *  this extension the peer sees three named layers and cannot tell
+ *  which packets belong to which one.
+ *
+ *  The payload is the ASCII rid itself, not null terminated (RFC 8852
+ *  §3.3). */
+NIMRTC_API_STABLE inline constexpr std::string_view kRtpStreamIdUri =
+    "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id";
+
+/** The extension id we advertise for the RTP Stream Identifier.
+ *
+ *  RFC 5285 §6 negotiates the id per direction, so this is only "the
+ *  id *we* use".  Id 2 is the id Chrome has used for this extension on
+ *  its video m-lines, and it does not collide with the other ids that
+ *  share the same m-section: abs-send-time (4) and — on the audio
+ *  m-line — ssrc-audio-level (1).  All three fit the RFC 8285 one-byte
+ *  form, so a packet carrying both abs-send-time and the stream id
+ *  stays a single 0xBEDE block (RFC 8285 §4.1.2 forbids mixing the
+ *  one-byte and two-byte profiles in one packet). */
+NIMRTC_API_STABLE inline constexpr std::uint16_t kRtpStreamIdDefaultLocalId = 2;
+
+/** The longest rid an RTP Stream Identifier element may carry.
+ *
+ *  RFC 8852 §3.3: the identifier is ASCII encoded, and the one-byte
+ *  header form carries at most 16 bytes of element data (RFC 8285
+ *  §4.2).  RFC 8851 §10 restricts the rid-id to
+ *  `1*(alpha-numeric / "-" / "_")`, so a conforming rid is at most 16
+ *  characters long. */
+NIMRTC_API_STABLE inline constexpr std::size_t kRtpStreamIdMaxLen = 16;
 
 /** Locate the RFC 5285 / RFC 8285 extension element carrying `id` inside a
  *  parsed RTP header-extension block.
@@ -321,6 +357,42 @@ public:
     /** The extension id the abs-send-time element will be emitted under. */
     std::uint16_t abs_send_time_ext_id() const noexcept { return abs_send_time_id_; }
 
+    /** Emit the RTP Stream Identifier under a *negotiated* extension id.
+     *
+     *  RFC 8852 §3.3 defines the element: the payload is the rid itself,
+     *  ASCII encoded and **not** null terminated.  RFC 8853 §5.5 requires
+     *  simulcast streams to be related on the RTP level through this
+     *  identifier, so a packet that carries a simulcast layer must carry
+     *  the layer's rid — without it the peer sees the layer names in the
+     *  SDP and cannot tell which packets belong to which layer.
+     *
+     *  The element is composed with the abs-send-time element into a
+     *  *single* extension block when both are present: RFC 8285 §4.1.2
+     *  forbids mixing the one-byte and the two-byte header form in one
+     *  packet, so the two elements have to share a profile.  The block
+     *  uses the one-byte form (profile 0xBEDE) when every element fits
+     *  it, and the two-byte form (profile 0x1000) otherwise.
+     *
+     *  @param rid  The layer's rid (RFC 8851 §10: alphanumeric, "-" or
+     *              "_").  An empty rid clears the element.
+     *  @param id   The negotiated extension id.  `id == 0` clears it.
+     *
+     *  The rid is copied into the builder's own inline storage, so the
+     *  caller's string need not outlive the call and the build path
+     *  performs no heap allocation.
+     */
+    PacketBuilder& set_rtp_stream_id(std::string_view rid,
+                                     std::uint16_t id) noexcept;
+
+    /** The extension id the stream-id element will be emitted under
+     *  (0 when no stream id is set). */
+    std::uint16_t rtp_stream_id_ext_id() const noexcept { return rid_id_; }
+
+    /** The rid that will be emitted (empty when no stream id is set). */
+    std::string_view rtp_stream_id() const noexcept {
+        return std::string_view{rid_.data(), rid_len_};
+    }
+
     PacketBuilder& clear_extension() noexcept;
     PacketBuilder& set_payload(core::ByteSpan data);
     PacketBuilder& set_padding(std::size_t bytes);
@@ -361,6 +433,23 @@ private:
     std::optional<Extension> extension_;
     std::optional<AbsSendTime> abs_send_time_;
     std::uint16_t abs_send_time_id_ = 1;   // negotiated extension id (RFC 5285 §6)
+
+    // ---- The RTP Stream Identifier element (RFC 8852 §3.3) -------------
+    //
+    // The rid is held in *inline* storage rather than in a std::string:
+    // the element is stamped on every outbound packet of a simulcast
+    // layer, and a heap allocation per packet is exactly what the
+    // zero-allocation hot path exists to avoid.  RFC 8285 §4.2 caps the
+    // one-byte form's element data at 16 bytes, which is also the RFC
+    // 8851 §10 grammar's own limit for a conforming rid-id.
+    //
+    // `rid_len_` is 0 when no stream id is set — the element is then
+    // absent, and the builder emits only the abs-send-time element (or
+    // the raw extension the caller set).
+    std::array<char, kRtpStreamIdMaxLen> rid_{};
+    std::size_t  rid_len_ = 0;
+    std::uint16_t rid_id_  = 0;   // negotiated extension id (RFC 5285 §6)
+
     core::ByteSpan payload_{};
     std::size_t    padding_bytes_  = 0;
 };

@@ -285,6 +285,23 @@ void NimRTCEngine::wire_stream_sender(detail::VideoStream* s,
             spec.payload_type = enc->payload_type;
             spec.marker       = marker;
 
+            // ---- The RTP Stream Identifier (RFC 8852 §3.3) --------------
+            //
+            // RFC 8853 §5.5 requires the simulcast layers to be related
+            // on the RTP level through this identifier: the `a=rid` lines
+            // name the layers, but only the element on the packet binds a
+            // packet to one of them.  Without it the peer sees the layer
+            // names and cannot tell which packets belong to which layer.
+            //
+            // The extension id is the one *we* advertised (RFC 5285 §6
+            // negotiates it per direction), and 0 means it was never
+            // negotiated — then the element is simply absent.
+            if (!enc->rid.empty()) {
+                spec.rid = enc->rid;
+                spec.rid_ext_id = impl_->video_state.local_rid_ext_id.load(
+                    std::memory_order_acquire);
+            }
+
             // The abs-send-time extension (ADR-017) — the same seam the
             // default stream's callback stamps.
             if (config_.timeline_enabled) {
@@ -691,6 +708,31 @@ bool NimRTCEngine::add_video_stream(std::string_view stream_id,
         // already the primary's; `sender` is the raw mirror of the primary
         // encoding's packetizer.
         stream->sender = stream->encodings[0].sender.get();
+
+        // ---- The RTP Stream Identifier extension id ----------------------
+        //
+        // RFC 5285 §6: the extension id is negotiated per direction, so
+        // the id we stamp our *own* outbound packets with is the id we
+        // advertise in our offer.  It is fixed here, at stream creation,
+        // rather than at offer time: the packets have to carry the
+        // element whenever the host sends a frame, and the offer is not
+        // the only path into the send path (a host may push frames
+        // before it ever calls `create_offer()`).
+        //
+        // The id is only published when the stream actually has simulcast
+        // layers — a stream with no rid has nothing to identify, and an
+        // extension nobody advertised would be malformed on the wire.
+        if (config_.simulcast_enabled) {
+            bool has_rid = false;
+            for (const auto& e : stream->encodings) {
+                if (!e.rid.empty()) { has_rid = true; break; }
+            }
+            if (has_rid) {
+                impl_->video_state.local_rid_ext_id.store(
+                    rtp::kRtpStreamIdDefaultLocalId,
+                    std::memory_order_release);
+            }
+        }
     }
     {
         const auto* receiver_factory =
@@ -1777,6 +1819,17 @@ void NimRTCEngine::append_inbound_rtp_stats(
             entry.packets_lost = audio_packets_lost;
             entry.jitter_ms = audio_jitter_ms;
             entry.playout_delay_ms = audio_delay_ms;
+        }
+
+        // The RTP Stream Identifier (RFC 8852 §3.3) — the layer this
+        // source's packets belong to (RFC 8853 §5.5).  Empty when the
+        // peer never advertised the extension.
+        {
+            const auto rit =
+                impl_->video_state.inbound_rid_by_ssrc.find(ssrc);
+            if (rit != impl_->video_state.inbound_rid_by_ssrc.end()) {
+                entry.rid = rit->second;
+            }
         }
 
         out.push_back(std::move(entry));

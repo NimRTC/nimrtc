@@ -254,6 +254,27 @@ test('附：判据 5 的引文已修 —— RFC 8698 §5.1 的误引不再出现
 });
 
 // ---------------------------------------------------------------------------
+// 附：REMB 抬升也受「变更速率有界」约束（同源缺陷，Priority 2）
+// ---------------------------------------------------------------------------
+//
+// REMB 覆写是一次**抬升**，而 `BweConfig::change_interval` 记的是「两次
+// 连续码率变化之间的最小间隔」。那条闸门当时只加在了下降路径上，于是
+// REMB 抬升完全不受约束：对端每 50 ms 报一次 REMB 就是每秒搬 20 次速率。
+//
+// 这一组把三条规则逐条落成真实断言：抬升有界、延迟落地的 REMB 不被丢弃、
+// 「抬升」不压低速率；外加 Goog-CC 前端那条在 loss/RTT 路径上失效的守卫。
+test('附：REMB 抬升受 change_interval 约束，且不压低速率', () => {
+    runAndCheck('src/modules/bwe/tests', 'test_bwe_test',
+        'BweTest.TheRembRaiseIsBoundedByTheChangeInterval'
+        + ':BweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed'
+        + ':BweTest.ARembBetweenTheSmoothedValueAndTheTargetDoesNotLowerIt'
+        + ':GoogCcBweTest.TheRembRaiseIsBoundedByTheChangeInterval'
+        + ':GoogCcBweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed'
+        + ':GoogCcBweTest.ARembDoesNotUndoTheRttDrivenBackOff',
+        'REMB 抬升有界 / 延迟落地 / 不压低速率 / Goog-CC 守卫');
+});
+
+// ---------------------------------------------------------------------------
 // 变异验证记录（判据 13）
 // ---------------------------------------------------------------------------
 //
@@ -273,3 +294,15 @@ test('附：判据 5 的引文已修 —— RFC 8698 §5.1 的误引不再出现
 //      NetFeedback.TheLossRatioIsNotMeasuredBeforeTheWindowIsFull 失败
 //   ⑤ 滚动去掉（窗口不右移）：
 //      NetFeedback.TheWindowRollsAndForgetsOldFeedbacks 失败
+//   ⑥ REMB 抬升去掉 may_change() 闸门：
+//      BweTest.TheRembRaiseIsBoundedByTheChangeInterval 失败
+//      BweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed 失败
+//      GoogCcBweTest.TheRembRaiseIsBoundedByTheChangeInterval 失败
+//      GoogCcBweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed 失败
+//   ⑦ 延迟的 REMB 被丢弃（pending_remb_bps_ = 0）：
+//      BweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed 失败
+//      GoogCcBweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed 失败
+//   ⑧ 抬升判据去掉 remb > current_bps_：
+//      BweTest.ARembBetweenTheSmoothedValueAndTheTargetDoesNotLowerIt 失败
+//   ⑨ Goog-CC 的守卫换回 !delay_overuse：
+//      GoogCcBweTest.ARembDoesNotUndoTheRttDrivenBackOff 失败

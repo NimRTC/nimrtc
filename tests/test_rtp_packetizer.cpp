@@ -65,6 +65,9 @@ std::vector<std::uint8_t> reference_packet(const RtpPacketSpec& spec) {
         pb.set_abs_send_time(nimrtc::rtp::AbsSendTime{spec.abs_send_time_24mhz},
                               spec.abs_send_time_ext_id);
     }
+    if (spec.rid_ext_id != 0 && !spec.rid.empty()) {
+        pb.set_rtp_stream_id(spec.rid, spec.rid_ext_id);
+    }
     pb.set_payload(spec.payload);
     return pb.build();
 }
@@ -214,6 +217,85 @@ TEST(RtpPacketizer, AnEmptyPayloadProducesAHeaderOnlyPacket) {
 
     ASSERT_EQ(written, reference.size());
     EXPECT_EQ(actual, reference);
+}
+
+// ---------------------------------------------------------------------------
+// The RTP Stream Identifier (RFC 8852 §3.3)
+// ---------------------------------------------------------------------------
+
+// The simulcast layers are related on the RTP level *only* through this
+// element (RFC 8853 §5.5), so the packetizer has to carry it when the
+// negotiation says so.
+TEST(RtpPacketizer, CarriesTheRtpStreamIdWhenNegotiated) {
+    RtpPacketSpec spec = sample_spec();
+    spec.rid = "f";
+    spec.rid_ext_id = 2;
+
+    const std::vector<std::uint8_t> reference = reference_packet(spec);
+    std::vector<std::uint8_t> actual(reference.size(), 0);
+    const std::size_t written =
+        RtpPacketizer::build_into(spec, actual.data(), actual.size());
+
+    ASSERT_EQ(written, reference.size());
+    EXPECT_EQ(actual, reference);
+}
+
+// The element and the abs-send-time element have to share a profile: RFC
+// 8285 §4.1.2 forbids mixing the one-byte and the two-byte header form in
+// one packet.  So a packet carrying both is *one* extension block, not
+// two.
+TEST(RtpPacketizer, TheStreamIdAndTheAbsSendTimeShareOneExtensionBlock) {
+    RtpPacketSpec spec = sample_spec();
+    spec.abs_send_time_ext_id = 4;
+    spec.abs_send_time_24mhz = 0x00112233u;
+    spec.rid = "h";
+    spec.rid_ext_id = 2;
+
+    const std::vector<std::uint8_t> reference = reference_packet(spec);
+    std::vector<std::uint8_t> actual(reference.size(), 0);
+    const std::size_t written =
+        RtpPacketizer::build_into(spec, actual.data(), actual.size());
+
+    ASSERT_EQ(written, reference.size());
+    EXPECT_EQ(actual, reference);
+
+    // Exactly one extension block: the profile word, then one length
+    // word, then the two elements back to back.
+    EXPECT_EQ(actual[12], 0xBE);
+    EXPECT_EQ(actual[13], 0xDE);
+    EXPECT_EQ(actual[15], 0x02);        // two 32-bit words
+    EXPECT_EQ(actual[16], 0x42);        // id=4, 3 bytes
+    EXPECT_EQ(actual[20], 0x20);        // id=2, 1 byte
+    EXPECT_EQ(actual[21], 'h');
+}
+
+// A spec with no negotiated stream id must not carry the element: an
+// extension the peer never negotiated is malformed on the wire.
+TEST(RtpPacketizer, NoStreamIdIdMeansNoStreamIdOnTheWire) {
+    RtpPacketSpec spec = sample_spec();
+    spec.rid = "f";
+    spec.rid_ext_id = 0;      // never negotiated
+
+    const std::vector<std::uint8_t> reference = reference_packet(spec);
+    std::vector<std::uint8_t> actual(reference.size(), 0);
+    const std::size_t written =
+        RtpPacketizer::build_into(spec, actual.data(), actual.size());
+
+    ASSERT_EQ(written, reference.size());
+    EXPECT_EQ(actual, reference);
+    EXPECT_EQ(actual[0] & 0x10, 0u)   // the X bit is clear
+        << "a packet with no negotiated extension must carry none";
+}
+
+// The size the collaborator reports must include the stream id element.
+TEST(RtpPacketizer, ComputeSizeAccountsForTheStreamId) {
+    RtpPacketSpec spec = sample_spec();
+    spec.rid = "f";
+    spec.rid_ext_id = 2;
+
+    const std::size_t declared = RtpPacketizer::compute_size(spec);
+    const std::vector<std::uint8_t> reference = reference_packet(spec);
+    EXPECT_EQ(declared, reference.size());
 }
 
 // ---------------------------------------------------------------------------

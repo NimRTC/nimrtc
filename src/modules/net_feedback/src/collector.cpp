@@ -438,6 +438,8 @@ void Collector::update_loss_window(core::TimePoint now,
     if (config_.loss_observation_window.count() <= 0) {
         snap_.has_tc_loss_ratio = false;
         snap_.tc_loss_ratio = 0.0;
+        snap_.tc_window_packets_lost = 0;
+        snap_.tc_window_packets_total = 0;
         return;
     }
 
@@ -505,6 +507,21 @@ void Collector::update_loss_window(core::TimePoint now,
     // measured" until the window is full.
     snap_.has_tc_loss_ratio = has_full_loss_window_;
     snap_.tc_loss_ratio = smoothed_loss_ratio_;
+
+    // The window's **counts** are published next to the ratio.
+    //
+    // The ratio is the smoothed one, and a smoothed ratio has lost the
+    // thing the judgement actually needs: how many packets were lost.
+    // A ratio over N packets resolves to 1/N — one packet in twenty is
+    // 5 %, and twenty packets out of a hundred is 20 %, and *a
+    // threshold of 2 % crosses both*.  The count is what separates
+    // them, so the estimator gets it.
+    //
+    // The counts are the **window's** counts (after the overlapping
+    // feedback windows were de-duplicated), not the last feedback's:
+    // they have to describe the same population the ratio describes.
+    snap_.tc_window_packets_lost = window_lost;
+    snap_.tc_window_packets_total = window_total;
 }
 
 // ---------------------------------------------------------------------------

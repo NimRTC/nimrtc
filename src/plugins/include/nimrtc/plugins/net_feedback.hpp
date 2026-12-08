@@ -331,6 +331,36 @@ struct NIMRTC_API_STABLE NetFeedbackSnapshot {
      *  threshold expressed for a full one, so it is reported as "not
      *  measured" rather than as a number. */
     bool has_tc_loss_ratio = false;
+
+    /** The number of packets lost **inside the observation window**.
+     *
+     *  The ratio above is the *smoothed* one, and a smoothed ratio has
+     *  lost the very thing a congestion judgement needs: **how many
+     *  packets were lost**.  A ratio over N packets has a resolution of
+     *  1/N — one packet in twenty is 5 %, one packet in fifty is 2 %,
+     *  and twenty percent of a hundred packets is also 20 % of a
+     *  hundred packets.  A threshold expressed in percent cannot
+     *  separate those cases, and the only number that can is the count.
+     *
+     *  So the count is reported alongside the ratio, and the estimator
+     *  judges the **count** (one loss event needs more than a single
+     *  lost packet) with the ratio as the second condition.  Both are
+     *  measured over the same window, so they agree.
+     *
+     *  Meaningful only when `has_tc_loss_ratio` is true. */
+    std::uint32_t tc_window_packets_lost = 0;
+
+    /** The number of packets **accounted** inside the observation window
+     *  (received + lost).
+     *
+     *  This is the N of the ratio's resolution: the window's own
+     *  denominator, after the overlapping feedback windows were
+     *  de-duplicated.  It is what makes the resolution of the
+     *  measurement explicit, so an estimator can tell a window that
+     *  held fifty packets from one that held five hundred.
+     *
+     *  Meaningful only when `has_tc_loss_ratio` is true. */
+    std::uint32_t tc_window_packets_total = 0;
 };
 
 // ---------------------------------------------------------------------------

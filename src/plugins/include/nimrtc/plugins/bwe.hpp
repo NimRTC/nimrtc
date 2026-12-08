@@ -181,6 +181,30 @@ struct NIMRTC_API_STABLE BweFeedback {
      *  threshold expressed for a full one, so the estimator keeps its
      *  previous judgement rather than deciding on a half-window. */
     bool has_windowed_loss_rate = false;
+
+    /** The number of packets lost **inside the observation window**.
+     *
+     *  The ratio above has a resolution of 1/N — one packet in twenty
+     *  is 5 %, and twenty packets out of a hundred is 20 %, and a
+     *  threshold expressed in percent crosses both.  A ratio therefore
+     *  cannot tell "one packet was jittered" from "a fifth of the
+     *  window was dropped", and the two deserve different answers: one
+     *  costs a moment of blur, the other is congestion.
+     *
+     *  The count is the number that tells them apart, so it is reported
+     *  next to the ratio and the estimator judges **both**: the ratio
+     *  must be over the threshold *and* the count must be more than a
+     *  single lost packet.
+     *
+     *  Meaningful only when `has_windowed_loss_rate` is true. */
+    std::uint32_t windowed_packets_lost = 0;
+
+    /** The number of packets **accounted** inside the observation window
+     *  (received + lost) — the N the ratio's resolution is measured
+     *  against.
+     *
+     *  Meaningful only when `has_windowed_loss_rate` is true. */
+    std::uint32_t windowed_packets_total = 0;
 };
 
 // ---------------------------------------------------------------------------

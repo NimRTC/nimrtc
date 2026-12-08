@@ -518,6 +518,52 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **The installed bundle's Apple link line now carries the frameworks the
+  vendored archives reference, and a checker proves it.**
+  A static archive keeps the object code but **not** the link
+  properties -- so the Apple frameworks a vendored archive references
+  vanish from the installed bundle's link line exactly the way a
+  Windows SDK import library does.  The installed config's
+  `elseif(APPLE)` branch named the frameworks the closure **modules**
+  need (Metal, AVFoundation, ...) but **not** the ones the **vendored
+  archives** need, so a downstream host linking `nimrtc::engine` from
+  the installed bundle failed with
+
+  ```
+  ld: Undefined symbols for architecture arm64:
+    "_AudioComponentFindNext", referenced from:
+       _OpenAndSetupOneAudioUnit in libnimrtc_vendor_portaudio.a[15]
+    "_SecCertificateCopyData", referenced from:
+       _LoadSystemCaCertsMac in libwolfssl.a[37](ssl.c.o)
+  ```
+
+  The config now re-attaches them: `CoreAudio`, `AudioToolbox`,
+  `AudioUnit`, `CoreServices` (the PortAudio CoreAudio host API) and
+  `Security` (wolfSSL's Apple system-CA path, msquic's Darwin platform
+  layer, and the GmSSL wrapper).
+
+  The list is **not** hand-maintained: the new
+  `tools/check_install_tree_apple_frameworks.py` derives it from the
+  tree -- the `-framework <Name>` literals and
+  `find_library(<var>_FRAMEWORK <Name>)` calls inside each vendor
+  wrapper's Apple branch -- and compares it against what the installed
+  config names.  It is **condition-aware**: a framework behind a build
+  option that defaults OFF is reported as a note (naming it
+  unconditionally would break a host that lacks it), while one behind
+  an option that defaults ON is a hard requirement.  Option defaults
+  are read from the vendor trees' own declarations, and a vendor tree
+  that is not checked out contributes nothing rather than a false
+  alarm.
+
+  The checker has a self-test, and **six mutations** of its logic
+  (disabling the archive scan, ignoring the gate, always treating the
+  gate as off, not reading the config's branch, not recognising the
+  `-framework` literal, and inverting the missing-framework
+  comparison) are **all** caught by it.  The acceptance suite also
+  removes the `Security` line from the config and requires the
+  checker to go red and name it -- so the checker is proven able to
+  fail, not merely to pass.
+
 - **A missing vendored archive is now caught by three layers instead of
   none, and the tree-side criterion measures the code rather than the
   configuration.**

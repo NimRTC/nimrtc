@@ -634,3 +634,157 @@ int main() {
 而且修法有**两个方向**（把归属索引扩到「有规格的全部 87 片」，或者把
 没有套件的切片也配上套件），选哪个是**产品决定**。
 
+
+## 实施记录（2026-12-08 · 第五轮：macOS leg 暴露的**又一层**）
+
+前四轮把「暂存树少一个 vendored 归档」这件事接住了三层。owner 授权执行
+B + A + C 之后，三个修法都落地了，Windows 与 Linux 的 leg 都绿了。
+
+**然后 macOS 的 leg 红了** —— 而它红的方式**又是同一形状**。
+
+### 症状
+
+PR #217 的 `macos-clang / arm64` leg 在「Install + downstream proof」这一步
+链接失败：
+
+```
+ld: warning: ignoring duplicate libraries: '.../libnimrtc_engine.a'
+Undefined symbols for architecture arm64:
+  "_AudioComponentFindNext", referenced from:
+     _OpenAndSetupOneAudioUnit in libnimrtc_vendor_portaudio.a[15](pa_mac_core.c.o)
+  "_AudioUnitRender", referenced from:
+     _AudioIOProc in libnimrtc_vendor_portaudio.a[15](pa_mac_core.c.o)
+  "_SecCertificateCopyData", referenced from:
+     _LoadSystemCaCertsMac in libwolfssl.a[37](ssl.c.o)
+  "_SecTrustEvaluateWithError", referenced from:
+     _DoAppleNativeCertValidation in libwolfssl.a[34](internal.c.o)
+  ... （共 31 个）
+ld: symbol(s) not found for architecture arm64
+```
+
+**按来源归档分**（从日志里逐条抓出来的）：
+
+| 归档 | 未定义符号数 | 符号前缀 |
+|---|---|---|
+| `libnimrtc_vendor_portaudio.a` | 24 | `Audio*`（CoreAudio / AudioToolbox / AudioUnit） |
+| `libwolfssl.a` | 7 | `Sec*`（Security） |
+
+### 根因：闭包之上**还有一层**
+
+静态归档保留**目标代码**，但**不保留链接属性** —— 这一条本片前面几轮
+一直在用它（PRIVATE 链的东西在安装后消失）。同一形状在 Apple 上还多
+一层：**框架**。
+
+安装后的 config 的 `elseif(APPLE)` 分支**只点名了闭包模块需要的框架**
+（Metal / QuartzCore / AVFoundation / CoreMedia / CoreVideo /
+CoreGraphics / CoreFoundation / Foundation / AppKit /
+ApplicationServices / ScreenCaptureKit / VideoToolbox），
+**没有**点名 **vendored 归档**需要的那些：
+
+| vendored 归档 | Apple 上需要的框架 | 出处 |
+|---|---|---|
+| `nimrtc_vendor_portaudio` | CoreAudio, AudioToolbox, AudioUnit, CoreFoundation, CoreServices | `src/third_party/portaudio/CMakeLists.txt` 的 `elseif(APPLE)` 分支 |
+| `wolfssl` | Security, CoreFoundation | 上游自己的 CMake：`find_library(SECURITY_FRAMEWORK Security)` + `target_link_libraries(wolfssl PUBLIC ${CORE_FOUNDATION_FRAMEWORK} ${SECURITY_FRAMEWORK})` |
+| `msquic_platform` | Security, CoreFoundation | 上游 `src/platform/CMakeLists.txt` 的 `CX_PLATFORM STREQUAL "darwin"` 分支 |
+| `nimrtc_vendor_gmssl` | Security | `src/third_party/gmssl/CMakeLists.txt` 的 `elseif(APPLE)` 分支 |
+
+所以**修法 B（下游证明构造一个引擎）把这一层也照出来了**：下游证明
+一旦真的链上 vendored 归档的符号，缺框架就从「静默」变成「LNK2019 /
+Undefined symbols」。
+
+> **这是 B 的副作用，也是 B 的价值**：B 之前，下游证明只引用编译期宏，
+> 什么都不拉，所以**缺框架也看不见**。B 让缺框架第一次可见。
+
+### 修法：config 的 Apple 分支补上 vendored 归档的框架
+
+```cmake
+  list(APPEND _nimrtc_found_libs "-framework CoreAudio")
+  list(APPEND _nimrtc_found_libs "-framework AudioToolbox")
+  list(APPEND _nimrtc_found_libs "-framework AudioUnit")
+  list(APPEND _nimrtc_found_libs "-framework CoreServices")
+  list(APPEND _nimrtc_found_libs "-framework Security")
+```
+
+（`CoreFoundation` 已经在模块那一份里了。）
+
+**为什么不是把上游的框架列表照抄一遍**：那是一张会悄悄烂掉的表。
+所以**另起一条工具**从树上把它算出来 ——
+`tools/check_install_tree_apple_frameworks.py`。
+
+### 新工具：`check_install_tree_apple_frameworks.py`
+
+它问的问题很具体：**已发布的 vendored 归档在 Apple 上需要的框架，
+安装后的 config 是不是都点名了？**
+
+- **框架从树上读**：`-framework <Name>` 字面量与
+  `find_library(<var>_FRAMEWORK <Name>)` 调用，都在某个 vendor wrapper
+  的 **Apple 分支**里。分支是按**缩进**取的（CMake 的块结构就是这么读的）。
+- **归档 → wrapper 是按 target 名匹配**的（`add_library` / `ALIAS` /
+  `install(TARGETS …)` / `target_link_libraries` / `set_target_properties`），
+  **不是**按目录名 —— 归档名与 wrapper 目录名无关
+  （`nimrtc_vendor_portaudio` 在 `portaudio/`，`yuv` 在 `libyuv/`）。
+- **已发布的归档**从 config 的 `_nimrtc_vendor_names` 读出来 —— 跟 bundle
+  走，而不是维护一份拷贝。
+
+**条件感知**（这一层不做，工具就会误报）：
+
+```cmake
+if (ENABLE_SM4_CL)          # 默认 OFF
+    target_link_libraries(gmssl "-framework OpenCL")
+endif()
+```
+
+无条件点名 `OpenCL` 会**弄坏**没有它的宿主；不点名又会留下一个**潜在**
+的洞（哪天有人把开关打开）。所以工具分两种：
+
+- 开关**默认 ON** → 那个框架**现在就需要** → config 必须点名 → 缺了是
+  **FAIL**；
+- 开关**默认 OFF** → 现在**不需要** → 缺了是 **NOTE**，不是失败。
+
+开关的默认值从 vendor 树自己的 `option()` / `add_option()` 声明里读，
+所以 vendor 翻了默认值，检查跟着走。
+
+**submodule 的处理**：几个 vendor 树是 git submodule。**没 checkout 出来
+时**，上游自己的 CMakeLists 不在盘上，它的框架引用就**发现不了**。那
+**不是缺口** —— 那是「vendor 树没填充」，所以报 NOTE，工具保持绿。
+
+> 这条在实现时被真实撞到过：git worktree **不** checkout submodule
+> 内容，所以第一版工具在 worktree 里把 wolfssl 读成「0 个框架」，
+> 在主树里（submodule 已填充）才读出 `Security` + `CoreFoundation`。
+
+### 自测与变异验证
+
+新工具的自测有 **5 条**，全部经过**变异验证**（把工具的逻辑改坏，自测
+必须变红）：
+
+| 变异 | 结果 |
+|---|---|
+| 归档扫描被禁用（永远返回空） | **抓住** |
+| 开关条件被忽略 | **抓住** |
+| 开关永远当成 OFF | **抓住** |
+| config 的 Apple 分支不读 | **抓住** |
+| `-framework` 字面量不认 | **抓住** |
+| 「缺框架」的比较被取反 | **抓住** |
+
+**6 个变异，6 个都被抓住。**
+
+**反向验证**（最重要的一条）：把 config 里的
+`list(APPEND _nimrtc_found_libs "-framework Security")` 那一行删掉，
+工具**报红**并点名 `Security` —— 也就是**当年那个真实的洞**。
+
+这条反向验证同时进了**验收**（判据 6c）：验收亲自把那行删掉、断言工具
+报红、再把它写回去。
+
+### 新增验收判据
+
+| 判据 | 内容 |
+|---|---|
+| 6 | 安装后的 config 的 Apple 分支点名了每个 vendored 归档需要的框架（工具跑绿 + 报出它检查了什么） |
+| 6b | 工具的自测跑绿 |
+| 6c | **反向**：config 少一个框架 → 工具必须报红并点名它 |
+
+### 写集
+
+新工具与新判据都落在本片既有的写集里
+（`tools/check_install_tree_apple_frameworks.py` 已加入 allow 清单与
+required 产物清单）。

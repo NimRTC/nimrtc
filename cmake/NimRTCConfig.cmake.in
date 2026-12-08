@@ -409,6 +409,47 @@ elseif(APPLE)
   list(APPEND _nimrtc_found_libs "-framework ApplicationServices")
   list(APPEND _nimrtc_found_libs "-framework ScreenCaptureKit")
   list(APPEND _nimrtc_found_libs "-framework VideoToolbox")
+
+  # ---- The vendored archives' frameworks --------------------------------
+  #
+  # The list above covers the closure **modules**.  The **vendored
+  # archives** have their own frameworks, and they were missing here --
+  # which the downstream proof now catches (2026-12-08, the macOS leg
+  # of PR #217):
+  #
+  #   ld: Undefined symbols for architecture arm64:
+  #     "_AudioComponentFindNext", referenced from:
+  #        _OpenAndSetupOneAudioUnit in libnimrtc_vendor_portaudio.a[15]
+  #     "_SecCertificateCopyData", referenced from:
+  #        _LoadSystemCaCertsMac in libwolfssl.a[37](ssl.c.o)
+  #   ld: symbol(s) not found for architecture arm64
+  #
+  # The two vendored archives that need frameworks on Apple:
+  #
+  #   nimrtc_vendor_portaudio -> CoreAudio, AudioToolbox, AudioUnit,
+  #                              CoreFoundation, CoreServices
+  #     (src/third_party/portaudio/CMakeLists.txt, the APPLE branch of
+  #     its target_link_libraries: the CoreAudio host API --
+  #     AudioComponentFindNext / AudioUnitInitialize /
+  #     AudioConverterNew and friends.)
+  #
+  #   wolfssl -> Security, CoreFoundation
+  #     (src/third_party/wolfssl/src/CMakeLists.txt: upstream's own
+  #     CMake finds the Security framework for the Apple system-CA
+  #     path -- _SecCertificateCopyData / _SecTrustCreateWithCertificates
+  #     / _SecTrustEvaluateWithError -- and links CoreFoundation
+  #     alongside it.  The installed archive keeps the object code but
+  #     not those link properties.)
+  #
+  # The same shape as the Windows branch's system-library
+  # re-attachment: a static archive keeps the object code but not the
+  # link properties, so the framework names have to be re-attached
+  # here for the consumer's final link line.
+  list(APPEND _nimrtc_found_libs "-framework CoreAudio")
+  list(APPEND _nimrtc_found_libs "-framework AudioToolbox")
+  list(APPEND _nimrtc_found_libs "-framework AudioUnit")
+  list(APPEND _nimrtc_found_libs "-framework CoreServices")
+  list(APPEND _nimrtc_found_libs "-framework Security")
 elseif(UNIX)
   # NOTE: `UNIX` is true on Apple too, so this branch must come AFTER
   # the `APPLE` branch above -- otherwise the macOS leg would take the

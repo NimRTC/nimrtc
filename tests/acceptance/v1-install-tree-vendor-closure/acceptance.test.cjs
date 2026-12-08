@@ -252,7 +252,80 @@ test('判据 5b：工具以 --root 看暂存树，必须绿；且它能抓住「
 });
 
 // ---------------------------------------------------------------------------
-// 四、写集边界（ADR-075）—— 本片也有自己的边界
+// 四、源侧的 Apple 框架 —— 闭包之上的**又一层**
+// ---------------------------------------------------------------------------
+//
+// 2026-12-08：PR #217 的 macOS leg 暴露了这一层。
+//
+// 静态归档保留**目标代码**，但**不保留链接属性** —— 所以被 vendored 归档
+// 引用的 Apple 框架，会像 Windows SDK 的导入库一样从安装后的链接行上
+// 消失。安装后的 config 的 `elseif(APPLE)` 分支当时只点名了闭包**模块**
+// 需要的框架（Metal / AVFoundation / …），**没有**点名 vendored **归档**
+// 需要的那些，于是下游证明炸了：
+//
+//   ld: Undefined symbols for architecture arm64:
+//     "_AudioComponentFindNext", referenced from:
+//        _OpenAndSetupOneAudioUnit in libnimrtc_vendor_portaudio.a[15]
+//     "_SecCertificateCopyData", referenced from:
+//        _LoadSystemCaCertsMac in libwolfssl.a[37](ssl.c.o)
+//
+// 判据 6 盯住这条：config 的 Apple 分支必须点名每一个**已发布**的 vendored
+// 归档需要的框架。
+test('判据 6：安装后的 config 的 Apple 分支点名了每个 vendored 归档需要的框架', () => {
+    const r = runPy(['tools/check_install_tree_apple_frameworks.py']);
+    assert.equal(r.status, 0,
+        `判据 6：Apple 框架检查必须跑绿：\n${r.out}`);
+    assert.match(r.out,
+        /OK .*every Apple framework a shipped vendored archive needs is named/,
+        '判据 6：工具必须输出最终 OK');
+
+    // 工具必须报出它检查了哪些归档 —— 一个只说「绿」的工具证明不了
+    // 任何事，所以它得说清楚自己看了什么。
+    assert.match(r.out, /shipped vendored archives examined: \d+/,
+        '判据 6：工具必须报出它检查的归档条数');
+    assert.match(r.out, /config names: \w+/,
+        '判据 6：工具必须报出 config 点名的框架');
+});
+
+// 判据 6b：工具的**自测**必须跑绿 —— 一个只会说「绿」的工具毫无价值。
+test('判据 6b：Apple 框架工具的自测存在、跑绿', () => {
+    const st = runPy(['tools/check_install_tree_apple_frameworks.py', '--self-test']);
+    assert.equal(st.status, 0, `判据 6b：自测必须跑绿：\n${st.out}`);
+    assert.match(st.out, /PASS -- the self-test confirms every classification/,
+        '判据 6b：自测必须报 PASS');
+});
+
+// 判据 6c：**反向**证明 —— 把 config 的 Apple 分支里的框架拿掉，工具
+// **必须**报红并点名那个框架。
+//
+// 这是判据 6 的价值所在：工具说「绿」时，得证明它**能**说「红」。
+// 这里用 Security —— wolfssl / msquic / gmssl 三个 vendored 归档在 Apple
+// 上都要它，而 config 里那一条 `"-framework Security"` 是独立的一行，
+// 删掉它不会动到别的任何东西。
+test('判据 6c：Apple 框架工具能抓住「config 少了一个框架」', () => {
+    const rel = 'cmake/NimRTCConfig.cmake.in';
+    const cfgPath = path.join(ROOT, rel);
+    const original = fs.readFileSync(cfgPath, 'utf8');
+    const stripped = original.replace(
+        /^\s*list\(APPEND _nimrtc_found_libs "-framework Security"\)\s*$/m, '');
+    assert.notEqual(stripped, original,
+        '判据 6c：config 里必须有一行独立的 "-framework Security"，'
+        + '否则这条判据无法做反向验证');
+
+    fs.writeFileSync(cfgPath, stripped, 'utf8');
+    try {
+        const red = runPy(['tools/check_install_tree_apple_frameworks.py']);
+        assert.notEqual(red.status, 0,
+            `判据 6c：config 少了 Security，工具必须报红：\n${red.out}`);
+        assert.match(red.out, /Security/,
+            '判据 6c：报红的消息必须点名缺失的框架');
+    } finally {
+        fs.writeFileSync(cfgPath, original, 'utf8');
+    }
+});
+
+// ---------------------------------------------------------------------------
+// 五、写集边界（ADR-075）—— 本片也有自己的边界
 // ---------------------------------------------------------------------------
 //
 // 没有这条守卫，本片的未提交文件会被**每一个**切片的验收归因（未提交的
@@ -274,6 +347,10 @@ const WRITE_SET = [
     // checker to be a CI step.
     '.github/workflows/ci.yml',
     'tools/check_install_tree_vendor_closure.py',
+    // The Apple-frameworks guard: the layer ABOVE the vendored closure
+    // (a static archive keeps the object code but not the framework
+    // link properties).  Found by the macOS leg of PR #217.
+    'tools/check_install_tree_apple_frameworks.py',
     'tests/acceptance/v1-install-tree-vendor-closure',
     'CHANGELOG.md',
     'specs/slices/v1-install-tree-vendor-closure.md',
@@ -281,6 +358,7 @@ const WRITE_SET = [
 const REQUIRED_PRODUCTS = [
     'tests/acceptance/v1-install-tree-vendor-closure/acceptance.test.cjs',
     'tools/check_install_tree_vendor_closure.py',
+    'tools/check_install_tree_apple_frameworks.py',
     'specs/slices/v1-install-tree-vendor-closure.md',
 ];
 

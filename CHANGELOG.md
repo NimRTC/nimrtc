@@ -518,6 +518,47 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **The saturated-link benchmark's congestion guard was measuring the wrong
+  thing, and it went red on a link that was behaving correctly.**
+  The benchmark's `estimate_did_not_climb_while_congested` invariant is
+  the regression guard for the AIMD defect the benchmark itself
+  uncovered: the estimator must never raise its target on a report that
+  said the link was congested.  It decided that on the estimator's
+  **`reason`** field — and `reason` is **sticky**: it names the last
+  *change*, so it survives a report that changed nothing.
+
+  The shape that broke it is the normal shape of a congested link.  A
+  loss event arrives and the estimator's `change_interval` bound
+  **defers** the multiplicative decrease (the target moved too recently).
+  The estimator then correctly does **not** resume its additive increase
+  — the link is congested, and the guard it carries says so — but
+  `reason` still names the previous clean report's `aimd_increase`.
+  The benchmark read that as a raise that never happened and failed the
+  run.  Measured on the Windows leg of PR #216: the flagged report's
+  target had **not** moved up, and the very next report carried the
+  multiplicative decrease (a 741 kbps cut) that proves the congestion
+  signal was honoured.  The Linux leg of the same run was green, so the
+  failure was a function of the loss pattern's timing.
+
+  Two other candidate signals were wrong for the same kind of reason:
+  the reported estimate is an **exponentially smoothed** value, so it
+  drifts upwards by a few bits after a decrease without the estimator
+  having raised anything; and the before/after pair therefore cannot say
+  whether the target was raised either.
+
+  The verdict now comes from the estimator itself.
+  `plugins::BweEstimate` gains an additive `raised_target` field, set
+  only on the reports where the target actually moved up, and both
+  front-ends (AIMD and Goog-CC) report it.  The guard is decided on
+  that field, which is exact by construction.
+
+  A report that carries **no** `raised_target` field is now a **hard
+  error** rather than a report that raised nothing: the absence means
+  the artifact came from a binary that predates the field, and treating
+  that as "no raise" would turn the guard into a no-op that always
+  passes.  A gate that quietly degrades into doing nothing is worse
+  than no gate at all.
+
 - **Nothing in CI could have caught a vendored archive going missing
   from the staged bundle.**
   The vendored closure is load-bearing: a consumer that pulls the av1

@@ -178,13 +178,6 @@ DELIVERED_OVER_CAPACITY_TOLERANCE = 2.00
 #: is a report that *said* the link was congested.
 CONGESTION_LOSS_THRESHOLD = 0.02
 
-#: The estimator's reasons that mean "the estimator raised its
-#: target".  On a report that said the link was congested, neither is
-#: allowed: the multiplicative decrease has already fired for that
-#: congestion event, and raising the target again walks the sender
-#: back into the wall it just hit.
-RAISING_REASONS = ("aimd_increase", "remb_override")
-
 #: The largest number of times the estimator may raise its target on a
 #: report that said the link was congested.  The correct answer is
 #: **zero** — with the guard in place, the estimate can only rise on a
@@ -197,6 +190,11 @@ RAISING_REASONS = ("aimd_increase", "remb_override")
 #: that had just been throttled.  The Goog-CC front-end already carried
 #: the `!is_lossy` guard; the AIMD one did not, so the two estimators
 #: disagreed under exactly the condition that matters.
+#:
+#: The count is taken from the estimator's own per-report verdict
+#: (`raised_target`), not from its `reason`: the reason is sticky, so a
+#: report that *held* the target on a congested link would be counted as
+#: a raise.  See `raises_on_congested_reports()`.
 MAX_RAISES_ON_A_CONGESTED_REPORT = 0
 
 #: The largest number of ladder moves a run may make.  A ladder that
@@ -356,8 +354,9 @@ def raises_on_congested_reports(doc: dict, saturation_s: float) -> list[dict]:
 
     The decision is made on the **report** granularity — the estimator's
     own input and output for one feedback sample — and on the
-    estimator's own **reason**, not on the before/after estimate pair.
-    Two things force that choice:
+    estimator's own **per-report verdict**, `raised_target`.
+
+    Three candidate signals were tried, and two of them are wrong:
 
       - the 500 ms curve is too coarse: two reports can hide inside
         one curve sample, and the curve's loss figure is the *last*
@@ -365,31 +364,55 @@ def raises_on_congested_reports(doc: dict, saturation_s: float) -> list[dict]:
 
       - the reported estimate is an **exponentially smoothed** value,
         so it can drift upwards by a few bits after a decrease without
-        the estimator having raised anything.  The reason is the
-        authoritative signal: it says whether the estimator raised
-        its target, and why.
+        the estimator having raised anything.  The before/after pair
+        therefore does not say whether the target was raised;
 
-    The reasons that count as "the estimator raised its target" are
-    `aimd_increase` (the additive increase — the very thing that must
-    not fire on a congested report) and `remb_override` (the peer's
-    estimate being adopted; also a raise, and also not allowed to
-    happen while the link is complaining).
+      - the estimator's `reason` is **sticky**: it names the last
+        *change*, so it survives a report that changed nothing.  A
+        report that found the link congested and therefore *held* the
+        target still carries the previous clean report's
+        `aimd_increase` — so the reason reads as a raise that never
+        happened.  That is not a corner case: it is what happens
+        whenever a loss event is *deferred* by the estimator's
+        `change_interval` bound, which is the normal shape of a
+        congested link.
+
+    `raised_target` is the estimator's own answer to the question this
+    guard asks, and it is exact: the estimator sets it only on the
+    reports where the target actually moved up.
+
+    A report that does **not** carry the field is a **hard error**, not
+    a report that raised nothing: the field's absence means the
+    artifact was produced by a binary that predates it, and treating
+    that as "no raise" would turn the guard into a no-op that always
+    passes.  A gate that quietly degrades into doing nothing is worse
+    than no gate at all.
     """
     out: list[dict] = []
-    for rep in doc.get("reports", []):
+    reports = doc.get("reports", [])
+    missing = [r for r in reports if "raised_target" not in r]
+    if missing:
+        raise SystemExit(
+            "error: %d of the %d reports carry no `raised_target` field; "
+            "the artifact was produced by a binary that predates it. "
+            "Rebuild `bench_saturation` before trusting this run."
+            % (len(missing), len(reports)))
+    for rep in reports:
         t_s = float(rep.get("t_s", 0.0))
         if t_s > saturation_s:
             continue
         loss = float(rep.get("loss_rate", 0.0))
-        reason = str(rep.get("reason", ""))
-        if loss >= CONGESTION_LOSS_THRESHOLD and reason in RAISING_REASONS:
-            out.append({
-                "t_s": round(t_s, 3),
-                "loss_rate": round(loss, 4),
-                "reason": reason,
-                "estimate_before_bps": int(rep.get("estimate_before_bps", 0)),
-                "estimate_after_bps": int(rep.get("estimate_after_bps", 0)),
-            })
+        if loss < CONGESTION_LOSS_THRESHOLD:
+            continue
+        if not bool(rep.get("raised_target", False)):
+            continue
+        out.append({
+            "t_s": round(t_s, 3),
+            "loss_rate": round(loss, 4),
+            "reason": str(rep.get("reason", "")),
+            "estimate_before_bps": int(rep.get("estimate_before_bps", 0)),
+            "estimate_after_bps": int(rep.get("estimate_after_bps", 0)),
+        })
     return out
 
 
@@ -723,11 +746,12 @@ def main() -> int:
             "estimator_raises_on_congested_reports": raises_on_congested_reports(
                 raw, float(raw.get("benchmark", {}).get("saturation_s", 0) or 0)),
             # The raw evidence: every feedback sample the estimator saw,
-            # with its loss rate, the estimate before and after, and the
-            # estimator's own reason.  The guard above is decided on
-            # these records, so they are carried into the artifact --
-            # a failure must be diagnosable from the file alone, not
-            # only from the code that reads it.
+            # with its loss rate, the estimate before and after, the
+            # estimator's per-report verdict, and the estimator's own
+            # reason.  The guard above is decided on these records, so
+            # they are carried into the artifact -- a failure must be
+            # diagnosable from the file alone, not only from the code
+            # that reads it.
             "reports": raw.get("reports", []),
             "curve": raw.get("curve", []),
         })

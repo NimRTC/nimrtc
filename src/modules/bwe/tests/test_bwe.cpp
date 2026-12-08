@@ -973,3 +973,258 @@ TEST(GoogCcBweTest, APathChangeDoesNotLockTheEstimateAtTheFloor) {
     // The estimate has left the floor and is probing upwards again.
     EXPECT_GT(bwe.estimate().target_bitrate_bps, 30'000u);
 }
+
+// -----------------------------------------------------------------------------
+// The per-report raise verdict (`BweEstimate::raised_target`)
+// -----------------------------------------------------------------------------
+//
+// `BweEstimate::reason` is **sticky**: it names the last *change*, so it
+// survives a report that changed nothing.  A report that found the link
+// congested and therefore *held* the target still therefore carries the
+// previous clean report's `AIMDIncrease` -- which reads as a raise that
+// never happened.
+//
+// The saturated-link benchmark decided its regression guard on that
+// sticky reason, and went red on a link that was behaving correctly:
+// the loss event had been *deferred* by the `change_interval` bound, so
+// the estimator had (correctly) not raised the target, while the reason
+// still said it had.
+//
+// `raised_target` is the per-report answer, and these tests pin it.
+
+TEST(BweTest, ADecreaseReportsNoRaise) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    bwe.on_feedback(with_loss(0.20, t0));
+
+    const auto e = bwe.estimate();
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDDecrease);
+    EXPECT_FALSE(e.raised_target);
+}
+
+TEST(BweTest, ACleanProbeReportsARaise) {
+    Config c;
+    c.initial_bitrate_bps = 500'000;
+    c.increase_bps = 50'000;
+    c.change_interval = core::Milliseconds{10};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    bwe.on_feedback(no_loss(t0));                    // seeds the probe clock
+    bwe.on_feedback(no_loss(t0 + std::chrono::seconds(2)));
+
+    const auto e = bwe.estimate();
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDIncrease);
+    EXPECT_TRUE(e.raised_target);
+}
+
+TEST(BweTest, ADeferredLossEventReportsNoRaise) {
+    // The shape that made the benchmark flake: a loss event that the
+    // `change_interval` bound **defers**.  The estimator must not raise
+    // the target on that report -- the link is congested -- and the
+    // per-report verdict must say so, even though the sticky reason
+    // still names the previous clean report's increase.
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+
+    // A clean probe raises the target and sets the change clock.
+    bwe.on_feedback(no_loss(t));
+    t += std::chrono::milliseconds(300);
+    bwe.on_feedback(no_loss(t));
+    ASSERT_TRUE(bwe.estimate().raised_target);
+    ASSERT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDIncrease);
+
+    // Now a lossy report arrives 100 ms after that change: the interval
+    // has not passed, so the decrease is deferred.  The target must not
+    // be raised on this report.
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(with_loss(0.20, t));
+
+    const auto e = bwe.estimate();
+    EXPECT_FALSE(e.raised_target)
+        << "a report that found the link congested must not report a raise";
+    // The sticky reason still names the last *change* -- that is what it
+    // is for, and it is why the guard cannot be decided on it.
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDIncrease);
+
+    // Once the interval has passed, the deferred decrease fires.
+    t += std::chrono::milliseconds(200);
+    bwe.on_feedback(with_loss(0.20, t));
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDDecrease);
+    EXPECT_FALSE(bwe.estimate().raised_target);
+}
+
+TEST(GoogCcBweTest, ADecreaseReportsNoRaise) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    bwe.on_feedback(with_loss(0.20, t0));
+
+    const auto e = bwe.estimate();
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDDecrease);
+    EXPECT_FALSE(e.raised_target);
+}
+
+// -----------------------------------------------------------------------------
+// The congested time is not credited to the probe.
+//
+// The additive increase measures its elapsed time against a clock.  The
+// question this test asks is *which* clock: one that advances only when
+// the target is raised, or one that advances with the wall clock.
+//
+// It must be the first.  The time the link spends congested is time the
+// estimator was *not* probing — the multiplicative decrease owns the
+// rate then, and the additive increase is (correctly) blocked.  Crediting
+// that time turns a congestion episode into a single large step: the
+// target sat still for 5.7 s while a quarter of the packets were
+// dropped, and the first clean report then computed 5.7 s of increase
+// in one go and jumped the target by 36 %, straight back into the wall
+// it had just been throttled away from.
+//
+// That is exactly what the saturated-link benchmark's
+// `estimate_did_not_climb_while_congested` invariant was built to catch,
+// and it is what the trace showed before this fix.
+// -----------------------------------------------------------------------------
+TEST(BweTest, TheCongestedTimeIsNotCreditedToTheProbe) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.increase_bps = 50'000;        // 50 kbps per second
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+
+    // A clean report seeds the probe clock.
+    bwe.on_feedback(no_loss(t));
+
+    // Ten seconds of congestion.  The target is halved on the first
+    // lossy report and then held: the additive increase is blocked
+    // while the link is still lossy.
+    for (int i = 0; i < 50; ++i) {
+        t += std::chrono::milliseconds(200);
+        bwe.on_feedback(with_loss(0.20, t));
+    }
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+
+    // The first clean report after the episode.  Ten seconds of
+    // congestion are over, and none of them may be credited to the
+    // probe: the increase may be at most the time the probe actually
+    // ran, which is the time since the last raise.
+    t += std::chrono::milliseconds(200);
+    bwe.on_feedback(no_loss(t));
+
+    const auto e = bwe.estimate();
+    // The probe clock was seeded at the first clean report, so the
+    // elapsed time is 10.4 s -- but the *congested* 10 s of it must not
+    // count.  The raise is therefore bounded by the additive share of
+    // the clean time alone, and it must be nowhere near the 500 kbps a
+    // full 10.4 s of credit would produce.
+    EXPECT_LT(e.target_bitrate_bps, 600'000u)
+        << "the probe was credited with the time the link spent congested";
+    EXPECT_GT(e.target_bitrate_bps, 500'000u)
+        << "the probe must still be able to raise the target on a clean link";
+    EXPECT_TRUE(e.raised_target);
+}
+
+TEST(GoogCcBweTest, ACleanProbeReportsARaise) {
+    Config c;
+    c.initial_bitrate_bps = 500'000;
+    c.increase_bps = 50'000;
+    c.change_interval = core::Milliseconds{10};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    bwe.on_feedback(no_loss(t0));
+    bwe.on_feedback(no_loss(t0 + std::chrono::seconds(2)));
+
+    const auto e = bwe.estimate();
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDIncrease);
+    EXPECT_TRUE(e.raised_target);
+}
+
+TEST(GoogCcBweTest, ADeferredLossEventReportsNoRaise) {
+    // The same shape as the AIMD front-end's case, and the same
+    // requirement: the two front-ends must agree on it.
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+
+    bwe.on_feedback(no_loss(t));
+    t += std::chrono::milliseconds(300);
+    bwe.on_feedback(no_loss(t));
+    ASSERT_TRUE(bwe.estimate().raised_target);
+
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(with_loss(0.20, t));
+
+    EXPECT_FALSE(bwe.estimate().raised_target)
+        << "a report that found the link congested must not report a raise";
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDIncrease);
+}
+
+// -----------------------------------------------------------------------------
+// The congested time is not credited to the probe (Goog-CC front-end).
+//
+// The same rule as the AIMD front-end's case of the same name, and the
+// same requirement: the two front-ends must agree on it.
+// -----------------------------------------------------------------------------
+TEST(GoogCcBweTest, TheCongestedTimeIsNotCreditedToTheProbe) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.increase_bps = 50'000;        // 50 kbps per second
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+
+    // A clean report seeds the probe clock.
+    bwe.on_feedback(no_loss(t));
+
+    // Ten seconds of congestion: the target is halved on the first
+    // lossy report and then held.
+    for (int i = 0; i < 50; ++i) {
+        t += std::chrono::milliseconds(200);
+        bwe.on_feedback(with_loss(0.20, t));
+    }
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+
+    // The first clean report after the episode.  None of the ten
+    // congested seconds may be credited to the probe.
+    t += std::chrono::milliseconds(200);
+    bwe.on_feedback(no_loss(t));
+
+    const auto e = bwe.estimate();
+    EXPECT_LT(e.target_bitrate_bps, 600'000u)
+        << "the probe was credited with the time the link spent congested";
+    EXPECT_GT(e.target_bitrate_bps, 500'000u)
+        << "the probe must still be able to raise the target on a clean link";
+    EXPECT_TRUE(e.raised_target);
+}

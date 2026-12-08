@@ -90,8 +90,36 @@ struct GoogCcBwe::Impl {
     std::optional<core::TimePoint> last_update_time_;
     std::optional<core::TimePoint> last_change_time_;
     std::optional<core::TimePoint> decrease_start_;
+
+    // The **probe clock**: when the target was last raised by the clean
+    // probe.
+    //
+    // This is deliberately NOT `last_change_time_`.  That clock is
+    // anchored on *any* change of the target, a decrease included, and
+    // the probe measures its elapsed time against it.  On a saturated
+    // link the two therefore meant different things: the decrease reset
+    // the clock, and every second the link stayed congested was
+    // credited to the probe that follows.
+    //
+    // The consequence was a single step, not a ramp: the target sat
+    // still for 5.7 s while a quarter of the packets were dropped, and
+    // the first clean report then computed 5.7 s of probe in one go and
+    // jumped the target by 36 % — straight back into the wall it had
+    // just been throttled away from.  The probe clock advances only on
+    // a raise, so the time the link spent congested is not credit: the
+    // first clean report after a congestion episode is credited with
+    // the time since the *last raise*, which is the time the probe
+    // actually ran.
+    std::optional<core::TimePoint> last_probe_time_;
+
     plugins::BweEstimate::Reason last_reason_ =
         plugins::BweEstimate::Reason::Initial;
+
+    // Whether the **current** report raised the target.  Reset at the
+    // start of every `on_feedback()` and set only by the branches that
+    // move the target up.  `last_reason_` is sticky and cannot answer
+    // the per-report question.
+    bool raised_this_report_ = false;
 
     // Minimum observed RTT (delay baseline) — the smallest RTT seen
     // *within the current baseline window*.
@@ -210,6 +238,13 @@ struct GoogCcBwe::Impl {
     }
 
     void on_feedback(plugins::BweFeedback feedback) {
+        // Whether *this* report raised the target.  Reset on every
+        // report and set only by the branches that actually move the
+        // target up — `last_reason_` is sticky, so it cannot answer
+        // the per-report question (see the AIMD front-end's comment on
+        // `raised_this_report_`).
+        raised_this_report_ = false;
+
         // Track the delay baseline first (the windowed minimum RTT).
         observe_rtt(feedback.rtt, feedback.timestamp);
 
@@ -221,6 +256,31 @@ struct GoogCcBwe::Impl {
         }
         if (!is_lossy && last_loss_rate_ >= kLossEventThreshold) {
             loss_event_pending_ = false;
+        }
+
+        // ---- The congested time is not probe time --------------------------
+        //
+        // The clean probe measures its elapsed time against the **probe
+        // clock** (`last_probe_time_`).  While the link is congested the
+        // probe does not run — the multiplicative decrease owns the rate
+        // — so the time the link spends congested must not be credited
+        // to the probe that follows.
+        //
+        // The clock is therefore advanced to *now* on every congested
+        // report: the stretch is discarded, not carried.  Carrying it
+        // is what turned a congestion episode into a single large step:
+        // the target sat still for 5.7 s while a quarter of the packets
+        // were dropped, and the first clean report then computed 5.7 s
+        // of probe in one go and jumped the target by 36 % — straight
+        // back into the wall it had just been throttled away from.
+        //
+        // This is the substantive half of the fix; the per-report
+        // `raised_target` verdict is the half that lets the benchmark
+        // *see* it.  The AIMD front-end carries the same rule; the two
+        // front-ends must agree, or the choice between them changes the
+        // behaviour on a lossy link.
+        if (is_lossy) {
+            last_probe_time_ = feedback.timestamp;
         }
 
         // ---- The delay signal ---------------------------------------------
@@ -260,6 +320,7 @@ struct GoogCcBwe::Impl {
             if (remb > smoothed_bps_) {
                 current_bps_ = remb;
                 last_reason_ = plugins::BweEstimate::Reason::REMBOverride;
+                raised_this_report_ = true;
                 last_change_time_ = feedback.timestamp;
                 // The target jumped: the send spacing follows it, so the
                 // arrival-trend baseline describes a different operating
@@ -305,8 +366,19 @@ struct GoogCcBwe::Impl {
         } else if (!is_lossy && !in_cooldown(feedback.timestamp)) {
             // Clean probe: multiplicative 5 %/s with the additive
             // `increase_bps` share as the floor.
-            if (last_change_time_.has_value()) {
-                const auto elapsed = feedback.timestamp - *last_change_time_;
+            //
+            // The elapsed time is measured against the **probe clock**
+            // (`last_probe_time_`), not against `last_change_time_`.
+            // The two differ exactly when it matters: a decrease
+            // resets `last_change_time_`, so measuring against it
+            // credits the whole congested episode to the probe that
+            // follows it — and the first clean report after 5.7 s of
+            // saturation then jumped the target by 36 %, straight back
+            // into the wall it had just been throttled away from.  The
+            // probe clock advances only on a raise, so the time the
+            // link spent congested is not credit.
+            if (last_probe_time_.has_value()) {
+                const auto elapsed = feedback.timestamp - *last_probe_time_;
                 const auto elapsed_ms =
                     std::chrono::duration_cast<core::Milliseconds>(elapsed)
                         .count();
@@ -327,10 +399,16 @@ struct GoogCcBwe::Impl {
                         current_bps_ = next;
                         last_reason_ =
                             plugins::BweEstimate::Reason::AIMDIncrease;
+                        raised_this_report_ = true;
                         last_change_time_ = feedback.timestamp;
+                        last_probe_time_ = feedback.timestamp;
                     }
                 }
             } else {
+                // The first probe: seed the clock, and the change clock
+                // with it (the target has not moved, but the
+                // change-interval bound is measured from here).
+                last_probe_time_ = feedback.timestamp;
                 last_change_time_ = feedback.timestamp;
             }
         }
@@ -355,6 +433,7 @@ struct GoogCcBwe::Impl {
         }
         e.timestamp = last_update_time_.value_or(core::SteadyClock::now());
         e.reason = last_reason_;
+        e.raised_target = raised_this_report_;
         return e;
     }
 
@@ -373,8 +452,10 @@ struct GoogCcBwe::Impl {
         smoothed_bps_ = config_.initial_bitrate_bps;
         last_update_time_ = std::nullopt;
         last_change_time_ = std::nullopt;
+        last_probe_time_ = std::nullopt;
         decrease_start_ = std::nullopt;
         last_reason_ = plugins::BweEstimate::Reason::Initial;
+        raised_this_report_ = false;
         min_rtt_.reset();
         min_rtt_at_ = core::TimePoint{};
         last_loss_rate_ = 0.0;

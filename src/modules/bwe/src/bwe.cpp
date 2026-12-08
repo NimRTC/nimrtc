@@ -104,7 +104,45 @@ struct Bwe::Impl {
     std::uint32_t smoothed_bps_;
     std::optional<core::TimePoint> last_update_time_;
     std::optional<core::TimePoint> last_change_time_;
+
+    // The **probe clock**: when the target was last raised by the
+    // additive increase.
+    //
+    // This is deliberately NOT `last_change_time_`.  That clock is
+    // anchored on *any* change of the target, a decrease included, and
+    // the additive increase measures its elapsed time against it.  On a
+    // saturated link the two therefore meant different things: the
+    // decrease reset the clock, and every second the link stayed
+    // congested was credited to the probe that follows.
+    //
+    // The consequence was a single step, not a ramp.  The target sat at
+    // 800 kbps for 5.7 s while a quarter of the packets were dropped,
+    // and the first clean report then computed 5.7 s of additive
+    // increase in one go and jumped the target from 799 998 bps to
+    // 1 085 200 bps — 36 % — straight back into the wall it had just
+    // been throttled away from.  (The saturated-link benchmark's
+    // `estimate_did_not_climb_while_congested` invariant is the guard;
+    // see `tools/benchmark_saturation.py`.)
+    //
+    // The probe clock advances only on a raise, so the time the link
+    // spent congested is simply not credit: the first clean report
+    // after a congestion episode is credited with the time since the
+    // *last raise*, which is the time the probe actually ran.
+    std::optional<core::TimePoint> last_probe_time_;
+
     plugins::BweEstimate::Reason last_reason_ = plugins::BweEstimate::Reason::Initial;
+
+    // Whether the **current** report raised the target.  Reset at the
+    // start of every `on_feedback()` and set only by the branches that
+    // move the target up.
+    //
+    // `last_reason_` cannot serve this purpose: it is sticky.  A report
+    // that found the link congested and therefore held the target still
+    // leaves `last_reason_` at the previous clean report's
+    // `AIMDIncrease`, so a caller reading the reason would conclude the
+    // congested report raised the target — the exact opposite of what
+    // happened.
+    bool raised_this_report_ = false;
 
     // Loss history (for trend detection)
     double last_loss_rate_ = 0.0;
@@ -192,6 +230,14 @@ struct Bwe::Impl {
     }
 
     void on_feedback(plugins::BweFeedback feedback) {
+        // Whether *this* report raised the target.  It is reset on
+        // every report and set only by the branches that actually move
+        // the target up, so it answers the per-report question that
+        // `last_reason_` cannot: `last_reason_` is sticky, so a report
+        // that held the target still (because the link was congested)
+        // carries the previous clean report's `AIMDIncrease`.
+        raised_this_report_ = false;
+
         // ---- Loss event detection (P1#7 fix) --------------------------------
         // Edge-triggered: a "loss event" fires when the loss rate crosses the
         // threshold from below.  Subsequent feedback samples at the same or
@@ -201,6 +247,29 @@ struct Bwe::Impl {
         const bool is_loss_now = (feedback.loss_rate >= kLossEventThreshold);
         if (was_no_loss && is_loss_now) {
             loss_event_pending_ = true;
+        }
+
+        // ---- The congested time is not probe time --------------------------
+        //
+        // The additive increase measures its elapsed time against the
+        // **probe clock** (`last_probe_time_`).  While the link is
+        // congested the probe does not run — the multiplicative
+        // decrease owns the rate — so the time the link spends
+        // congested must not be credited to the probe that follows.
+        //
+        // The clock is therefore advanced to *now* on every congested
+        // report: the stretch is discarded, not carried.  Carrying it
+        // is what turned a congestion episode into a single large step:
+        // the target sat still for 5.7 s while a quarter of the packets
+        // were dropped, and the first clean report then computed 5.7 s
+        // of increase in one go and jumped the target by 36 % — straight
+        // back into the wall it had just been throttled away from.
+        //
+        // This is the substantive half of the fix; the per-report
+        // `raised_target` verdict is the half that lets the benchmark
+        // *see* it.
+        if (is_loss_now) {
+            last_probe_time_ = feedback.timestamp;
         }
         // Clear the latch on a clean (sub-low) feedback so a future loss
         // event retriggers the decrease path.
@@ -264,6 +333,7 @@ struct Bwe::Impl {
             if (remb > smoothed_bps_) {
                 current_bps_  = remb;
                 last_reason_  = plugins::BweEstimate::Reason::REMBOverride;
+                raised_this_report_ = true;
                 // The target jumped: the send spacing follows it, so the
                 // arrival-trend baseline describes a different operating
                 // point now.
@@ -369,8 +439,21 @@ struct Bwe::Impl {
 
             if (state_ == State::kIncrease && !is_loss_now) {
                 // Additive increase: add increase_bps proportional to elapsed time.
-                if (last_change_time_.has_value()) {
-                    const auto elapsed = feedback.timestamp - *last_change_time_;
+                //
+                // The elapsed time is measured against the **probe
+                // clock** (`last_probe_time_`), not against
+                // `last_change_time_`.  The two differ exactly when it
+                // matters: a decrease resets `last_change_time_`, so
+                // measuring against it credits the whole congested
+                // episode to the probe that follows it.  On a saturated
+                // link that turned a 5.7 s congestion episode into a
+                // single 36 % jump in the target — the estimator walked
+                // straight back into the wall it had just been
+                // throttled away from.  The probe clock advances only
+                // on a raise, so the time the link spent congested is
+                // simply not credit.
+                if (last_probe_time_.has_value()) {
+                    const auto elapsed = feedback.timestamp - *last_probe_time_;
                     const auto elapsed_ms =
                         std::chrono::duration_cast<core::Milliseconds>(elapsed).count();
 
@@ -395,11 +478,17 @@ struct Bwe::Impl {
                         if (new_rate > current_bps_) {
                             current_bps_    = new_rate;
                             last_reason_    = plugins::BweEstimate::Reason::AIMDIncrease;
+                            raised_this_report_ = true;
                             last_change_time_ = feedback.timestamp;
+                            last_probe_time_   = feedback.timestamp;
                             bwe_debug("BWE: increased to %u bps", current_bps_);
                         }
                     }
                 } else {
+                    // The first probe: seed the clock, and the change
+                    // clock with it (the target has not moved, but the
+                    // change-interval bound is measured from here).
+                    last_probe_time_ = feedback.timestamp;
                     last_change_time_ = feedback.timestamp;
                 }
             }
@@ -424,6 +513,7 @@ struct Bwe::Impl {
         }
         e.timestamp = last_update_time_.value_or(core::SteadyClock::now());
         e.reason = last_reason_;
+        e.raised_target = raised_this_report_;
         return e;
     }
 
@@ -445,11 +535,13 @@ struct Bwe::Impl {
         smoothed_bps_ = config_.initial_bitrate_bps;
         last_update_time_ = std::nullopt;
         last_change_time_ = std::nullopt;
+        last_probe_time_ = std::nullopt;
         last_loss_rate_ = 0.0;
         loss_event_pending_ = false;
         state_ = State::kIncrease;
         decrease_start_ = std::nullopt;
         last_reason_ = plugins::BweEstimate::Reason::Initial;
+        raised_this_report_ = false;
         arrival_trend_.reset();
     }
 };

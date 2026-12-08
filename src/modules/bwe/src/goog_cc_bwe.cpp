@@ -311,8 +311,24 @@ struct GoogCcBwe::Impl {
         // REMB override (ignored while a loss decrease is pending, and
         // while the delay trend says the path is congested: the
         // receiver's opinion is stale in both cases).
+        //
+        // The `loss_event_pending_` latch is **not** enough on its own.
+        // It is edge-triggered: it is set when the loss rate crosses the
+        // threshold from below, and cleared as soon as the multiplicative
+        // decrease has been applied.  So the *second* still-lossy report
+        // arrives with the latch already down, and the REMB override
+        // would adopt the receiver's (stale, higher) estimate and walk
+        // the sender straight back into the wall it had just been
+        // throttled away from.
+        //
+        // The guard is therefore the link itself: a REMB is only adopted
+        // on a report that said there was **no** loss.  While the link is
+        // still lossy, the multiplicative decrease owns the rate.  The
+        // AIMD front-end (`bwe.cpp`) carries the same rule; the two
+        // front-ends must agree, or the choice between them changes the
+        // behaviour on a lossy link.
         if (feedback.remb_bps.has_value() && !loss_event_pending_ &&
-            !delay_overuse) {
+            !delay_overuse && !is_lossy) {
             std::uint32_t remb = static_cast<std::uint32_t>(
                 static_cast<double>(*feedback.remb_bps) * kRembTrustFactor);
             remb = std::clamp(remb, config_.min_bitrate_bps,

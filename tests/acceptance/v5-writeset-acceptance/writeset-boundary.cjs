@@ -46,6 +46,9 @@
 'use strict';
 
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const own = require('./writeset-ownership.cjs');
 
 // ---------------------------------------------------------------------------
 // 写集定义（来自各片规格的「范围」，与现状验收的允许清单一致）
@@ -167,6 +170,32 @@ function sliceTrailerIds(body) {
         if (id) ids.push(id);
     }
     return [...new Set(ids)];
+}
+
+/**
+ * 列出仓库里**有规格文件**的切片 id —— 归属索引的来源。
+ *
+ * 规格是「本片改哪些地方」的**权威声明**（写集判据与它同一口径），
+ * 所以归属判据从规格的「范围」小节解析，而不是另维护一份清单。
+ *
+ * 只取**验收套件的 id**（`tests/acceptance/<id>/` 下有验收文件）——
+ * 归属判据要回答的是「这个改动是不是**某个套件**的」，只有套件才需要
+ * 判越界。规格里有、但没有套件的切片（比如 `r1-redundancy-seam`）
+ * 不参与归属 —— 它们的工作在提交历史里（来源 2），不走这条路径。
+ *
+ * @param {string} root 仓库根目录
+ * @returns {string[]} 切片 id（已排序）
+ */
+function sliceIdsWithSpecs(root) {
+    const acceptanceDir = path.join(root, 'tests', 'acceptance');
+    if (!fs.existsSync(acceptanceDir)) return [];
+    const out = [];
+    for (const name of fs.readdirSync(acceptanceDir)) {
+        if (!fs.existsSync(path.join(acceptanceDir, name, 'acceptance.test.cjs'))) continue;
+        if (!fs.existsSync(path.join(root, 'specs', 'slices', `${name}.md`))) continue;
+        out.push(name);
+    }
+    return out.sort();
 }
 
 /**
@@ -387,11 +416,14 @@ function sliceAncestors(root, commit) {
  * @param {string|null} opts.baseCommit 基点 commit（本片记录的 baseCommit；缺省按
  *                                    feat(<id>): slice approved 提交的父提交推导）
  * @param {string}   opts.headRef 终点 ref，默认 HEAD
+ * @param {string[]} [opts.ownAllow] 本片自己的 allow 清单。给了它，本片的
+ *        文件就**永远**算本片的（不被兄弟片抢走）—— 归属过滤因此
+ *        **不放宽**本片自己的越界检查。
  * @returns {{ changed: string[], sliceCommits: string[], boundary: string|null,
  *             base: string|null, committed: string[], workingTree: string[],
  *             untracked: string[] }}
  */
-function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD' }) {
+function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD', ownAllow = null }) {
     // 来源 2：本片自己的提交 → 先按签收边界过滤，再逐提交算差异。
     const { base, commits } = findSliceCommits({ root, sliceId, baseCommit, headRef });
     const boundary = sliceBoundaryCommit(root, sliceId, headRef);
@@ -442,7 +474,23 @@ function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD
 
     const isSubmoduleLink = (p) => submodulePaths.has(p);
 
-    const changed = [...new Set([...committed, ...workingTree, ...untracked])]
+    // ── 归属过滤：别片的改动不是本片的改动 ─────────────────────────
+    //
+    // 来源 1（工作区差异）与来源 3（未跟踪文件）读的是**整个仓库的工作区**。
+    // 第二个 agent 在同一个工作区里干活时，它未提交的文件会落进**每一个**
+    // 切片的改动清单 → 落在写集外 → **越界** → 假红。
+    //
+    // 归属判据把「明确属于别的片」的文件从本片的清单里剔掉。**只有**明确
+    // 属于别的片、且本片没认领的文件才剔；没人认领的文件**照旧计入**
+    // —— 真越界必须继续被拦下（越界检查的强度不变）。
+    //
+    // 详见 `writeset-ownership.cjs` 的注释。
+    const ownership = own.buildOwnershipIndex(root, sliceIdsWithSpecs(root));
+    const sessionFiles = [...new Set([...workingTree, ...untracked])]
+        .filter((p) => !isSubmoduleLink(p));
+    const attributed = own.attributeToSlice(sessionFiles, sliceId, ownership, ownAllow);
+
+    const changed = [...new Set([...committed, ...attributed.kept])]
         .filter((p) => !isSubmoduleLink(p))
         .sort();
     return {
@@ -451,8 +499,8 @@ function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD
         boundary,
         base,
         committed: [...committed].filter((p) => !isSubmoduleLink(p)).sort(),
-        workingTree: [...workingTree].filter((p) => !isSubmoduleLink(p)).sort(),
-        untracked: [...untracked].filter((p) => !isSubmoduleLink(p)).sort(),
+        workingTree: attributed.kept.filter((p) => workingTree.has(p)).sort(),
+        untracked: attributed.kept.filter((p) => untracked.has(p)).sort(),
     };
 }
 
@@ -539,7 +587,11 @@ function trackedOnTree(root, paths) {
 function evaluateSliceWriteSet({ root, sliceId, baseCommit = null, headRef = 'HEAD' }) {
     const spec = WRITE_SETS[sliceId];
     if (!spec) throw new Error(`evaluateSliceWriteSet: unknown sliceId '${sliceId}'`);
-    const { changed, sliceCommits } = collectSliceChanges({ root, sliceId, baseCommit, headRef });
+    // 本片的 allow 清单同时作为**归属**的一部分传下去：本片的文件永远算
+    // 本片的（不被兄弟片抢走），归属过滤因此不放宽本片自己的越界检查。
+    const { changed, sliceCommits } = collectSliceChanges({
+        root, sliceId, baseCommit, headRef, ownAllow: spec.allow,
+    });
 
     // 第 1 条：越界检查（改动是否落在写集内）
     // 第 2 条：产物检查 —— 状态判据（`git ls-files`），与提交历史无关
@@ -576,4 +628,5 @@ module.exports = {
     isSliceMarker,
     isAggregateCommit,
     sliceTrailerIds,
+    sliceIdsWithSpecs,
 };

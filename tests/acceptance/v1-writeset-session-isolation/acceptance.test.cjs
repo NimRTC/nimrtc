@@ -385,6 +385,9 @@ test('本片改动仅限写集范围；验证方式：改动清单不越界 + �
         'tests/acceptance/v5-writeset-acceptance/writeset-ownership.cjs',
         'tests/acceptance/v5-writeset-acceptance/acceptance.test.cjs',
         'tests/acceptance/v1-writeset-session-isolation',
+        // 既有套件里那条**绕过了归属过滤**的 `src/**` 判据（见规格的
+        // 「对既有套件的改动」）：给它接上同一个归属索引，并发时才不假红。
+        'tests/acceptance/v4-production-readiness/acceptance.test.cjs',
         'tools/fix_lost_characters.py',
         'CHANGELOG.md',
         // 归属索引要收全有规格的切片 —— Track R 的规格 id 与验收目录名

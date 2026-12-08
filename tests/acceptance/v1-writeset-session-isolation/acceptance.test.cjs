@@ -387,6 +387,19 @@ test('本片改动仅限写集范围；验证方式：改动清单不越界 + �
         'tests/acceptance/v1-writeset-session-isolation',
         'tools/fix_lost_characters.py',
         'CHANGELOG.md',
+        // 归属索引要收全有规格的切片 —— Track R 的规格 id 与验收目录名
+        // 不同（`r4-simulcast-negotiation` vs `v1-4x-r4-simulcast`），那 9 个
+        // 切片原本一个都进不了索引。修索引时登记了它们的路径。
+        'specs/slices/r4-simulcast-negotiation.md',
+        'specs/slices/v1-bwe-loss-window.md',
+        // 版本计划：写集的正本，归属判据要读它。
+        'versions/plan-1796184654851.json',
+        // zelto 缺陷汇总：关于判据本身的跨片治理记录。
+        'docs/zelto-defects-index.md',
+        'docs/zelto-defects-index.en.md',
+        'docs/zelto-bug-zd075-worktree-existence-predicate.md',
+        'docs/zelto-bug-zd076-artifact-evidence-trailer-only.md',
+        'docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md',
     ];
 
     const r = ws.collectSliceChanges({

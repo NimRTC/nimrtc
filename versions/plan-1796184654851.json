@@ -221,7 +221,8 @@
             "docs/zelto-defects-index.en.md",
             "docs/zelto-bug-zd075-worktree-existence-predicate.md",
             "docs/zelto-bug-zd076-artifact-evidence-trailer-only.md",
-            "docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md"
+            "docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md",
+            "tests/acceptance/v4-production-readiness/acceptance.test.cjs"
           ],
           "specPath": "specs/slices/v1-writeset-session-isolation.md",
           "state": "draft",

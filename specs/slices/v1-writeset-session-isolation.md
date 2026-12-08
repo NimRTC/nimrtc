@@ -185,7 +185,11 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 - `tests/acceptance/v5-writeset-acceptance/writeset-boundary.cjs`（加归属判据）
 - `tests/acceptance/v5-writeset-acceptance/acceptance.test.cjs`（加归属的断言）
 - `tests/acceptance/v1-writeset-session-isolation`（**新增**，本片自己的验收）
+- `tests/acceptance/v4-production-readiness/acceptance.test.cjs`（**改**：它有一条直接读 `git diff HEAD` 的 `src/**` 判据，绕过了归属过滤 → 并发时假红。这是「既有套件自己抄了一份更窄的判据」的典型（与 ZD-076 同族）—— 见下方「对既有套件的改动」）
 - `specs/slices/v1-writeset-session-isolation.md`（本片规格）
+- `specs/slices/r4-simulcast-negotiation.md`（登记 Track R 的 RTP stream-id 扩展路径 —— 修归属索引时一并登记）
+- `specs/slices/v1-bwe-loss-window.md`（登记饱和基准与丢字修复表）
+- `versions/plan-1796184654851.json`（版本计划：写集的正本，归属判据要读它）
 - `docs/adr/ADR-085-writeset-session-isolation.md`（**新增**）
 - `docs/adr/README.md`（索引里登记本 ADR —— README 自己就是 ADR 的索引表）
 - `docs/zelto-defects-index.md`（**可写**：写集判据的缺陷汇总 —— 跨片的治理记录）
@@ -199,7 +203,35 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 **只读**（不许改）：
 
 - 只读 `src/`、`cmake/`、`tools/`、`examples/`
-- 只读其它切片的验收文件（本片**不改**任何一个既有套件的 allow 清单 —— 那正是本片要消灭的补丁式做法）
+- 只读其它切片的验收文件（本片**不改**任何一个既有套件的 **allow 清单** —— 那正是本片要消灭的补丁式做法）
+
+### 对既有套件的改动（唯一的例外，已登记）
+
+`tests/acceptance/v4-production-readiness/acceptance.test.cjs` 里有一条判据
+**绕过了归属过滤**：
+
+```js
+const diff = gitOut(['diff', 'HEAD', '--name-only']);
+const srcInDiff = diff.filter((p) => p.startsWith('src/') && !isSubmodule(p));
+assert.deepEqual(srcInDiff, [], ...);
+```
+
+它直接读**整个工作区**的 diff，不问「这些改动**是谁的**」。于是：
+
+- 另一个 agent 在同一个工作区里改 `src/modules/bwe/**`（`v1-bwe-loss-window` 那片）
+  → 这条判据报「`src/**` 被本片修改」 → **假红**；
+- 而本片是**纯文档片**，一个 `src/` 文件都不碰。
+
+这与 ZD-076 是**同一个家族**：「一份判据被抄成了更窄的一份」。共享实现
+（`writeset-boundary.cjs`）的归属过滤再好，套件自己抄的那份不看它，
+假红照旧。
+
+改动只有一处：给这条判据接上**同一个**归属索引
+（`writeset-ownership.cjs` 的 `buildOwnershipIndex` + `claimPlanFiles`），
+并且**只豁免「明确属于别的片」的文件** —— 「无人认领」的 `src/` 改动
+**仍然照旧判红**（越界检查的强度不变）。
+
+本片**只改这一处**，不改它的 allow 清单、不改它的其它判据。
 
 ## 需求
 
@@ -211,7 +243,9 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 6. 判据是**确定性**的：同一棵树、同样的提交历史，重复跑结果一致。
 7. 判据**不触网**、**不调模型**、不依赖随机、不依赖时间、不依赖环境变量。
 8. `collectSliceChanges` 的**返回形状不变** —— 30 个调用方依赖它。
-9. 本片**不改**任何既有套件的验收文件。
+9. 本片**不改**任何既有套件的 **allow 清单**。唯一例外是
+   `v4-production-readiness` 的一条**绕过了归属过滤**的判据
+   （见上方「对既有套件的改动」）。
 10. 产物检查仍是状态判据（`git ls-files`），与工作区状态无关。
 
 ## 验收标准
@@ -250,7 +284,7 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 - **不做** 改写历史提交。
 - **不做** 在各套件的 allow 清单里加路径 —— 那只把误伤合法化，漏洞还在。
 - **不做** 放宽越界检查。
-- **不做** 改任何既有套件的验收文件。
+- **不做** 改任何既有套件的 **allow 清单**（唯一例外见上方「对既有套件的改动」）。
 - **不做** 改产物检查（`git ls-files` 状态判据）。
 - **不做** 改 ADR-076 的提交边界语义。
 - **不做** 动 `src/`。
@@ -264,6 +298,7 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 | `tests/acceptance/v5-writeset-acceptance/writeset-boundary.cjs` | 加归属判据 + 归属解析 |
 | `tests/acceptance/v5-writeset-acceptance/acceptance.test.cjs` | 加归属的断言 |
 | `tests/acceptance/v1-writeset-session-isolation/acceptance.test.cjs` | **新增** |
+| `tests/acceptance/v4-production-readiness/acceptance.test.cjs` | 一条判据接上归属索引（并发时的假红） |
 | `docs/adr/ADR-085-writeset-session-isolation.md` | **新增** |
 
 ## 测试策略

@@ -45,6 +45,7 @@
 #include <nimrtc/core/log.hpp>
 
 #include "arrival_trend.hpp"
+#include "loss_criterion.hpp"
 
 namespace nimrtc::bwe {
 
@@ -172,36 +173,27 @@ struct Bwe::Impl {
     // carries no information.
     std::uint32_t pending_remb_bps_ = 0;
 
-    // Loss history (for trend detection)
-    double last_loss_rate_ = 0.0;
-
-    // Loss-event detection (RFC 5348 §5.2 — AIMD applies the multiplicative
-    // decrease *once per loss event*, not once per feedback with loss>0).
-    // A "loss event" is the rising-edge transition from no-loss (loss_rate
-    // below the 2% threshold) to lossy (loss_rate above the threshold).
-    // We latch `loss_event_pending_` on that rising edge and clear it once
-    // the decrease has fired or the network returns to clean.
+    // The loss criterion (the threshold, the resolution rule and the
+    // edge trigger's memory).
+    //
+    // It lives in `loss_criterion.hpp` because the Goog-CC front-end
+    // must judge exactly the same thing: a front-end is a *choice* the
+    // host makes, and switching between them must not change what the
+    // estimator believes about the link.
+    //
+    // Loss-event detection (RFC 5348 §5.2 — AIMD applies the
+    // multiplicative decrease *once per loss event*, not once per
+    // feedback with loss>0).  A "loss event" is the rising-edge
+    // transition from clean to lossy.  We latch `loss_event_pending_`
+    // on that rising edge and clear it once the decrease has fired or
+    // the network returns to clean.
     //
     // Without this latch the original code applied the multiplicative
     // decrease on every RTCP feedback that reported loss>0; persistent
     // loss would drop the rate geometrically to zero.  With the latch the
     // decrease fires exactly once per observed congestion event and the
     // increase phase resumes after the cooldown.
-    // The loss ratio above which a loss event is declared.
-    //
-    // This threshold is **this repository's own tuning**, not a value
-    // any specification prescribes.  RFC 8698 §5.1.2 measures the loss
-    // ratio but does not threshold it; NADA (which RFC 8698 is) folds
-    // the loss into a delay-equivalent with DLOSS and compares *that*
-    // against a reference ratio (PLRREF = 0.01), which is a different
-    // mechanism, not a threshold on the loss ratio.
-    //
-    // Why 2 %: it is the finest granularity the *windowed* ratio can
-    // decide at.  The observation window holds at least 50 packets before
-    // the ratio is reported, and one packet out of fifty is exactly
-    // 2 % — so a loss of one packet in a full window is the smallest
-    // event the threshold can distinguish from noise.
-    static constexpr double kLossEventThreshold = 0.02;
+    detail::LossCriterion loss_criterion_;
     bool loss_event_pending_ = false;
 
     enum class State {
@@ -290,19 +282,21 @@ struct Bwe::Impl {
         // performs one halving of the congestion window during any single
         // RTT").
         //
-        // The *ratio* the threshold is compared against is the one the
-        // specification describes: RFC 8698 §5.1.2 measures the loss ratio
-        // over an observation window (LOGWIN) and smooths it (ALPHA).
-        // The per-feedback ratio is used only when no windowed ratio is
-        // available — the windowed one is what tells a single lost packet
-        // apart from a run of them.
-        const double judged_loss_rate =
-            feedback.has_windowed_loss_rate ? feedback.windowed_loss_rate
-                                            : feedback.loss_rate;
+        // The criterion itself lives in `loss_criterion.hpp`, because the
+        // Goog-CC front-end must judge exactly the same thing: a
+        // front-end is a choice the host makes, and switching between
+        // them must not change what the estimator believes about the
+        // link.  It judges the **windowed** ratio (RFC 8698 §5.1.2:
+        // measured over an observation window, LOGWIN, and exponentially
+        // smoothed, ALPHA) when the feedback carries it, and it adds the
+        // condition that gives the criterion its resolution back — the
+        // loss must be more than a single packet.
+        const detail::LossCriterion::Verdict loss_verdict =
+            loss_criterion_.judge(feedback);
+        const double judged_loss_rate = loss_verdict.rate;
+        const bool is_loss_now = loss_verdict.lossy;
 
-        const bool was_no_loss = (last_loss_rate_ < kLossEventThreshold);
-        const bool is_loss_now = (judged_loss_rate >= kLossEventThreshold);
-        if (was_no_loss && is_loss_now) {
+        if (loss_verdict.rising_edge) {
             loss_event_pending_ = true;
         }
 
@@ -330,7 +324,7 @@ struct Bwe::Impl {
         }
         // Clear the latch on a clean (sub-low) feedback so a future loss
         // event retriggers the decrease path.
-        if (!is_loss_now && last_loss_rate_ >= kLossEventThreshold) {
+        if (loss_verdict.falling_edge) {
             loss_event_pending_ = false;
         }
 
@@ -477,7 +471,7 @@ struct Bwe::Impl {
                 bwe_debug("BWE: loss event (rate %.1f%%, was %.1f%%), "
                          "decreased to %u bps",
                          judged_loss_rate * 100.0,
-                         last_loss_rate_ * 100.0, current_bps_);
+                         loss_verdict.previous_rate * 100.0, current_bps_);
             }
             // One decrease per loss event — clear the latch so a second
             // feedback at the same loss rate does not decrease again.
@@ -646,10 +640,9 @@ struct Bwe::Impl {
             (1.0 - config_.smoothing_alpha) * smoothed_bps_);
 
         last_update_time_ = feedback.timestamp;
-        // The edge-trigger compares the *judged* rate against the
-        // previous one, so this remembers what was judged, not what was
-        // reported raw.
-        last_loss_rate_   = judged_loss_rate;
+        // The criterion remembers the verdict (the edge trigger's
+        // memory and the ratio it judged on); there is nothing else to
+        // store here.
     }
 
     plugins::BweEstimate estimate() const {
@@ -685,7 +678,7 @@ struct Bwe::Impl {
         last_update_time_ = std::nullopt;
         last_change_time_ = std::nullopt;
         last_probe_time_ = std::nullopt;
-        last_loss_rate_ = 0.0;
+        loss_criterion_.reset();
         loss_event_pending_ = false;
         state_ = State::kIncrease;
         decrease_start_ = std::nullopt;

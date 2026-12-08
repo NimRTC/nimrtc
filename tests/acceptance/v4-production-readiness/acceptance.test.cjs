@@ -160,11 +160,27 @@ test('src/** 未被本片修改（git diff --name-only 与三源并集均为空�
     /^src\/third_party\/[^/]+\/(src|src\/[^/]+)$/.test(p) ||
     /(^|\/)src\/third_party\//.test(p);
 
-  // 直接判据：工作区未提交差异（覆盖暂存 + 未暂存）。
+  // 直接判据：工作区未提交差异（覆盖暂存 + 未暂存）—— **按归属过滤**。
+  //
+  // 工作区是**共享**的：别的片也在同一个工作区里改文件。改了兄弟片的
+  // `src/**`（比如 BWE 那片正在改 `src/modules/bwe/**`）—— 那是兄弟片的
+  // 改动，不算本片改了 `src/**`。本片是纯文档片，它一个 `src/` 文件都
+  // 没碰过。
+  //
+  // 不按归属过滤就会在**并发 agent**在场时假红 —— 判据问的是「本片改了
+  // 哪些 `src/**`」，不是「工作区里有没有 `src/**` 改动」（ADR-085）。
+  const own = require('../v5-writeset-acceptance/writeset-ownership.cjs');
+  const wsBoundary = require('../v5-writeset-acceptance/writeset-boundary.cjs');
+  const ownership = own.buildOwnershipIndex(
+    ROOT, wsBoundary.sliceIdsWithSpecs(ROOT));
+  own.claimPlanFiles(ROOT, ownership);
+
   const diff = gitOut(['diff', 'HEAD', '--name-only']);
-  const srcInDiff = diff.filter((p) => p.startsWith('src/') && !isSubmodule(p));
+  const srcInDiff = diff
+    .filter((p) => p.startsWith('src/') && !isSubmodule(p))
+    .filter((p) => own.ownersOf(ownership, p).length === 0);
   assert.deepEqual(srcInDiff, [],
-    `git diff --name-only 里出现 src/ 路径：${srcInDiff.join(', ')}`);
+    `git diff --name-only 里出现本片无人认领的 src/ 路径：${srcInDiff.join(', ')}`);
 
   // 三源并集判据（共享写集判据，v5-writeset-acceptance）：工作区差异
   // ∪ 本片提交差异 ∪ 未跟踪文件。

@@ -34,6 +34,7 @@
 #include <optional>
 
 #include "arrival_trend.hpp"
+#include "loss_criterion.hpp"
 
 namespace nimrtc::bwe {
 
@@ -155,9 +156,17 @@ struct GoogCcBwe::Impl {
     std::optional<core::Milliseconds> min_rtt_;
     core::TimePoint min_rtt_at_{};
 
-    double last_loss_rate_ = 0.0;
     bool loss_event_pending_ = false;
-    static constexpr double kLossEventThreshold = 0.02;
+
+    // The loss criterion (the threshold, the resolution rule and the
+    // edge trigger's memory).
+    //
+    // It is **the same** criterion the AIMD front-end uses: a front-end
+    // is a choice the host makes, and switching between them must not
+    // change what the estimator believes about the link.  See
+    // `loss_criterion.hpp` for why a ratio alone is not enough — the
+    // threshold is finer than the measurement's own resolution.
+    detail::LossCriterion loss_criterion_;
 
     // The transport-cc delay trend (ADR-018 Decision 4).
     detail::ArrivalTrend arrival_trend_;
@@ -265,13 +274,29 @@ struct GoogCcBwe::Impl {
         // Track the delay baseline first (the windowed minimum RTT).
         observe_rtt(feedback.rtt, feedback.timestamp);
 
-        // Edge-triggered loss event (same rule as the AIMD front-end).
-        const bool was_clean = (last_loss_rate_ < kLossEventThreshold);
-        const bool is_lossy = (feedback.loss_rate >= kLossEventThreshold);
-        if (was_clean && is_lossy) {
+        // Edge-triggered loss event (same rule as the AIMD front-end —
+        // and the **same** criterion, see `loss_criterion.hpp`).
+        //
+        // The ratio the threshold is compared against is the **windowed**
+        // one (RFC 8698 §5.1.2: measured over an observation window and
+        // exponentially smoothed) when the feedback carries it; the
+        // per-feedback ratio is the raw observation and is used only when
+        // no windowed ratio is available.
+        //
+        // And the criterion adds the condition that gives the judgement
+        // its resolution back: the loss must be more than a single
+        // packet.  A ratio over N packets resolves to 1/N, so a 2 %
+        // threshold is finer than the measurement can decide — one
+        // jittered packet and a fifth of the window dropped cross it
+        // alike.
+        const detail::LossCriterion::Verdict loss_verdict =
+            loss_criterion_.judge(feedback);
+        const bool is_lossy = loss_verdict.lossy;
+
+        if (loss_verdict.rising_edge) {
             loss_event_pending_ = true;
         }
-        if (!is_lossy && last_loss_rate_ >= kLossEventThreshold) {
+        if (loss_verdict.falling_edge) {
             loss_event_pending_ = false;
         }
 
@@ -539,7 +564,9 @@ struct GoogCcBwe::Impl {
                 static_cast<double>(smoothed_bps_));
 
         last_update_time_ = feedback.timestamp;
-        last_loss_rate_ = feedback.loss_rate;
+        // The criterion remembers the verdict (the edge trigger's
+        // memory and the ratio it judged on); there is nothing else to
+        // store here.
     }
 
     plugins::BweEstimate estimate() const {
@@ -579,7 +606,7 @@ struct GoogCcBwe::Impl {
         pending_remb_bps_ = 0;
         min_rtt_.reset();
         min_rtt_at_ = core::TimePoint{};
-        last_loss_rate_ = 0.0;
+        loss_criterion_.reset();
         loss_event_pending_ = false;
         arrival_trend_.reset();
     }

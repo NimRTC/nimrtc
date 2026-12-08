@@ -503,6 +503,35 @@ aggregation lives in `net_feedback`.
   "one loss event, one halving" rule that the estimator uses is TFRC's
   (RFC 5348 §5.2), not RFC 8698's.  Both mis-citations were corrected in
   the same slice.
+* **The criterion judges the loss's *count*, not only its ratio.**  A ratio
+  over N packets resolves to 1/N, so a 2 % threshold is *finer than the
+  measurement can decide*: one packet out of fifty is 2 % (exactly the
+  threshold), one packet out of twenty is 5 %, and twenty packets out of a
+  hundred is 20 % — all three cross the same threshold, and the criterion
+  treated them alike.  One jittered packet was therefore enough to spend a
+  whole congestion episode's bandwidth.
+  The criterion is therefore two conditions: the windowed ratio is at or
+  above the threshold, **and** the window's lost-packet count is **more than
+  one**.  What restores the resolution is not a different percentage — a
+  percentage is resolution-free, and any value of it only decides which of
+  the two cases crosses first — but the **count**, because the count is the
+  measurement that still carries what the ratio threw away.  One lost packet
+  is the finest distinction the measurement can make, so it is noise by
+  construction; a *run* of losses (two or more) is congestion.
+  The count and the ratio must describe the **same population**, so the
+  collector publishes the window's **de-duplicated** counts next to the
+  ratio (`plugins::NetFeedbackSnapshot`: `tc_window_packets_lost`,
+  `tc_window_packets_total`) and the engine carries them to the estimator
+  (`plugins::BweFeedback`: `windowed_packets_lost`,
+  `windowed_packets_total`).
+  The criterion itself has **one** implementation
+  (`src/modules/bwe/src/loss_criterion.hpp`), shared by both front-ends: a
+  front-end is a choice the host makes, and switching between them must not
+  change what the estimator believes about the link (the REMB guard above
+  had already diverged once for exactly that reason).  When the count is
+  not available — a custom `INetFeedback`, a hand-built `BweFeedback` —
+  the criterion falls back to the ratio alone, so those callers behave
+  exactly as before.
 
 ## Status
 

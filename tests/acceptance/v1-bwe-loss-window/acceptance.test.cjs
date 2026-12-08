@@ -138,6 +138,46 @@ test('判据 4/5 附：窗口会滚动；非正窗口禁用窗口化比率', () 
 });
 
 // ---------------------------------------------------------------------------
+// 附：判据的**分辨率**（规格 §五之一之二）
+// ---------------------------------------------------------------------------
+//
+// 「丢包阈值低于它自己的分辨率」：N 个包的比率分辨率是 1/N，2% 阈值比它
+// 的测量更细，所以判据曾由**一个包**决定。修法是判据加一条「窗口内丢掉
+// 的包数 > 1」，而计数由采集器与比率**一起**报出（必须是同一批包）。
+
+test('附：判据的分辨率 —— 一个包不是拥塞，两个包才是', () => {
+    runAndCheck('src/modules/bwe/tests', 'test_bwe_test',
+        'BweTest.ASingleLostPacketInAWindowIsNotCongestion'
+        + ':BweTest.TwoLostPacketsInAWindowAreCongestion'
+        + ':BweTest.TheCountAndTheRatioMustAgree'
+        + ':BweTest.AWindowedMeasurementWithoutACountFallsBackToTheRatio'
+        + ':GoogCcBweTest.ASingleLostPacketInAWindowIsNotCongestion'
+        + ':GoogCcBweTest.TwoLostPacketsInAWindowAreCongestion'
+        + ':GoogCcBweTest.TheCountAndTheRatioMustAgree'
+        + ':GoogCcBweTest.AWindowedMeasurementWithoutACountFallsBackToTheRatio',
+        '判据的分辨率（一个包 vs 两个包）');
+});
+
+test('附：两个前端对同一个窗口的判定必须相同', () => {
+    runAndCheck('src/modules/bwe/tests', 'test_bwe_test',
+        'GoogCcBweTest.TheTwoFrontEndsJudgeTheSameWindowTheSameWay',
+        '两个前端判定一致');
+});
+
+test('附：采集器报出窗口的丢包计数（且是去重后的）', () => {
+    runAndCheck('src/modules/net_feedback/tests', 'test_net_feedback_test',
+        'NetFeedback.TheWindowReportsItsLostPacketCount'
+        + ':NetFeedback.TheWindowsCountsAreTheDeduplicatedOnes',
+        '窗口的丢包计数');
+});
+
+test('附：引擎把窗口计数送进估计器', () => {
+    runAndCheck('tests', 'test_engine_transport_manager',
+        'TransportManagerBwe.FeedBweCarriesTheWindowsCounts',
+        '引擎把窗口计数送进估计器');
+});
+
+// ---------------------------------------------------------------------------
 // 二、行为不变（判据 6-8）
 // ---------------------------------------------------------------------------
 

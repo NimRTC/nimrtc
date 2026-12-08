@@ -571,6 +571,25 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   single-quoted on purpose… observed on the v1.0.2 draft"), but the two
   lines here did not follow it.
 
+- **The `docs` CI job's version-address check could not pass, because the
+  job checked out too little of the repository to run it.**
+  `tools/check_version_addresses.py` proves two things about every address
+  the plan files record (ADR-110): that `refs/tags/plan-<id>/v<n>` **exists**
+  as an annotated tag, and that the commit the tag names is **reachable from
+  the trunk** (`git merge-base --is-ancestor <commit> HEAD`).  The `docs` job
+  checked out with `fetch-depth: 1` and the default `fetch-tags: false`, so
+  the clone carried neither the tags nor the history — and in a shallow clone
+  the reachability question has no answer at all: the ancestor is simply not
+  in the object store, so git answers "no" and **every** address is reported
+  as broken (run `47823638332`, job `146644417853`, 2026-12-07).
+
+  The job now checks out with `fetch-depth: 0` and `fetch-tags: true`.
+
+  The tags `plan-1796184654851/v7` and `plan-1796184654851/v8` were also
+  **never pushed to origin** — they existed only in the local repository, so
+  the plan recorded two addresses the remote did not carry.  They are pushed
+  now.
+
 - **`test_svt_av1_roundtrip.cpp` did not compile with GCC's
   `-Werror=unused-variable`.**
   The file declares `constexpr std::uint8_t kStartCode[4]` and then

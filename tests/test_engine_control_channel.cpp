@@ -525,6 +525,41 @@ TEST_F(EngineControlChannel, ADtlsBackendThatCannotCarryAppDataIsAHardError) {
 }
 
 // ---------------------------------------------------------------------------
+// The capability and the implementation must agree
+// ---------------------------------------------------------------------------
+
+// The seam's capability query defaults to "no", and the engine now asks
+// it before handing a host the DTLS app-data transport.  A backend that
+// **implements** the seam but does not declare the capability therefore
+// gets reported as unable to carry app data — and the engine refuses to
+// open, with a message that points at the wrong thing entirely
+// ("this backend cannot carry application-data records") when in fact
+// the backend carries app data perfectly well.
+//
+// That is exactly what happened to the QoE suite's fake session: it had
+// delivered app data to the bus all along, and the 15 QoE cases that
+// ride the app-data control transport all went red on the capability
+// check.  The declaration and the implementation have to move together,
+// so the capability must be **derived from the implementation**, not
+// remembered alongside it.
+//
+// The check below is what keeps the two in step for the *fake* backends
+// in this file: a backend that overrides `send_app_data` must override
+// `supports_app_data` too.  The same audit over the production backends
+// lives in the DTLS module's own test; what matters here is that the
+// fake that the rest of this file rides on **can** carry app data —
+// because the whole point of the fixture is a working G1 round trip.
+TEST_F(EngineControlChannel, TheAppDataCapableFakeDeclaresTheCapability) {
+    FakeAppDataDtlsSession session(nullptr, 0);
+
+    EXPECT_TRUE(session.supports_app_data())
+        << "this fake implements the app-data seam (send_app_data delivers "
+           "to the bus), so it must declare the capability — otherwise the "
+           "engine refuses to open the control channel and every test that "
+           "rides the G1 transport fails";
+}
+
+// ---------------------------------------------------------------------------
 // The G1 round trip
 // ---------------------------------------------------------------------------
 

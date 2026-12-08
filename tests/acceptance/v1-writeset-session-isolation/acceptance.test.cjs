@@ -331,6 +331,7 @@ test('本片改动仅限写集范围；验证方式：改动清单不越界 + �
     const ALLOW = [
         'specs/slices/v1-writeset-session-isolation.md',
         'docs/adr/ADR-085-writeset-session-isolation.md',
+        'docs/adr/README.md',
         'tests/acceptance/v5-writeset-acceptance/writeset-boundary.cjs',
         'tests/acceptance/v5-writeset-acceptance/writeset-ownership.cjs',
         'tests/acceptance/v5-writeset-acceptance/acceptance.test.cjs',

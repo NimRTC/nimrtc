@@ -158,6 +158,7 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 - `tests/acceptance/v1-writeset-session-isolation/acceptance.test.cjs`（**新增**，本片自己的验收）
 - `specs/slices/v1-writeset-session-isolation.md`（本片规格）
 - `docs/adr/ADR-085-writeset-session-isolation.md`（**新增**）
+- `docs/adr/README.md`（索引里登记本 ADR —— README 自己就是 ADR 的索引表）
 - `CHANGELOG.md`
 
 **只读**（不许改）：

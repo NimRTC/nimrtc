@@ -673,6 +673,66 @@ TEST(GoogCcBweTest, RembMayRaiseButNeverUndoesATransportCcSample) {
     EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'600'000u);
 }
 
+// The counterpart of the guard above: a REMB on a **clean** link is
+// still adopted.  Without this the guard would be a ratchet that never
+// takes the receiver's estimate into account.
+TEST(GoogCcBweTest, ACleanSampleStillTakesTheRembOverride) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.max_bitrate_bps     = 5'000'000;
+    c.decrease_factor     = 0.5;
+    c.increase_bps        = 50'000;
+    c.smoothing_alpha     = 1.0;
+    c.change_interval     = core::Milliseconds{200};
+    GoogCcBwe bwe(c);
+
+    Feedback f = no_loss(core::SteadyClock::now());
+    f.remb_bps = 2'000'000;   // 1.6 Mbps after the trust factor
+    bwe.on_feedback(f);
+
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'600'000u);
+}
+
+// The sustained-loss case: the receiver keeps reporting a **higher**
+// bandwidth (its estimate is stale -- it has not seen the congestion yet)
+// while the link keeps reporting loss.  The override must not be adopted:
+// the loss path owns the rate while the link is complaining.
+//
+// The `loss_event_pending_` latch cannot carry this on its own.  It is
+// edge-triggered -- set when the loss rate crosses the threshold from
+// below, cleared as soon as the multiplicative decrease has been applied --
+// so the *second* still-lossy report arrives with the latch already down.
+// The saturated-link benchmark caught exactly this: on roughly one run in
+// five the Goog-CC estimator raised its target on a report that said the
+// link was congested.
+TEST(GoogCcBweTest, SustainedLossDoesNotLetTheRembOverrideTheEstimate) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.max_bitrate_bps     = 5'000'000;
+    c.decrease_factor     = 0.5;
+    c.increase_bps        = 50'000;
+    c.smoothing_alpha     = 1.0;
+    c.change_interval     = core::Milliseconds{200};
+    GoogCcBwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+
+    // The first lossy report: the multiplicative decrease fires.
+    bwe.on_feedback(with_loss(0.20, t0));
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+
+    auto t = t0;
+    for (int i = 0; i < 20; ++i) {
+        t += std::chrono::milliseconds(500);
+        Feedback f = with_loss(0.20, t);
+        f.remb_bps = 2'000'000;
+        bwe.on_feedback(f);
+        EXPECT_LE(bwe.estimate().target_bitrate_bps, 500'000u)
+            << "the REMB override raised the estimate at sample " << i
+            << " while the link was still reporting 20 % loss";
+    }
+}
+
 // -----------------------------------------------------------------------------
 // The transport-cc delay trend (ADR-018 Decision 4)
 // -----------------------------------------------------------------------------

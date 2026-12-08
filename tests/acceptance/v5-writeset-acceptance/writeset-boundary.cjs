@@ -178,24 +178,118 @@ function sliceTrailerIds(body) {
  * 规格是「本片改哪些地方」的**权威声明**（写集判据与它同一口径），
  * 所以归属判据从规格的「范围」小节解析，而不是另维护一份清单。
  *
- * 只取**验收套件的 id**（`tests/acceptance/<id>/` 下有验收文件）——
- * 归属判据要回答的是「这个改动是不是**某个套件**的」，只有套件才需要
- * 判越界。规格里有、但没有套件的切片（比如 `r1-redundancy-seam`）
- * 不参与归属 —— 它们的工作在提交历史里（来源 2），不走这条路径。
+ * ## 切片 id 与验收目录名不一定同名
+ *
+ * 归属索引要覆盖**所有**有规格的切片，不只是「验收目录名 == 规格名」
+ * 的那批。Track R 就是反例：
+ *
+ *   | 规格 | 验收目录 | 版本计划里的 id |
+ *   |---|---|---|
+ *   | `r4-simulcast-negotiation.md` | `v1-4x-r4-simulcast/` | `r4-simulcast-negotiation` |
+ *   | `r1-redundancy-seam.md` | `v1-4x-r1-redundancy/` | `r1-redundancy-seam` |
+ *
+ * 只按「目录名 == 规格名」取，Track R 的 9 个切片**一个都进不了索引**
+ * —— 而它们的规格里写着 `src/modules/sdp/**`、`src/modules/redundancy/**`
+ * 这些写集。于是那些路径成了「无人认领」，照旧计入**每一个**切片。
+ *
+ * ## 三条来源并起来
+ *
+ *   1. 验收目录名 == 规格名（绝大多数切片）；
+ *   2. `versions/plan-*.json` 里的 slice id（带 `specPath` 的）；
+ *   3. 规格正文里**点名了某个验收目录**的那一片 —— 兜底。
+ *
+ * ## 为什么第 3 条不能扫「所有规格文件」
+ *
+ * 仓库里有一批 **v0 基线片**（`v0-src-modules` / `v0-tests` / `v0-tools`
+ * …），它们的「范围」是**兜底的通配**：
+ *
+ *   - `v0-src-modules.md` —— 整个 `src/modules` 树
+ *   - `v0-tests.md` —— 整个 `tests` 树
+ *   - `v0-tools.md` —— 整个 `tools` 树
+ *
+ * 它们的验收标准只有一句「现有代码不变」，是**基线快照**，不是在做
+ * 活的切片。把它们放进索引，它们会认领**整个仓库** —— 于是归属过滤
+ * 变成「什么都不算越界」，判据被彻底掏空。
+ *
+ * 所以第 3 条只在「规格正文点名了某个验收目录」时才收 —— 那说明这片
+ * **真的在做**（它在跑验收）。v0 基线片没有验收目录，也不点名任何
+ * 目录，自然被排除。
+ *
+ * 三者都取**并集**：多认一个切片只是多一个认领者，不会把真越界放过
+ * （归属过滤只剔「明确属于别片」的文件）。
  *
  * @param {string} root 仓库根目录
  * @returns {string[]} 切片 id（已排序）
  */
 function sliceIdsWithSpecs(root) {
     const acceptanceDir = path.join(root, 'tests', 'acceptance');
-    if (!fs.existsSync(acceptanceDir)) return [];
-    const out = [];
-    for (const name of fs.readdirSync(acceptanceDir)) {
-        if (!fs.existsSync(path.join(acceptanceDir, name, 'acceptance.test.cjs'))) continue;
-        if (!fs.existsSync(path.join(root, 'specs', 'slices', `${name}.md`))) continue;
-        out.push(name);
+    const specDir = path.join(root, 'specs', 'slices');
+    if (!fs.existsSync(specDir)) return [];
+
+    const out = new Set();
+
+    // 来源 1：验收目录名 == 规格名。
+    if (fs.existsSync(acceptanceDir)) {
+        for (const name of fs.readdirSync(acceptanceDir)) {
+            if (!fs.existsSync(path.join(acceptanceDir, name, 'acceptance.test.cjs'))) continue;
+            if (!fs.existsSync(path.join(specDir, `${name}.md`))) continue;
+            out.add(name);
+        }
     }
-    return out.sort();
+
+    // 来源 2：版本计划里的 slice id（带 specPath 的）。
+    const versionsDir = path.join(root, 'versions');
+    if (fs.existsSync(versionsDir)) {
+        for (const name of fs.readdirSync(versionsDir)) {
+            if (!/^plan-.*\.json$/.test(name)) continue;
+            let plan;
+            try {
+                plan = JSON.parse(fs.readFileSync(path.join(versionsDir, name), 'utf8'));
+            } catch {
+                continue;
+            }
+            for (const version of plan.versions || []) {
+                for (const slice of version.slices || []) {
+                    if (!slice || !slice.id) continue;
+                    const specPath = slice.specPath || `specs/slices/${slice.id}.md`;
+                    if (fs.existsSync(path.join(root, specPath))) out.add(slice.id);
+                }
+            }
+        }
+    }
+
+    // 来源 3：规格正文里点名了某个验收目录的那一片 —— 兜底。
+    //
+    // 只收「点了验收目录」的：v0 基线片（`v0-src-modules` / `v0-tests` /
+    // `v0-tools` …）的「范围」是兜底通配（`src/modules/**` / `tests/**` /
+    // `tools/**`），收进来等于认领整个仓库，判据就被掏空了。
+    for (const name of fs.readdirSync(specDir)) {
+        if (!name.endsWith('.md')) continue;
+        const specPath = path.join(specDir, name);
+        let text;
+        try {
+            text = fs.readFileSync(specPath, 'utf8');
+        } catch {
+            continue;
+        }
+        const id = name.replace(/\.md$/, '');
+        // 规格自己的标题（`# Slice: <id>`）—— 标题可能与文件名不同。
+        const title = /^#\s*Slice:\s*(\S+)\s*$/m.exec(text);
+        const sliceId = title ? title[1] : id;
+        // 正文里点名了哪个验收目录？
+        const dirs = new Set();
+        for (const m of text.matchAll(/tests\/acceptance\/([A-Za-z0-9._-]+)/g)) {
+            dirs.add(m[1]);
+        }
+        for (const d of dirs) {
+            if (fs.existsSync(path.join(acceptanceDir, d, 'acceptance.test.cjs'))) {
+                out.add(sliceId);
+                break;
+            }
+        }
+    }
+
+    return [...out].sort();
 }
 
 /**

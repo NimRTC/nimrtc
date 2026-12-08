@@ -139,6 +139,35 @@ committed  (3):    src/modules/video_source/**   ← 本片真正的工作
 
 三个来源都是**自动**的，都不需要知道任何具体路径。
 
+### 切片 id 与验收目录名不一定同名 —— 索引要收全
+
+归属索引要覆盖**所有**有规格的切片。Track R 就是反例：
+
+| 规格 | 验收目录 | 版本计划里的 id |
+|---|---|---|
+| `r4-simulcast-negotiation.md` | `v1-4x-r4-simulcast/` | `r4-simulcast-negotiation` |
+| `r1-redundancy-seam.md` | `v1-4x-r1-redundancy/` | `r1-redundancy-seam` |
+
+只按「目录名 == 规格名」取，Track R 的 9 个切片**一个都进不了索引** ——
+而它们的规格里写着 `src/modules/sdp/**`、`src/modules/redundancy/**`
+这些写集。
+
+索引因此取三条来源的**并集**：验收目录名 == 规格名、版本计划里的 slice
+id、以及规格正文里点名了某个验收目录的那一片。
+
+### 但索引不能收所有规格 —— v0 基线片的范围是兜底通配
+
+仓库里有一批 **v0 基线片**（`v0-src-modules` / `v0-tests` / `v0-tools`
+…），它们的「范围」是**兜底的通配**（整个 `src/modules` 树 / 整个
+`tests` 树 / 整个 `tools` 树），验收标准只有一句「现有代码不变」——
+是**基线快照**，不是在做活的切片。
+
+把它们放进索引，它们会认领**整个仓库** —— 归属过滤变成「什么都不算
+越界」，判据被彻底掏空。
+
+所以索引只在「规格正文点名了某个验收目录」时才收它 —— 那说明这片
+**真的在做**（它在跑验收）。v0 基线片没有验收目录，自然被排除。
+
 ### 不动「产物检查」
 
 产物检查（`git ls-files` 状态判据）**完全不动** —— 它本来就是状态判据，
@@ -155,10 +184,11 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 
 - `tests/acceptance/v5-writeset-acceptance/writeset-boundary.cjs`（加归属判据）
 - `tests/acceptance/v5-writeset-acceptance/acceptance.test.cjs`（加归属的断言）
-- `tests/acceptance/v1-writeset-session-isolation/acceptance.test.cjs`（**新增**，本片自己的验收）
+- `tests/acceptance/v1-writeset-session-isolation`（**新增**，本片自己的验收）
 - `specs/slices/v1-writeset-session-isolation.md`（本片规格）
 - `docs/adr/ADR-085-writeset-session-isolation.md`（**新增**）
 - `docs/adr/README.md`（索引里登记本 ADR —— README 自己就是 ADR 的索引表）
+- `tools/fix_lost_characters.py`（丢字修复表：本片的损坏字符登记在此）
 - `CHANGELOG.md`
 
 **只读**（不许改）：

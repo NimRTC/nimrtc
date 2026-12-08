@@ -87,6 +87,31 @@ test('判据 1：规格「范围」小节能解析成路径；写集归属判据
         `video_source 必须被 v1-video-processing 认领，实际 ${owners.join(',')}`);
 });
 
+test('判据 1d：归属索引要收全有规格的切片，但**不收** v0 基线片', () => {
+    // Track R 的规格 id 与验收目录名不同（`r4-simulcast-negotiation` vs
+    // `v1-4x-r4-simulcast`）—— 只按「目录名 == 规格名」取，那 9 个切片
+    // 一个都进不了索引，它们的写集路径就成了「无人认领」。
+    const ids = ws.sliceIdsWithSpecs(ROOT);
+    assert.ok(ids.includes('r4-simulcast-negotiation'),
+        'Track R 的切片必须在索引里（规格 id 与验收目录名不同）');
+    assert.ok(ids.includes('r1-redundancy-seam'),
+        'Track R 的切片必须在索引里（规格 id 与验收目录名不同）');
+
+    // 但 v0 基线片的「范围」是兜底通配（整个 src/modules 树 / 整个 tests
+    // 树 / 整个 tools 树）—— 收进来等于认领整个仓库，判据被掏空。
+    const v0 = ids.filter((i) => i.startsWith('v0-'));
+    assert.deepEqual(v0, [],
+        'v0 基线片不得进索引：它们的范围是兜底通配，会认领整个仓库');
+
+    // 实证：整个仓库的任意路径都**不能**被 v0 基线片认领。
+    const index = own.buildOwnershipIndex(ROOT, ids);
+    for (const probe of ['src/modules/anything/x.cpp', 'tests/anything/x.cpp', 'tools/anything/x.py']) {
+        const owners = own.ownersOf(index, probe);
+        assert.ok(!owners.some((o) => o.startsWith('v0-')),
+            `${probe} 不得被 v0 基线片认领`);
+    }
+});
+
 test('判据 1b：版本计划是写集的正本 —— 归属认计划的 writes，不只认规格的转述', () => {
     // 规格的「范围」小节是写集的**转述**；版本计划（`versions/plan-*.json`）
     // 才是**正本** —— 仓库里至少两份规格自己这么说（「版本计划（写集的出处）」）。
@@ -336,6 +361,7 @@ test('本片改动仅限写集范围；验证方式：改动清单不越界 + �
         'tests/acceptance/v5-writeset-acceptance/writeset-ownership.cjs',
         'tests/acceptance/v5-writeset-acceptance/acceptance.test.cjs',
         'tests/acceptance/v1-writeset-session-isolation',
+        'tools/fix_lost_characters.py',
         'CHANGELOG.md',
     ];
 

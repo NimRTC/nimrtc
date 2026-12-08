@@ -70,6 +70,16 @@ encoding 列表之上：R3 交付了「一个流携带 N 个 encoding，每个�
 - `tests/test_api_classification.cpp`（ADR-015：新增公共头的基线同步）
 - `CHANGELOG.md`（ADR-015：新增公共头的变更记录条目）
 - `tests/acceptance/v1-4x-r4-simulcast/**`（切片验收）
+- `specs/slices/r4-simulcast-negotiation.md`（本片规格）
+- `src/modules/rtp/include/nimrtc/rtp/packet.hpp`（RTP Stream Identifier 扩展 URI 与长度常量 —— RFC 8852 §3.3）
+- `src/modules/rtp/src/builder.cpp`（写出 rtp-stream-id 扩展元素；与 abs-send-time 共用扩展块 —— RFC 8285 §4.1.2）
+- `src/modules/rtp/src/parser.cpp`（解析 rtp-stream-id 扩展元素）
+- `src/modules/rtp/tests/test_rtp.cpp`（RTP 层的往返测试）
+- `src/engine/src/rtp_packetizer.hpp`（`RtpPacketSpec` 的 rid / rid_ext_id 字段）
+- `src/engine/src/rtp_packetizer.cpp`（打包时带上 rid 元素）
+- `tests/test_rtp_packetizer.cpp`（打包器的 rid 用例）
+- `tests/test_engine_inbound_rtp_stats.cpp`（入站统计按 rid 分桶）
+- `tests/test_r4_simulcast_signaling.cpp`（R4 的线路信令回归测试）
 
 ## 设计
 

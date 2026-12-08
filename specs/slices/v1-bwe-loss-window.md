@@ -102,6 +102,10 @@ BWE 的 `loss_rate`。**feedback 之间的连续性完全没有进入判据**。
 - `tests/acceptance/v1-bwe-loss-window/acceptance.test.cjs`（新增）
 - `CHANGELOG.md`
 - `specs/slices/v1-bwe-loss-window.md`
+- `tests/bench/bench_saturation.cpp`（饱和链路的 ABR 基准 —— 判据的实测载体）
+- `tools/benchmark_saturation.py`（基准的包装器：跑一次、断言不变式）
+- `tools/README.md`（基准的口径说明）
+- `tools/fix_lost_characters.py`（丢字修复表：本片规格的损坏字符登记在此）
 
 只读参考：
 
@@ -239,7 +243,7 @@ BWE 的丢包事件判定改成：
 - **有** `has_windowed_loss_rate` → 用 `windowed_loss_rate` 跟阈值比。
 - **没有** → 沿用现有的 `loss_rate`（逐次瞬时值）判定。
 
-这样**不破坏现有行为**：任何不产��窗口化比率的调用方（自定义
+这样**不破坏现有行为**：任何不产出窗口化比率的调用方（自定义
 `INetFeedback` 实现、单元测试直接构造 `BweFeedback`）都走原路径。
 
 **「一次丢包事件一次减半」的语义保留**：边沿触发（loss rate 跨过阈值）、
@@ -398,6 +402,38 @@ BWE 的丢包事件判定改成：
 `dtls.lock()` 非空）也在这轮里修掉了：DTLS seam 加
 `supports_app_data()`，引擎据此对「扛不住 app data 的后端」明确报错。
 
+### 五之一、REMB 抬升绕过了刚加上的「变更速率有界」（同源的第三条）
+
+上面那条 Goog-CC 的 REMB 覆写后门修的是**「链路有损时不该抬」**。实施这轮
+里又发现同一处分支还有**另外三条**同形状的缺陷 —— 都是「改速率的路径没有
+看链路的真实状态」：
+
+1. **抬升完全不受 `change_interval` 约束。** 那条闸门是本仓库自己加的
+   （配置把它记为「两次连续码率变化之间的最小间隔」），当时只加在了**下降**
+   路径上。REMB 覆写是一次**抬升**，它每条干净样本都把速率搬到对端的数字，
+   从不查那条间隔 —— 对端每 50 ms 报一次 REMB 就是每秒搬 20 次。
+   结果是**减半有界、抬升无界**：刚修好的「变更速率有界」在抬升路径上
+   完全没用。
+   改后抬升也走 `may_change()` 闸门；**来不及采纳的 REMB 被延迟而不是丢弃**
+   —— 「间隔没到」不是「对端错了」，丢掉它等于让估计器在对端下次发之前
+   一直不听对端的话。
+2. **「抬升」可以把速率压低。** 那条判据只比了 `smoothed_bps_`。而
+   `smoothed_bps_` 是指数平滑值，它**滞后于**当前目标：抬升之后它还在
+   目标**下面**，于是夹在两者之间的 REMB 过了判据，覆写把速率设成
+   **低于**刚抬上去的那个数 —— 一个把拥塞响应撤销掉的「抬升」。
+   改后候选值同时比 `smoothed_bps_` 和 `current_bps_`。
+3. **Goog-CC 的拥塞守卫在它最该守的那条路径上是空的。** 它查的是
+   **延迟趋势**（`delay_overuse`）而不是**拥塞判决**（`overuse`）。
+   transport-cc 路径上两者是同一个东西（趋势就是判决），但 **loss/RTT
+   路径**上判决来自 RTT 闸门，`delay_overuse` 恒为假 —— 那条路径上守卫
+   什么都没做，REMB 在估计器自己刚判「这条路径拥塞」的报告上被采纳。
+
+另外，REMB 抬升现在**记作一次变更**（`last_change_time_`）并**结束本轮
+探测**（`last_probe_time_`），所以加性增量不会在 REMB 抬升之上再领一次
+探测时间。
+
+两个前端带**同一条**规则 —— 换个前端就换了行为，这条在拥塞链路上不可接受。
+
 ### 五之二、能力声明与实现必须同源（这条是实施中踩出来的真缺陷）
 
 上面那条 `supports_app_data()` 的修复**自己带出了第二个缺陷**，而且它比
@@ -444,6 +480,10 @@ app data —— 这正是「扛不住就明确报错」这条修复要暴露的�
 | Goog-CC 的 REMB 守卫去掉 `!is_lossy` | `GoogCcBweTest.SustainedLossDoesNotLetTheRembOverrideTheEstimate` |
 | `dtls_can_carry_app_data()` 换回裸 `dtls.lock()` | `EngineControlChannel.ADtlsBackendThatCannotCarryAppDataIsAHardError` |
 | 假后端的 `supports_app_data()` 改成 `false`（声明与实现脱节） | `EngineControlChannel.TheAppDataCapableFakeDeclaresTheCapability` + 5 个跑在 G1 通道上的用例 |
+| REMB 抬升去掉 `may_change()` 闸门 | `BweTest.TheRembRaiseIsBoundedByTheChangeInterval`、`BweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed`、`GoogCcBweTest.TheRembRaiseIsBoundedByTheChangeInterval`、`GoogCcBweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed` |
+| 延迟的 REMB 被丢弃（`pending_remb_bps_ = 0`） | `BweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed`、`GoogCcBweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed` |
+| 抬升判据去掉 `remb > current_bps_` | `BweTest.ARembBetweenTheSmoothedValueAndTheTargetDoesNotLowerIt` |
+| Goog-CC 的守卫换回 `!delay_overuse` | `GoogCcBweTest.ARembDoesNotUndoTheRttDrivenBackOff` |
 
 ### 七、验收套件
 

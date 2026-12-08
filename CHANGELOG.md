@@ -518,6 +518,172 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **The installed bundle's Apple link line now carries the frameworks the
+  vendored archives reference, and a checker proves it.**
+  A static archive keeps the object code but **not** the link
+  properties -- so the Apple frameworks a vendored archive references
+  vanish from the installed bundle's link line exactly the way a
+  Windows SDK import library does.  The installed config's
+  `elseif(APPLE)` branch named the frameworks the closure **modules**
+  need (Metal, AVFoundation, ...) but **not** the ones the **vendored
+  archives** need, so a downstream host linking `nimrtc::engine` from
+  the installed bundle failed with
+
+  ```
+  ld: Undefined symbols for architecture arm64:
+    "_AudioComponentFindNext", referenced from:
+       _OpenAndSetupOneAudioUnit in libnimrtc_vendor_portaudio.a[15]
+    "_SecCertificateCopyData", referenced from:
+       _LoadSystemCaCertsMac in libwolfssl.a[37](ssl.c.o)
+  ```
+
+  The config now re-attaches them: `CoreAudio`, `AudioToolbox`,
+  `AudioUnit`, `CoreServices` (the PortAudio CoreAudio host API) and
+  `Security` (wolfSSL's Apple system-CA path, msquic's Darwin platform
+  layer, and the GmSSL wrapper).
+
+  The list is **not** hand-maintained: the new
+  `tools/check_install_tree_apple_frameworks.py` derives it from the
+  tree -- the `-framework <Name>` literals and
+  `find_library(<var>_FRAMEWORK <Name>)` calls inside each vendor
+  wrapper's Apple branch -- and compares it against what the installed
+  config names.  It is **condition-aware**: a framework behind a build
+  option that defaults OFF is reported as a note (naming it
+  unconditionally would break a host that lacks it), while one behind
+  an option that defaults ON is a hard requirement.  Option defaults
+  are read from the vendor trees' own declarations, and a vendor tree
+  that is not checked out contributes nothing rather than a false
+  alarm.
+
+  The checker has a self-test, and **six mutations** of its logic
+  (disabling the archive scan, ignoring the gate, always treating the
+  gate as off, not reading the config's branch, not recognising the
+  `-framework` literal, and inverting the missing-framework
+  comparison) are **all** caught by it.  The acceptance suite also
+  removes the `Security` line from the config and requires the
+  checker to go red and name it -- so the checker is proven able to
+  fail, not merely to pass.
+
+- **A missing vendored archive is now caught by three layers instead of
+  none, and the tree-side criterion measures the code rather than the
+  configuration.**
+  The vendored closure was **load-bearing** and **unguarded**: the
+  installed `nimrtc_av1.lib` referenced eight `dav1d_*` symbols that
+  only `nimrtc_vendor_dav1d.lib` provided, and a downstream host
+  linking `nimrtc::engine` from such a bundle failed with **LNK2019** --
+  the binary was there, the symbols were not.  Three layers missed it at
+  once, and each miss was measured rather than assumed:
+
+  - **CI's downstream proof could not see it.**  Its consumer printed
+    `NIMRTC_API_VERSION_STRING`, a **compile-time macro**, so it
+    referenced **no symbol at all** -- `ld` pulled nothing out of
+    `nimrtc_engine.lib`, so nothing that needed dav1d was ever pulled.
+    Measured against a staged tree with `nimrtc_vendor_dav1d.lib`
+    deleted: a consumer printing only that macro **linked successfully**;
+    a consumer **constructing an engine** failed with **LNK2019** on
+    `dav1d_*`.  Constructing an engine is enough -- selecting the av1
+    codec is not required -- and the engine-constructing consumer **runs
+    clean** (exit 0, empty stderr).  All three platform legs now
+    construct an engine, so a missing vendored archive breaks the
+    **link** instead of passing silently.
+
+    The cost is real and is not glossed over: the downstream proof now
+    **depends on dav1d being built**, so a leg without
+    `-DNIMRTC_PLUGINS_DAV1D=ON` would go red somewhere unrelated to the
+    proof.
+
+  - **No tool looked at the staged tree.**  The vendored-closure checker
+    now takes `--root` (like `check_install_tree_video_deps.py` already
+    did) and asks the **bundle** the LNK2019 question: does a staged
+    module archive import a symbol that a staged vendored archive
+    exports?  It reads the answer off the archives themselves -- the
+    module archives are LTO bitcode, so their **mentioned** identifiers
+    come from the archive's symbol index and bitcode string tables, while
+    the vendored archives are plain C, so their **exported** symbols come
+    from the COFF symbol tables.  A shared name only counts when that
+    vendored archive is its **only** owner, which is what keeps the
+    static runtime's symbols (`_volmd`, `snprintf`, ...) from being
+    mistaken for a dependency.
+
+    It is **configuration-aware without an option table**, because it
+    measures the **code**: a vendor that was not built contributes no
+    archive *and* leaves no import behind, so a DAV1D=OFF tree asserts
+    nothing about dav1d (there is nothing to assert) while a DAV1D=ON
+    tree asserts the archive is present.  Measured: removing
+    `nimrtc_vendor_dav1d.lib` or `yuv.lib` from the staged tree turns the
+    check red with a message naming the archive and the symbols; pointing
+    `--build-dir` at an empty directory (nothing was built) stays green.
+
+    The archive readers parse the `ar` container and the COFF symbol
+    table with plain `struct`, so the check needs **no toolchain** --
+    no `dumpbin`, no `nm`, no `ar` -- which is what lets it run on every
+    CI platform leg.
+
+  - **The tree-side acceptance criterion now states its premise.**  It
+    used to assert "these three `.lib` files must be in the staged
+    tree's `lib/`" unconditionally, which **fails by construction** on a
+    default configuration: each of those archives is behind a
+    default-OFF switch, so with the switch off the wrapper declares an
+    empty INTERFACE stub, the archive is never built, and it is
+    therefore never installed.  It is now **conditional**: an archive
+    that **was built** must be in the bundle (its absence is an
+    LNK2019); an archive that **was never built** is not asserted at all.
+    Whether it was built is read from the **build tree**, not from a
+    table of option names -- a table of option names is exactly the
+    kind of thing that rots quietly.
+
+    A new criterion runs the checker against the staged tree and then
+    **removes an archive from it** to prove the checker can go **red**:
+    a checker that can only say "green" proves nothing.
+
+  The checker's self-test grew from nine cases to fifteen, the six new
+  ones covering the tree side, and **every one of them was
+  mutation-verified** -- the checker's logic was broken on purpose four
+  ways, and each mutation turned the self-test red.  One of the first
+  drafts did **not** catch its mutation (it used symbols no two vendors
+  share, so the ownership filter never applied to it) and was rewritten;
+  that is recorded because "the self-test is green" does not by itself
+  mean the self-test is effective.
+
+  Two defects in the checker were fixed on the way: the module keys
+  produced by the helper scan and by the direct-link scan had **different
+  shapes** (`nimrtc_av1` vs `av1`), so the joined table looked for
+  `nimrtc_nimrtc_av1`, found nothing, and silently reported that av1
+  depended on **nothing** -- a real dependency that was never checked,
+  reported as green; and the transitive-dependency case (the OpenH264
+  `common` archive, which the h264 module names only indirectly) was
+  being reported as a defect.
+
+- **The vendored closure's missing-archive hole has three candidate
+  fixes, and all three are now measured rather than guessed.**
+  The cheapest one turns out to be **one line**, because the reason CI's
+  downstream proof could not see a missing archive is that its consumer
+  references **no symbol at all**: `NIMRTC_API_VERSION_STRING` is a
+  compile-time macro, so `ld` pulls nothing out of `nimrtc_engine.lib`.
+  Measured against a staged tree with `nimrtc_vendor_dav1d.lib` deleted:
+  a consumer whose `main()` only prints that macro **links successfully**;
+  a consumer that merely **constructs an engine** fails with **LNK2019**
+  on `dav1d_open` / `dav1d_default_settings` / `dav1d_data_create` /
+  `dav1d_data_unref` / `dav1d_picture_unref`.  Selecting the av1 codec
+  is *not* required — plain construction already pulls the av1 member.
+  The engine-constructing consumer also **runs clean** against the
+  staged bundle (exit 0, prints `nimrtc 1.4.0`, empty stderr), so adding
+  it to the downstream proof does not fail for an unrelated reason.
+  CI's three platform legs carry three byte-identical copies of that
+  consumer (`ci.yml` lines 474 / 1908 / 2798), so the change has to be
+  made in all three; only the Windows one was tested here.
+  The second candidate — giving the vendored-closure tool a `--root` so
+  it can inspect the staged tree, the way
+  `check_install_tree_video_deps.py` already does — checks *whether the
+  archive is installed*, not *whether the link resolves*.  The third
+  restates the tree-side criterion as conditional on the option being
+  on, which admits it measures the configuration and weakens it.
+  The three are not exclusive: A covers "installed", B covers "resolvable",
+  C states A/B's premise.  One caveat on B is recorded in the spec:
+  once the downstream proof pulls the av1 member, it **depends on
+  dav1d being built**, so a leg without `-DNIMRTC_PLUGINS_DAV1D=ON` would
+  go red somewhere unrelated to the proof.
+
 - **The saturated-link benchmark's congestion guard was measuring the wrong
   thing, and it went red on a link that was behaving correctly.**
   The benchmark's `estimate_did_not_climb_while_congested` invariant is
@@ -526,6 +692,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   said the link was congested.  It decided that on the estimator's
   **`reason`** field — and `reason` is **sticky**: it names the last
   *change*, so it survives a report that changed nothing.
+
 
   The shape that broke it is the normal shape of a congested link.  A
   loss event arrives and the estimator's `change_interval` bound

@@ -247,6 +247,35 @@ jobs:
         shell: pwsh
         run: python tools/check_install_tree_vendor_closure.py
 
+      # The install tree's Apple *frameworks* — the layer ABOVE the
+      # vendored closure.  A static archive keeps the object code but
+      # not the link properties, so the Apple frameworks a vendored
+      # archive references vanish from the installed bundle's link line
+      # exactly the way a Windows SDK import library does.
+      #
+      # The macOS leg of PR #217 (2026-12-08) is what found this: the
+      # installed config's `elseif(APPLE)` branch named the frameworks
+      # the closure MODULES need (Metal, AVFoundation, ...) but not the
+      # ones the VENDORED ARCHIVES need, so the downstream proof failed
+      # with
+      #
+      #   ld: Undefined symbols for architecture arm64:
+      #     "_AudioComponentFindNext", referenced from:
+      #        _OpenAndSetupOneAudioUnit in libnimrtc_vendor_portaudio.a[15]
+      #     "_SecCertificateCopyData", referenced from:
+      #        _LoadSystemCaCertsMac in libwolfssl.a[37](ssl.c.o)
+      #
+      # Same pair of steps as the checkers above: the self-test first
+      # (so the checker cannot silently pass everything), then the
+      # report.
+      - name: Check the install tree's Apple frameworks
+        shell: pwsh
+        run: python tools/check_install_tree_apple_frameworks.py --self-test
+
+      - name: Report the install tree's Apple frameworks
+        shell: pwsh
+        run: python tools/check_install_tree_apple_frameworks.py
+
       # The install tree's *link ORDER* — the third half of the
       # install-tree story (the module closure covers WHICH archives are
       # on the line, the vendor closure covers the vendored ones; the
@@ -471,6 +500,18 @@ jobs:
           #include <nimrtc/engine/engine.hpp>
           #include <cstdio>
           int main() {
+            // Construct an engine so the linker PULLS members out of
+            // nimrtc_engine.lib.  NIMRTC_API_VERSION_STRING is a
+            // compile-time macro, so a consumer that only prints it
+            // references NO symbol -- ld then pulls nothing from the
+            // engine archive, and a vendored archive missing from the
+            // bundle (nimrtc_vendor_dav1d.lib, ...) is invisible to
+            // this proof.  Constructing an engine pulls the av1 member,
+            // which is what makes the vendored closure load-bearing
+            // HERE instead of only in a consumer that happens to
+            // decode AV1.
+            nimrtc::engine::EngineConfig cfg;
+            nimrtc::engine::NimRTCEngine engine(cfg);
             std::printf("nimrtc %s\n", NIMRTC_API_VERSION_STRING);
             return 0;
           }
@@ -1902,9 +1943,21 @@ jobs:
           test -n "$found" && test -f "$found"
           mkdir -p build/downstream-proof
           cat > build/downstream-proof/main.cpp <<'EOF'
-          #include <nimrtc/core/api_version.hpp>
+          #include <nimrtc/engine/engine.hpp>
           #include <cstdio>
           int main() {
+            // Construct an engine so the linker PULLS members out of
+            // nimrtc_engine.lib.  NIMRTC_API_VERSION_STRING is a
+            // compile-time macro, so a consumer that only prints it
+            // references NO symbol -- ld then pulls nothing from the
+            // engine archive, and a vendored archive missing from the
+            // bundle (nimrtc_vendor_dav1d.lib, ...) is invisible to
+            // this proof.  Constructing an engine pulls the av1 member,
+            // which is what makes the vendored closure load-bearing
+            // HERE instead of only in a consumer that happens to
+            // decode AV1.
+            nimrtc::engine::EngineConfig cfg;
+            nimrtc::engine::NimRTCEngine engine(cfg);
             std::printf("nimrtc %s\n", NIMRTC_API_VERSION_STRING);
             return 0;
           }
@@ -2795,6 +2848,18 @@ jobs:
           #include <nimrtc/engine/engine.hpp>
           #include <cstdio>
           int main() {
+            // Construct an engine so the linker PULLS members out of
+            // nimrtc_engine.lib.  NIMRTC_API_VERSION_STRING is a
+            // compile-time macro, so a consumer that only prints it
+            // references NO symbol -- ld then pulls nothing from the
+            // engine archive, and a vendored archive missing from the
+            // bundle (nimrtc_vendor_dav1d.lib, ...) is invisible to
+            // this proof.  Constructing an engine pulls the av1 member,
+            // which is what makes the vendored closure load-bearing
+            // HERE instead of only in a consumer that happens to
+            // decode AV1.
+            nimrtc::engine::EngineConfig cfg;
+            nimrtc::engine::NimRTCEngine engine(cfg);
             std::printf("nimrtc %s\n", NIMRTC_API_VERSION_STRING);
             return 0;
           }

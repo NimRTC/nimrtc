@@ -422,3 +422,369 @@ SvtAv1Enc）。
      被拉起 —— 这会让缺归档立刻变成 LNK2019；③ 承认判据 5 是「配置」的
      属性（见上一条实施记录），在开关关着时**不**断言归档在树里。
 
+
+## 实施记录（2026-12-08 · 第三轮：三个修法的**实测**结论）
+
+上一轮把「可能的修法」列成三条，说「留给 owner 拍」。这一轮把三条都
+**实测**了 —— 不是推理，是真的改了暂存树、真的重新链接。结论：
+
+**修法 B（让 CI 的下游证明拉起那个成员）—— 实测可行，且只要一行。**
+
+同一个消费者，三种写法，都在「`nimrtc_vendor_dav1d.lib` 被删掉」的暂存树
+上链接：
+
+| 消费者的 `main()` | 结果 |
+|---|---|
+| 只 `printf(NIMRTC_API_VERSION_STRING)`（**CI 现在的写法**） | **链接成功** —— 漏掉了 |
+| `NimRTCEngine engine(cfg);`（默认配置） | **LNK2019**（`dav1d_*`） |
+| `NimRTCEngine engine(cfg);` + `cfg.video_codec_name = "av1"` | **LNK2019**（`dav1d_*`） |
+
+**关键**：只要**构造一个引擎**就够了，**不需要**选 av1 编解码器。
+`NIMRTC_API_VERSION_STRING` 是**编译期**宏，所以 CI 现在那个消费者
+**根本没有引用引擎的任何一个符号**，ld 于是从引擎归档里**什么都不拉** ——
+这就是它看不见缺归档的原因。
+
+而且构造引擎的消费者**运行也是干净的**：对暂存好的 bundle 链接、
+运行，exit 0，打印 `nimrtc 1.4.0`，stderr 空 —— 所以把它加进 CI 的
+下游证明**不会**因为「引擎需要 ICE agent / 事件循环」而失败。
+
+CI 三个平台 leg（windows / linux-gcc / macos-clang）各带**一份逐字节相同**
+的消费者（`ci.yml` 的 474 / 1908 / 2798 行），改一处要**改三处**。
+（本机只能实测 Windows 那条；linux / macOS 两条**未实测**。）
+
+**修法 A（给 vendored 闭包工具接 `--root`）** —— 与既有工具同形：
+`check_install_tree_video_deps.py` 已经这么做了（它有 `--root`，
+另外三个闭包工具都只读源码）。这是**最小**的一层，且不改变 CI 证明的
+语义 —— 但它查的是「归档**在不在**」，查不出「归档**在但链错了**」。
+
+**修法 C（把判据 5 改成「开关开着时才断言」）** —— 承认判据测的是配置。
+代价：判据变弱 —— 开关关着时，它**不再**证明任何东西。
+
+**三者不互斥**：A 管「装没装」，B 管「链不链得上」，C 只是把 A/B 的
+前提说清楚。若三者都做，「暂存树少一个 vendored 归档」这件事就有
+**两层**独立的网。
+
+**注意 B 的一个副作用**：B 一旦生效，CI 的下游证明就**依赖 dav1d 被构建**
+（因为 DAV1D=ON 时引擎会拉起 av1 的成员）。而 dav1d 是
+`NIMRTC_PLUGINS_DAV1D=ON` 才有的 —— CI 的三个 leg 都带这个开关，所以
+现状可行；但这意味着**下游证明从此依赖那个开关**，若哪天某个 leg 不带
+DAV1D，它就会**红**在一个与「下游证明」无关的地方。这是 B 的真实代价，
+必须写下来，不能装作没有。
+
+## 实施记录（2026-12-08 · 第四轮：三个修法**落地**）
+
+owner 授权执行 **B + A + C**。这一轮把三个都做掉，并补上「工具自己
+也要能抓住它」的那一层。
+
+### 修法 B：CI 的下游证明拉起引擎成员（三个平台 leg）
+
+三个 leg 的消费者都改成**构造一个引擎**：
+
+```cpp
+#include <nimrtc/engine/engine.hpp>
+#include <cstdio>
+int main() {
+    nimrtc::engine::EngineConfig cfg;
+    nimrtc::engine::NimRTCEngine engine(cfg);
+    std::printf("nimrtc %s\n", NIMRTC_API_VERSION_STRING);
+    return 0;
+}
+```
+
+**实测**（Windows leg，暂存好的 bundle）：
+
+- `nimrtc_vendor_dav1d.lib` 在树里 → 编译、链接、运行全过，exit 0，
+  打印 `nimrtc 1.4.0`，stderr 空；
+- `nimrtc_vendor_dav1d.lib` 被挪走 → **链接失败**，**8 个 LNK2019**
+  （`dav1d_*`，全部出自 `nimrtc_av1.lib(dav1d_decoder.obj)`）。
+
+**代价已经付了**：下游证明从此**依赖 dav1d 被构建**。三个 leg 都带
+`-DNIMRTC_PLUGINS_DAV1D=ON`，所以现状可行；这条代价写在上一节的方框里，
+没有装作没有。
+
+### 修法 A：vendored 闭包工具接 `--root`，看暂存树
+
+工具现在有三种模式：
+
+| 模式 | 做什么 |
+|---|---|
+| 默认 | 源侧检查 + 自动发现 `build/_install/*` 的树侧检查 |
+| `--root <prefix>` | 只跑这几个前缀的树侧检查（可重复） |
+| `--build-dir <dir>` | 指定产出这个 bundle 的构建树（默认 `<repo>/build`） |
+
+**树侧的问法**：「暂存树里少了**被构建过的**归档吗？」
+
+它读的是**bundle 自己的符号关系**，不是一张选项表：
+
+- 暂存的**模块**归档带 LTO bitcode，所以它**提到**的符号名（`dav1d_open`、
+  `I420Scale`、`Pa_GetVersion` …）从归档的符号索引与 bitcode 字符串表里
+  读出来；
+- 暂存的**vendored** 归档是普通 C，所以它**导出**的符号从 COFF 符号表里
+  读出来（`SectionNumber > 0` 的那些）；
+- 两者相交，且该符号**只被这一个 vendored 归档导出**（`_volmd` 那种
+  所有归档共有的 CRT 符号因此被排除），就是一条**真实的依赖关系**。
+
+**没有选项表怎么做到配置感知**：一个**没被构建**的 vendor 既不贡献归档，
+也**不留下引用**（模块编的是「unavailable」桩）。所以：
+
+- DAV1D=ON 的树 → `nimrtc_av1.lib` 提到 `dav1d_*` → dav1d 归档**必须**在
+  `<prefix>/lib/` 里；
+- DAV1D=OFF 的树 → `nimrtc_av1.lib` **不提** `dav1d_*` → **没什么可断言**，
+  检查保持沉默。
+
+**这测的是「代码」，不是「配置」** —— 这正是判据 5 做不到的事。
+
+**实测**（真实暂存树）：
+
+| 场景 | 结果 |
+|---|---|
+| 树完整 | exit 0 |
+| 挪走 `nimrtc_vendor_dav1d.lib` | exit 1，报 `nimrtc_vendor_dav1d is missing from the bundle, but nimrtc_av1 references nimrtc_vendor_dav1d (dav1d_close, dav1d_data_create, dav1d_data_unref)` |
+| 挪走 `yuv.lib` | exit 1，报 `yuv is missing from the bundle, but nimrtc_video_frame references yuv (ARGBToI420, I420Scale, I420ToARGB)` |
+| 指向一个空构建目录（模拟「什么都没构建」） | exit 0 —— **不断言** dav1d 必须在 |
+
+**可移植性**：归档读取器用 `struct` 解析 `ar` 容器（MSVC `.lib` 与 GNU
+`.a` 共用）与 COFF 符号表，**不需要任何工具链** —— 没有 `dumpbin`、没有
+`nm`、没有 `ar`。这一条是必须的：检查要在 CI 的**每个**平台 leg 上跑。
+
+### 修法 C：判据 5 改成**配置感知**
+
+判据 5 现在的形状是**条件式**的：
+
+- 归档**在构建树里**（被构建了）→ **必须**在暂存树的 `lib/` 里；少了它，
+  下游宿主链接它的消费者会撞上 LNK2019；
+- 归档**根本没被构建** → **不断言**它在树里。
+
+「被构建了没有」是从**构建树**读出来的，不是从开关名读出来的 —— 读开关名
+要维护一张选项表，那正是会悄悄烂掉的东西。
+
+**并且新增判据 5b**：工具以 `--root` 看暂存树，**必须绿**；而且它**必须
+能抓住「树里少一个归档」** —— 判据 5b 亲自把 `nimrtc_vendor_dav1d.lib`
+挪走，断言工具**报红且点名**那个归档，然后把它挪回去。
+
+> 判据 5b 是这一轮最重要的一条：一个只会说「绿」的检查证明不了任何事。
+> 5b **证明它能红**。
+
+### 工具的自测：从 9 条涨到 15 条
+
+新增 6 条**树侧**用例，且**全部经过变异验证**（把工具的逻辑改坏，自测
+必须变红）：
+
+| 变异 | 必须被哪条抓住 |
+|---|---|
+| `check_tree()` 永远返回绿 | 11（缺归档必须红） |
+| 「没被构建」当成缺陷 | 12（配置感知那半必须绿） |
+| 去掉符号归属过滤 | 13 / 14（共有符号不算依赖） |
+| COFF 读取器返回空 | 10 / 11（完整的树必须绿、缺归档必须红） |
+
+**4 个变异，4 个都被抓住。** 第一版的第 13 条**没能**抓住归属过滤的
+变异（它用的符号不共有，归属过滤对它没影响）—— 所以第 13 条被改成用
+**两个 vendor 共有的**符号，重写后变异才被抓住。这条记在这里，因为
+「自测绿了」本身不说明自测有效。
+
+### 归一化：一个模块键名曾把整棵树错判成「无依赖」
+
+`module_helper_calls()` 返回的键带 `nimrtc_` 前缀（`nimrtc_av1`），
+而 `module_direct_vendor_links()` 返回的是裸模块名（`ice`）。两者合到
+一张表时，键**对不上**，于是 `_archive_path(libdir, "nimrtc_" + module)`
+去找 `nimrtc_nimrtc_av1` —— **找不到**。整个模块归档于是被跳过，
+一个真实的依赖被报成「没被引用」。
+
+**症状**：真实树上 `nimrtc_av1` 与 dav1d 的关系**从来没被检查过**，
+而工具报绿。修法是把所有键**归一化**成 `nimrtc_<module>`。
+
+**教训**：两个来源拼一张表时，**键的形状必须先归一化**，否则「查不到」
+会被读成「不存在」—— 而「不存在」在报告里是绿色。
+
+### 写集边界：本轮**没有**被这批改动触发，但仓库里另有一处红灯
+
+本片验收的写集边界判据在本轮**报红**，但**列出的 10 个文件一个都不是
+本轮的改动** —— 它们是**别的片**（RTP 的 stream-id 工作、benchmark 的
+拥塞守卫）留在工作区里的未提交文件。
+
+同一个红灯在 `v1-install-tree-module-closure` 的验收里**一模一样**地出现
+（同样的 10 个文件）。所以这不是本片引入的。
+
+**根因**（实测，不是推测）：归属索引的切片集合是
+`sliceIdsWithSpecs(root)` —— 它只收**有验收套件**的切片
+（**54** 片）。而工作区里那些文件属于**没有验收套件**的切片
+（`v0-src-modules` / `v0-tools` / `v0-tests` 等 **87** 片规格里有、
+**33** 片没套件）。那些片的路径在归属索引里**不存在** → 文件落进
+「无人认领」→ 照旧计入**每一个**片 → 每个片都因它判红。
+
+实测对照：
+
+| 文件 | 用「有套件的 54 片」建索引 | 用「有规格的 87 片」建索引 |
+|---|---|---|
+| `src/modules/rtp/src/builder.cpp` | 认领者 `[]` | 认领者 `["v0-src-modules"]` |
+| `tools/README.md` | 认领者 `[]` | 认领者 `["v0-tools"]` |
+| `tests/bench/bench_saturation.cpp` | 认领者 `[]` | 认领者 `["v0-15-0-web-transport-product-route", "v0-tests"]` |
+
+**归属判据的注释写明了这个取舍是刻意的**（「规格里有、但没有套件的切片
+不参与归属」），理由是「只有套件才需要判越界」。但这个取舍在**多 agent
+共享工作区**下是**错的**：没有套件的切片**照样会改文件**，而那些改动
+照样落进每个片的改动清单。
+
+**但这不是本片能修的**：归属判据是 `v1-writeset-session-isolation` 片的
+产物（ADR-085），它的规格把 `tests/acceptance/v5-writeset-acceptance/`
+标成**只读**（本片只读 `tools/`、不改任何既有套件的 allow 清单 ——
+那是 ADR-085 §4.1 的禁令）。改归属索引的切片集合属于**那片**的写集。
+
+**记录下来，交给 owner**：这是一个**真缺陷**，但它属于**另一片**，
+而且修法有**两个方向**（把归属索引扩到「有规格的全部 87 片」，或者把
+没有套件的切片也配上套件），选哪个是**产品决定**。
+
+
+## 实施记录（2026-12-08 · 第五轮：macOS leg 暴露的**又一层**）
+
+前四轮把「暂存树少一个 vendored 归档」这件事接住了三层。owner 授权执行
+B + A + C 之后，三个修法都落地了，Windows 与 Linux 的 leg 都绿了。
+
+**然后 macOS 的 leg 红了** —— 而它红的方式**又是同一形状**。
+
+### 症状
+
+PR #217 的 `macos-clang / arm64` leg 在「Install + downstream proof」这一步
+链接失败：
+
+```
+ld: warning: ignoring duplicate libraries: '.../libnimrtc_engine.a'
+Undefined symbols for architecture arm64:
+  "_AudioComponentFindNext", referenced from:
+     _OpenAndSetupOneAudioUnit in libnimrtc_vendor_portaudio.a[15](pa_mac_core.c.o)
+  "_AudioUnitRender", referenced from:
+     _AudioIOProc in libnimrtc_vendor_portaudio.a[15](pa_mac_core.c.o)
+  "_SecCertificateCopyData", referenced from:
+     _LoadSystemCaCertsMac in libwolfssl.a[37](ssl.c.o)
+  "_SecTrustEvaluateWithError", referenced from:
+     _DoAppleNativeCertValidation in libwolfssl.a[34](internal.c.o)
+  ... （共 31 个）
+ld: symbol(s) not found for architecture arm64
+```
+
+**按来源归档分**（从日志里逐条抓出来的）：
+
+| 归档 | 未定义符号数 | 符号前缀 |
+|---|---|---|
+| `libnimrtc_vendor_portaudio.a` | 24 | `Audio*`（CoreAudio / AudioToolbox / AudioUnit） |
+| `libwolfssl.a` | 7 | `Sec*`（Security） |
+
+### 根因：闭包之上**还有一层**
+
+静态归档保留**目标代码**，但**不保留链接属性** —— 这一条本片前面几轮
+一直在用它（PRIVATE 链的东西在安装后消失）。同一形状在 Apple 上还多
+一层：**框架**。
+
+安装后的 config 的 `elseif(APPLE)` 分支**只点名了闭包模块需要的框架**
+（Metal / QuartzCore / AVFoundation / CoreMedia / CoreVideo /
+CoreGraphics / CoreFoundation / Foundation / AppKit /
+ApplicationServices / ScreenCaptureKit / VideoToolbox），
+**没有**点名 **vendored 归档**需要的那些：
+
+| vendored 归档 | Apple 上需要的框架 | 出处 |
+|---|---|---|
+| `nimrtc_vendor_portaudio` | CoreAudio, AudioToolbox, AudioUnit, CoreFoundation, CoreServices | `src/third_party/portaudio/CMakeLists.txt` 的 `elseif(APPLE)` 分支 |
+| `wolfssl` | Security, CoreFoundation | 上游自己的 CMake：`find_library(SECURITY_FRAMEWORK Security)` + `target_link_libraries(wolfssl PUBLIC ${CORE_FOUNDATION_FRAMEWORK} ${SECURITY_FRAMEWORK})` |
+| `msquic_platform` | Security, CoreFoundation | 上游 `src/platform/CMakeLists.txt` 的 `CX_PLATFORM STREQUAL "darwin"` 分支 |
+| `nimrtc_vendor_gmssl` | Security | `src/third_party/gmssl/CMakeLists.txt` 的 `elseif(APPLE)` 分支 |
+
+所以**修法 B（下游证明构造一个引擎）把这一层也照出来了**：下游证明
+一旦真的链上 vendored 归档的符号，缺框架就从「静默」变成「LNK2019 /
+Undefined symbols」。
+
+> **这是 B 的副作用，也是 B 的价值**：B 之前，下游证明只引用编译期宏，
+> 什么都不拉，所以**缺框架也看不见**。B 让缺框架第一次可见。
+
+### 修法：config 的 Apple 分支补上 vendored 归档的框架
+
+```cmake
+  list(APPEND _nimrtc_found_libs "-framework CoreAudio")
+  list(APPEND _nimrtc_found_libs "-framework AudioToolbox")
+  list(APPEND _nimrtc_found_libs "-framework AudioUnit")
+  list(APPEND _nimrtc_found_libs "-framework CoreServices")
+  list(APPEND _nimrtc_found_libs "-framework Security")
+```
+
+（`CoreFoundation` 已经在模块那一份里了。）
+
+**为什么不是把上游的框架列表照抄一遍**：那是一张会悄悄烂掉的表。
+所以**另起一条工具**从树上把它算出来 ——
+`tools/check_install_tree_apple_frameworks.py`。
+
+### 新工具：`check_install_tree_apple_frameworks.py`
+
+它问的问题很具体：**已发布的 vendored 归档在 Apple 上需要的框架，
+安装后的 config 是不是都点名了？**
+
+- **框架从树上读**：`-framework <Name>` 字面量与
+  `find_library(<var>_FRAMEWORK <Name>)` 调用，都在某个 vendor wrapper
+  的 **Apple 分支**里。分支是按**缩进**取的（CMake 的块结构就是这么读的）。
+- **归档 → wrapper 是按 target 名匹配**的（`add_library` / `ALIAS` /
+  `install(TARGETS …)` / `target_link_libraries` / `set_target_properties`），
+  **不是**按目录名 —— 归档名与 wrapper 目录名无关
+  （`nimrtc_vendor_portaudio` 在 `portaudio/`，`yuv` 在 `libyuv/`）。
+- **已发布的归档**从 config 的 `_nimrtc_vendor_names` 读出来 —— 跟 bundle
+  走，而不是维护一份拷贝。
+
+**条件感知**（这一层不做，工具就会误报）：
+
+```cmake
+if (ENABLE_SM4_CL)          # 默认 OFF
+    target_link_libraries(gmssl "-framework OpenCL")
+endif()
+```
+
+无条件点名 `OpenCL` 会**弄坏**没有它的宿主；不点名又会留下一个**潜在**
+的洞（哪天有人把开关打开）。所以工具分两种：
+
+- 开关**默认 ON** → 那个框架**现在就需要** → config 必须点名 → 缺了是
+  **FAIL**；
+- 开关**默认 OFF** → 现在**不需要** → 缺了是 **NOTE**，不是失败。
+
+开关的默认值从 vendor 树自己的 `option()` / `add_option()` 声明里读，
+所以 vendor 翻了默认值，检查跟着走。
+
+**submodule 的处理**：几个 vendor 树是 git submodule。**没 checkout 出来
+时**，上游自己的 CMakeLists 不在盘上，它的框架引用就**发现不了**。那
+**不是缺口** —— 那是「vendor 树没填充」，所以报 NOTE，工具保持绿。
+
+> 这条在实现时被真实撞到过：git worktree **不** checkout submodule
+> 内容，所以第一版工具在 worktree 里把 wolfssl 读成「0 个框架」，
+> 在主树里（submodule 已填充）才读出 `Security` + `CoreFoundation`。
+
+### 自测与变异验证
+
+新工具的自测有 **5 条**，全部经过**变异验证**（把工具的逻辑改坏，自测
+必须变红）：
+
+| 变异 | 结果 |
+|---|---|
+| 归档扫描被禁用（永远返回空） | **抓住** |
+| 开关条件被忽略 | **抓住** |
+| 开关永远当成 OFF | **抓住** |
+| config 的 Apple 分支不读 | **抓住** |
+| `-framework` 字面量不认 | **抓住** |
+| 「缺框架」的比较被取反 | **抓住** |
+
+**6 个变异，6 个都被抓住。**
+
+**反向验证**（最重要的一条）：把 config 里的
+`list(APPEND _nimrtc_found_libs "-framework Security")` 那一行删掉，
+工具**报红**并点名 `Security` —— 也就是**当年那个真实的洞**。
+
+这条反向验证同时进了**验收**（判据 6c）：验收亲自把那行删掉、断言工具
+报红、再把它写回去。
+
+### 新增验收判据
+
+| 判据 | 内容 |
+|---|---|
+| 6 | 安装后的 config 的 Apple 分支点名了每个 vendored 归档需要的框架（工具跑绿 + 报出它检查了什么） |
+| 6b | 工具的自测跑绿 |
+| 6c | **反向**：config 少一个框架 → 工具必须报红并点名它 |
+
+### 写集
+
+新工具与新判据都落在本片既有的写集里
+（`tools/check_install_tree_apple_frameworks.py` 已加入 allow 清单与
+required 产物清单）。

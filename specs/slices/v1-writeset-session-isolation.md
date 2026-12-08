@@ -188,6 +188,11 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 - `specs/slices/v1-writeset-session-isolation.md`（本片规格）
 - `docs/adr/ADR-085-writeset-session-isolation.md`（**新增**）
 - `docs/adr/README.md`（索引里登记本 ADR —— README 自己就是 ADR 的索引表）
+- `docs/zelto-defects-index.md`（**可写**：写集判据的缺陷汇总 —— 跨片的治理记录）
+- `docs/zelto-defects-index.en.md`（**可写**：同上，英文版）
+- `docs/zelto-bug-zd075-worktree-existence-predicate.md`（**可写**：门禁在空根上跑）
+- `docs/zelto-bug-zd076-artifact-evidence-trailer-only.md`（**可写**：产物证据只认 trailer）
+- `docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md`（**可写**：祖先关系兜底被跳过）
 - `tools/fix_lost_characters.py`（丢字修复表：本片的损坏字符登记在此）
 - `CHANGELOG.md`
 

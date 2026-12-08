@@ -518,6 +518,29 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **Nothing in CI could have caught a vendored archive going missing
+  from the staged bundle.**
+  The vendored closure is load-bearing: a consumer that pulls the av1
+  member needs `dav1d_open` / `dav1d_default_settings` /
+  `dav1d_data_create` / `dav1d_data_unref` / `dav1d_picture_unref`, so
+  deleting `nimrtc_vendor_dav1d.lib` from the staged tree produces
+  LNK2019 — measured, on a consumer that selects the av1 codec.
+  But CI's downstream proof does **not** pull that member: its `main()`
+  only calls the engine's API, so `ld` pulls no av1 member and the
+  missing archive is invisible — the same consumer linked **successfully**
+  with the archive deleted (`find_library()` misses it and skips it
+  silently, so the line loses an archive nobody references).
+  And no tool looks at the staged tree: `check_install_tree_module_closure.py`,
+  `check_install_tree_vendor_closure.py` and
+  `check_install_tree_link_order.py` are all **source-only**; only
+  `check_install_tree_video_deps.py` takes `--root`.  The assertion
+  "the archive is in the staged tree's `lib/`" lives in an acceptance
+  criterion that does not run in CI and fails on a default config.
+  So all three layers miss it at once: the tools cannot see it, the
+  acceptance that can see it is ungated, and CI's downstream proof
+  cannot pull the member that would make it visible.
+
+
 - **The install tree's vendored-closure acceptance was asserting a
   property of the *configuration*, not of the code.**
   The tree-side criterion asserts that three vendored archives are in

@@ -265,6 +265,29 @@ wrapper 挪了目录，检查跟着走。
 > `v1-install-tree-module-closure` 执行腿里被间接触发）。
 > 于是这条判据的实际状态是：**谁恰好把开关打开，谁就绿** ——
 > 它测的是配置，不是代码。
+>
+> **更要紧的是：现在**没有任何一层**能抓住「暂存树里少了归档」。**
+> 三件事同时成立：
+>
+> 1. **vendored 闭包是承重的** —— 实测：消费者一旦拉起 av1 的那个成员，
+>    `nimrtc_av1.lib(dav1d_decoder.obj)` 就需要 `dav1d_open` /
+>    `dav1d_default_settings` / `dav1d_data_create` / `dav1d_data_unref` /
+>    `dav1d_picture_unref`；把 `nimrtc_vendor_dav1d.lib` 从暂存树里删掉，
+>    链接立刻报 **LNK2019**。所以缺归档**一定会**在某个消费者身上炸。
+> 2. **但 CI 的下游证明拉不起那个成员** —— CI 的消费者 `main()` 只调用
+>    引擎的 API，ld 于是**不拉** av1 的任何成员，缺失的归档就**看不见**。
+>    实测：同一个消费者在 `nimrtc_vendor_dav1d.lib` 被删掉的情况下
+>    **链接照样成功**（`find_library()` 找不到就静默跳过，链上少一个
+>    归档，而没人引用它的符号）。
+> 3. **也没有工具看暂存树** —— `check_install_tree_module_closure.py` /
+>    `check_install_tree_vendor_closure.py` /
+>    `check_install_tree_link_order.py` **三个都只读源码**；只有
+>    `check_install_tree_video_deps.py` 接 `--root` 能查暂存树。
+>    而「归档在暂存树的 `lib/` 里」这条断言只写在**判据 5** 里 ——
+>    一个**不在 CI 跑**、且**在默认配置下必然失败**的用例。
+>
+> 于是三层的结论是：**这条判据是唯一知道「暂存树少了归档」的那一层，
+> 而它恰好是唯一没有门禁的那一层。**
 
 ### 四、边界与回归
 
@@ -369,4 +392,33 @@ SvtAv1Enc）。
   这个方向是**保守的**（宁可多查，不可漏查），所以目前**不是缺陷**，
   但「libvpx 在清单里」这条断言在**缺 perl 的机器**上是在断言一个
   **永远不会出现在树里**的归档 —— 那条断言要等 perl 才有意义。
+
+## 实施记录（2026-12-08 · 第二轮）
+
+- **vendored 闭包是承重的，CI 的下游证明却拉不起它。** 实测两步：
+  - 一个引用了 av1 编解码器（`video_codec_name = "av1"`）的消费者，
+    链接**成功**；把 `nimrtc_vendor_dav1d.lib` 从暂存树删掉后，同一个
+    消费者报 **LNK2019**（`dav1d_open` / `dav1d_default_settings` /
+    `dav1d_data_create` / `dav1d_data_unref` / `dav1d_picture_unref`，
+    全部出自 `nimrtc_av1.lib(dav1d_decoder.obj)`）。
+  - 但 CI 的下游证明**拉不起**那个成员：它的 `main()` 只调用引擎的 API，
+    ld 于是不拉 av1 的任何成员 —— 实测**删掉归档后链接照样成功**。
+    `find_library()` 找不到就静默跳过，于是链上少一个归档，而没人引用
+    它的符号，**没有任何东西报红**。
+  所以 CI 的下游证明**证明不了** vendored 闭包：它证明的是**模块**闭包
+  （模块归档在链上、且被拉起），vendored 那层它看不见。
+- **也没有工具看暂存树。** 四个安装树工具里，只有
+  `check_install_tree_video_deps.py` 接 `--root` 能查暂存树；模块闭包 /
+  vendored 闭包 / 链顺序三个都**只读源码**。
+  于是「暂存树里少了 vendored 归档」这一形状：
+  - 工具**看不见**（三个都只读源码）；
+  - 验收**看得见但不在 CI 跑**（判据 5，且默认配置下必然失败）；
+  - CI 的下游证明**看不见**（拉不起那个成员）。
+  **三层同时失守。**
+- **可能的修法**（都要动产品语义，**留给 owner 拍**）：
+  ① 让 vendored 闭包工具接 `--root`（像 video-deps 那样），在暂存树上
+     直接断言归档在 `lib/` 里 —— 这是**最小**的一层，且与既有工具的
+     形状一致；② 把 CI 的下游证明改成**引用 av1 编解码器**，让那个成员
+     被拉起 —— 这会让缺归档立刻变成 LNK2019；③ 承认判据 5 是「配置」的
+     属性（见上一条实施记录），在开关关着时**不**断言归档在树里。
 

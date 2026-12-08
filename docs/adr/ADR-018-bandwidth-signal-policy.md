@@ -428,6 +428,48 @@ aggregation lives in `net_feedback`.
 * The `net_feedback` module is named to avoid confusion with the existing
   `video_rtcp_feedback` module, which handles *video-side* PSFB / RTPFB
   feedback (NACK / PLI / FIR), not sender-side network feedback.
+* **Decision 4's "loss" is measured over a window, and smoothed**
+  (the `v1-bwe-loss-window` slice).  The per-feedback ratio
+  `tc_packets_lost / (tc_packets_received + tc_packets_lost)` is the raw
+  observation, and it is *not* comparable to a threshold: one lost packet
+  in a feedback that carries two packets is a 50 % ratio and a single
+  event.  RFC 8698 §5.1.2 (NADA — the specification RFC 8698 actually
+  is) measures the loss ratio "within the recent observation window
+  LOGWIN" and smooths it as `p_loss = ALPHA*p_inst + (1-ALPHA)*p_loss`;
+  the defaults are `LOGWIN = 500 ms` and `ALPHA = 0.1`.  Two
+  configuration fields carry them (`plugins::NetFeedbackConfig`:
+  `loss_observation_window`, `loss_smoothing_alpha`), two snapshot fields
+  carry the result (`plugins::NetFeedbackSnapshot`: `tc_loss_ratio`,
+  `has_tc_loss_ratio`), and two feedback fields carry it to the estimator
+  (`plugins::BweFeedback`: `windowed_loss_rate`, `has_windowed_loss_rate`).
+  The estimator judges the **windowed** ratio and falls back to the
+  per-feedback one only when no windowed ratio is available — so a caller
+  that produces no windowed ratio (a custom `INetFeedback`, an existing
+  test) behaves exactly as before.
+* **The overlapping feedback windows are de-duplicated at the collector.**
+  The transport-wide-cc draft says the base sequence number "is not
+  necessarily increased for every feedback; in the case of reordering it
+  may be decreased", and that a previously-reported packet must be
+  re-marked "not received".  So a packet can appear again in the next
+  feedback — and counting that second appearance would double-count every
+  reordered packet.  The packet's fate was decided the first time it was
+  reported, so it is counted exactly once.  The collector is the only
+  place that knows which sequence numbers are new, which is why the
+  measurement lives here and not in the estimator.
+* **The windowed ratio is reported only once the window is full.**  A ratio
+  over a partial window is not comparable to a threshold expressed for a
+  full one, so `has_tc_loss_ratio` stays false until the window either
+  covers the full observation span or holds enough packets for the ratio
+  to mean anything (50 packets — one packet out of fifty is exactly the
+  2 % threshold, which is the finest granularity that threshold can be
+  decided at).
+* **The 2 % threshold is this repository's own tuning.**  RFC 8698 §5.1.2
+  measures the loss ratio but does not threshold it; NADA folds the loss
+  into a delay-equivalent with `DLOSS` and compares *that* against a
+  reference ratio (`PLRREF = 0.01`) — a different mechanism.  The
+  "one loss event, one halving" rule that the estimator uses is TFRC's
+  (RFC 5348 §5.2), not RFC 8698's.  Both mis-citations were corrected in
+  the same slice.
 
 ## Status
 

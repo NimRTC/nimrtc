@@ -781,6 +781,31 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   acceptance that can see it is ungated, and CI's downstream proof
   cannot pull the member that would make it visible.
 
+- **The write-set boundary criterion counted *another agent's* uncommitted
+  files as *this slice's* out-of-write-set changes.**
+  The shared criterion (`tests/acceptance/v5-writeset-acceptance/
+  writeset-boundary.cjs`) builds its change list from three sources:
+  the uncommitted working-tree diff, the slice's own commits, and the
+  untracked files.  The first and third read **the whole repository's
+  working tree**, not "this slice's changes" — so a second agent working
+  in the same tree had its files attributed to **every** slice, and every
+  slice whose write set did not name them went **red**.
+  Measured (2026-12-07): 12 files belonging to another slice turned
+  `v1-video-processing` from 0 violations into 12; two full sweeps of
+  the 62 acceptance suites reported `fail=13` and `fail=23`, and **not
+  one of those failures was real**.
+  The criterion now decides **ownership** instead of mere presence: a
+  file that is claimed by another slice's write set is not counted as
+  this slice's change, while a file **no** slice claims is still counted
+  (so a genuine out-of-write-set change is still caught — the criterion's
+  strength is unchanged, and there is a positive test for that).
+  Ownership comes from the slice specs' own "范围" sections, so no suite
+  keeps a hand-maintained list of "someone else's files".  The
+  repository had already recorded the problem
+  (`docs/plan/acceptance-mutation-test-review.md`, finding 5) and worked
+  around it by hand — moving untracked files out of the tree before
+  running the tests.
+  See ADR-085.
 
 - **The install tree's vendored-closure acceptance was asserting a
   property of the *configuration*, not of the code.**

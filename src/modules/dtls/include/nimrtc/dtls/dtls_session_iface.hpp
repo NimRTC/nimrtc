@@ -272,6 +272,26 @@ public:
         return {};
     }
 
+    /**
+     * @brief Whether this backend can carry DTLS ApplicationData records.
+     *
+     * The app-data seam is the transport the control channel rides
+     * (plan G1).  A backend that inherits the default `send_app_data()`
+     * — which returns `kErrNotReady` and does nothing else — cannot
+     * carry it, and the only way to find that out today is to send a
+     * message and watch it fail.
+     *
+     * This is the capability query that turns that into an **explicit
+     * error at open() time**, instead of a control channel that accepts
+     * messages and silently drops them.
+     *
+     * The default is `false`: a backend that has not overridden this
+     * has not overridden `send_app_data()` either, so the two agree.
+     * A backend that *does* implement the app-data path must override
+     * this to `true`.
+     */
+    virtual bool supports_app_data() const noexcept { return false; }
+
     // -------------------------------------------------------------------
     // Legacy engine-facing surface — preserved for `engine.cpp` and
     // other direct consumers that pre-date the Slice 4 seam refactor.

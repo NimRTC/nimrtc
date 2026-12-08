@@ -348,6 +348,152 @@ TEST(BweTest, ACleanSampleStillTakesTheRembOverride) {
 }
 
 // -----------------------------------------------------------------------------
+// The windowed loss ratio (RFC 8698 §5.1.2)
+// -----------------------------------------------------------------------------
+//
+// The criterion the loss judgement belongs on is the loss ratio measured
+// over an observation window and exponentially smoothed -- not the ratio of
+// a single feedback.
+//
+// The defect this pins: the per-feedback ratio made *every* single lost
+// packet a congestion event.  A transport-cc feedback covers a few dozen
+// packets, so one lost packet is a 2-5 % ratio, which crosses the 2 %
+// threshold and halves the bitrate.  A link that loses one packet in
+// every feedback was driven to the floor in a second, while never having
+// carried more than 5 % of loss over any window.
+//
+// The windowed ratio tells the two apart: one lost packet in a full
+// window is a small ratio, and only a *run* of losses crosses the
+// threshold.
+
+/// Build a feedback sample with a windowed loss ratio.
+Feedback with_windowed_loss(double windowed_rate, core::TimePoint t,
+                            double per_feedback_rate = 0.0) {
+    Feedback f;
+    f.loss_rate = per_feedback_rate;
+    f.windowed_loss_rate = windowed_rate;
+    f.has_windowed_loss_rate = true;
+    f.rtt = core::Milliseconds{50};
+    f.timestamp = t;
+    f.packets_received = 100;
+    f.packets_lost = 0;
+    return f;
+}
+
+TEST(BweTest, ASingleLostPacketDoesNotCutTheBitrate) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;       // halve on loss
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+
+    // One lost packet in a feedback that carried 20 packets: the
+    // *per-feedback* ratio is 5 %, well over the 2 % threshold.  The
+    // windowed ratio over the observation window is 1.7 %, under it.
+    //
+    // The estimate must not move.
+    bwe.on_feedback(with_windowed_loss(1.0 / 60.0, t0, 1.0 / 20.0));
+
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+    EXPECT_NE(bwe.estimate().reason, Estimate::Reason::AIMDDecrease);
+}
+
+TEST(BweTest, SustainedLossStillCutsTheBitrate) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+
+    // The same 5 % per-feedback ratio, but now the *window* is lossy
+    // too: the window holds 10 % loss.  That is a real congestion
+    // signal and it must halve the bitrate.
+    bwe.on_feedback(with_windowed_loss(0.10, t0, 0.05));
+
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDDecrease);
+}
+
+TEST(BweTest, TheWindowedRatioIsWhatTheEdgeTriggerCompares) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+
+    // A clean window with a *lossy* per-feedback ratio: the windowed
+    // ratio is what the edge trigger compares, so this is not an event.
+    bwe.on_feedback(with_windowed_loss(0.0, t0, 0.5));
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    // The window becomes lossy: now it is an event, and the edge fires
+    // (the previous judgement was "clean").
+    bwe.on_feedback(with_windowed_loss(0.10, t0 + std::chrono::milliseconds(100),
+                                       0.0));
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+}
+
+TEST(BweTest, AFeedbackWithoutAWindowedRatioFallsBackToThePerFeedbackRate) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+
+    // A caller that does not produce a windowed ratio (a custom
+    // INetFeedback implementation, or an existing test) must keep the
+    // old behaviour: the per-feedback ratio is judged.
+    bwe.on_feedback(with_loss(0.20, t0));
+
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDDecrease);
+}
+
+TEST(GoogCcBweTest, ASingleLostPacketDoesNotCutTheGoogCcBitrate) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+
+    // The per-feedback ratio is 5 % (one lost packet in twenty), the
+    // windowed ratio is 1.7 %.  The windowed one is the criterion.
+    bwe.on_feedback(with_windowed_loss(1.0 / 60.0, t0, 1.0 / 20.0));
+
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+}
+
+TEST(GoogCcBweTest, SustainedLossStillCutsTheGoogCcBitrate) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+
+    bwe.on_feedback(with_windowed_loss(0.10, t0, 0.05));
+
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+}
+
+// -----------------------------------------------------------------------------
 // No-loss -> additive increase (cooldown + change_interval must be satisfied)
 // -----------------------------------------------------------------------------
 TEST(BweTest, NoLossTriggersAdditiveIncrease) {
@@ -721,6 +867,10 @@ TEST(GoogCcBweTest, SustainedLossDoesNotLetTheRembOverrideTheEstimate) {
     bwe.on_feedback(with_loss(0.20, t0));
     ASSERT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
 
+    // The receiver keeps reporting a *higher* bandwidth (its estimate is
+    // stale -- it has not seen the congestion yet) while the link keeps
+    // reporting loss.  The override must not be adopted: the loss path
+    // owns the rate while the link is complaining.
     auto t = t0;
     for (int i = 0; i < 20; ++i) {
         t += std::chrono::milliseconds(500);

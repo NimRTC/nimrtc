@@ -209,6 +209,10 @@ public:
      *  take_app_data(). */
     std::vector<std::vector<std::uint8_t>> take_app_data() noexcept override;
 
+    /** @override IDtlsSession — the inner wolfSSL session drives the
+     *  TLS record layer's write/read path. */
+    bool supports_app_data() const noexcept override { return true; }
+
     // ---- Stats ------------------------------------------------------------
 
     struct Stats {

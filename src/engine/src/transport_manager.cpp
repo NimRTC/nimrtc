@@ -250,11 +250,22 @@ void TransportManager::feed_bwe_from_net_feedback(
             {
                 const std::uint32_t total =
                     snap.tc_packets_received + snap.tc_packets_lost;
+                // The per-feedback ratio: the raw observation.  It is
+                // reported because it is what the peer said about *this*
+                // feedback, but it is not the ratio a congestion
+                // judgement belongs on — one lost packet in a short
+                // feedback is a large ratio and a single event.
                 fb.loss_rate = total > 0
                     ? static_cast<double>(snap.tc_packets_lost) /
                       static_cast<double>(total)
                     : 0.0;
             }
+            // The windowed, smoothed ratio (RFC 8698 §5.1.2): measured
+            // over an observation window, with the overlapping feedback
+            // windows de-duplicated by the collector.  This is the one
+            // the estimator judges on.
+            fb.windowed_loss_rate    = snap.tc_loss_ratio;
+            fb.has_windowed_loss_rate = snap.has_tc_loss_ratio;
             break;
 
         case plugins::NetFeedbackSource::kLossRtt:

@@ -220,6 +220,8 @@ public:
         return bus_->take(index_);
     }
 
+    bool supports_app_data() const noexcept override { return true; }
+
 private:
     AppDataBus* bus_ = nullptr;
     int index_ = 0;
@@ -316,6 +318,71 @@ public:
 };
 
 // ---------------------------------------------------------------------------
+// A DTLS backend that is connected but **cannot** carry app data
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief A DTLS session that is connected but has no app-data seam.
+ *
+ * This is the shape of a backend that inherits the seam's default
+ * `send_app_data()`: the default returns `kErrNotReady` and does
+ * nothing else, so the backend is perfectly usable for the handshake
+ * and the keying material, but it cannot carry an application-data
+ * record.
+ */
+class FakeNoAppDataDtlsSession final : public nd::IDtlsSession {
+public:
+    // ---- The seam-only methods -------------------------------------------
+    void set_role(nd::Role) noexcept override {}
+    void set_peer_fingerprint(std::span<const std::uint8_t>) noexcept override {}
+    void start() noexcept override {}
+    void pump() noexcept override {}
+    void on_handshake_complete(OnCompleteCb) noexcept override {}
+    np::Status export_srtp_key_material(std::span<std::uint8_t, 60>) noexcept override {
+        return np::kErrNotReady;
+    }
+
+    // ---- The engine-facing methods ---------------------------------------
+    nimrtc::core::Result<void> open() noexcept override {
+        return nimrtc::core::Result<void>::make_ok();
+    }
+    void set_role(nd::DtlsRole) noexcept override {}
+    void set_peer_fingerprint(std::string, std::vector<std::uint8_t>) noexcept override {}
+    std::size_t feed_inbound(std::span<const std::uint8_t>,
+                             const nd::DtlsAddr&) noexcept override {
+        return 0;
+    }
+    std::vector<nd::DtlsRecord> take_outbound() noexcept override { return {}; }
+    void tick() noexcept override {}
+    nd::DtlsState state() const noexcept override { return nd::DtlsState::Connected; }
+    bool is_connected() const noexcept override { return true; }
+    const nd::Fingerprint& local_fingerprint() const noexcept override {
+        return fingerprint_;
+    }
+    std::optional<nd::SrtpKeyingMaterial>
+    srtp_keying_material() const noexcept override {
+        return std::nullopt;
+    }
+
+    // Note: `send_app_data` / `take_app_data` / `supports_app_data` are
+    // **not** overridden — the point of this fake is to be the default.
+
+private:
+    nd::Fingerprint fingerprint_{"sha-256", {}, {}, ""};
+};
+
+class FakeNoAppDataDtlsFactory final : public nd::IDtlsSessionFactory {
+public:
+    std::string_view id() const noexcept override { return "ctrl-fake-no-appdata-dtls"; }
+    std::string_view display_name() const noexcept override {
+        return "Fake DTLS session without an app-data seam";
+    }
+    std::unique_ptr<nd::IDtlsSession> create(const nd::DtlsConfig&) const override {
+        return std::make_unique<FakeNoAppDataDtlsSession>();
+    }
+};
+
+// ---------------------------------------------------------------------------
 // The fixture
 // ---------------------------------------------------------------------------
 
@@ -339,6 +406,13 @@ protected:
 
         static FakeAppDataDtlsFactory dtls(&bus);
         PluginRegistry::instance().register_dtls_session(dtls.id(), &dtls);
+
+        // The second DTLS backend: connected, but without an app-data
+        // seam.  It is what a backend that inherits the seam's default
+        // `send_app_data()` looks like to the engine.
+        static FakeNoAppDataDtlsFactory no_appdata;
+        PluginRegistry::instance().register_dtls_session(no_appdata.id(),
+                                                         &no_appdata);
     }
 
     void SetUp() override { bus.reset(); }
@@ -406,6 +480,48 @@ TEST_F(EngineControlChannel, AnUnknownChannelIdIsAHardError) {
         << "an unknown control-channel id must not silently fall back to "
            "another backend";
     EXPECT_NE(err, 0u);
+}
+
+// ---------------------------------------------------------------------------
+// The capability the app-data seam needs
+// ---------------------------------------------------------------------------
+
+// The control channel must not be handed a transport that cannot carry
+// it.
+//
+// The engine used to answer "does this session have the DTLS app-data
+// seam?" with "is there a DTLS session at all?" — and every backend
+// passes that, including the ones that inherit the default
+// `send_app_data()` and drop what they are given.  The result was a
+// control channel that resolved, framed the host's messages, handed
+// them to the sink, and lost every one of them: the failure was
+// silent, and it was silent *only* because the capability was never
+// asked for.
+//
+// The fix makes it an explicit error at open() time, which is the same
+// shape as the two errors the resolve step already raises (an unknown
+// channel id, a raw-UDP path the session does not have).
+TEST_F(EngineControlChannel, ADtlsBackendThatCannotCarryAppDataIsAHardError) {
+    EngineConfig cfg = make_config();
+    cfg.dtls_name = "ctrl-fake-no-appdata-dtls";
+
+    NimRTCEngine engine(cfg);
+    std::uint32_t err = 0;
+    std::string message;
+    engine.set_on_error([&](std::uint32_t code, std::string_view text) {
+        err = code;
+        message = std::string(text);
+    });
+
+    EXPECT_NE(engine.open(), 0u)
+        << "a control channel on a DTLS backend that cannot carry "
+           "application-data records must fail at open() time, not open "
+           "and silently drop every message";
+    EXPECT_NE(err, 0u);
+    EXPECT_NE(message.find("application-data"), std::string::npos)
+        << "the error must name the missing capability, got: " << message;
+
+    engine.close();
 }
 
 // ---------------------------------------------------------------------------

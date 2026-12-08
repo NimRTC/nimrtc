@@ -8077,6 +8077,18 @@ private:
 
     [[nodiscard]] ControlTransport control_transport() const noexcept;
 
+    /** Whether the DTLS backend can carry ApplicationData (ct=23).
+     *
+     *  The DTLS app-data seam (plan G1) needs a backend that can
+     *  encrypt and decrypt application-data records.  Not every backend
+     *  can: the ones that inherit the seam's default `send_app_data()`
+     *  accept the bytes and drop them.
+     *
+     *  A host that asked for the app-data seam on such a backend gets
+     *  an **explicit error at open() time**, not a control channel that
+     *  accepts messages and silently loses them. */
+    [[nodiscard]] bool dtls_can_carry_app_data() const noexcept;
+
     /** Emit the queued DTMF events (RFC 4733 §2.5).
      *
      *  The tick loop calls this; it emits the repeats of the event in

@@ -170,6 +170,11 @@ public:
      *  decrypted from inbound ct=23 records (see feed_inbound). */
     std::vector<std::vector<std::uint8_t>> take_app_data() noexcept override;
 
+    /** @override IDtlsSession — this backend drives the TLS record
+     *  layer's write/read path, so it can carry ApplicationData
+     *  (ct=23) records. */
+    bool supports_app_data() const noexcept override { return true; }
+
     struct Stats {
         std::uint64_t records_in    = 0;
         std::uint64_t records_out   = 0;

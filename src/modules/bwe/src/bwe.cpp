@@ -6,10 +6,14 @@
  *
  * - **AIMD** (Additive Increase / Multiplicative Decrease):
  *   - No loss: increase bitrate by `increase_bps` per second
- *   - Loss event (RFC 8698 §5.1): one multiplicative decrease per loss event,
- *     triggered on the rising edge of the loss rate crossing the 2% threshold
- *     — *not* on every feedback with loss>0 (avoids geometric decay under
- *     persistent loss; P1#7).
+ *   - Loss event (RFC 5348 §5.2): one multiplicative decrease per loss
+ *     event, triggered on the rising edge of the loss rate crossing the
+ *     2% threshold — *not* on every feedback with loss>0 (avoids
+ *     geometric decay under persistent loss; P1#7).
+ *   - The ratio the threshold is compared against is the **windowed** one
+ *     (RFC 8698 §5.1.2: measured over an observation window, LOGWIN, and
+ *     exponentially smoothed, ALPHA).  The per-feedback ratio is the raw
+ *     observation and is used only when no windowed ratio is available.
  *   - Cooldown (500 ms) before resuming additive increase.
  *
  * - **REMB passthrough**: if receiver reports higher bandwidth, adopt it
@@ -147,7 +151,7 @@ struct Bwe::Impl {
     // Loss history (for trend detection)
     double last_loss_rate_ = 0.0;
 
-    // Loss-event detection (RFC 8698 §5.1 — AIMD applies the multiplicative
+    // Loss-event detection (RFC 5348 §5.2 — AIMD applies the multiplicative
     // decrease *once per loss event*, not once per feedback with loss>0).
     // A "loss event" is the rising-edge transition from no-loss (loss_rate
     // below the 2% threshold) to lossy (loss_rate above the threshold).
@@ -159,6 +163,20 @@ struct Bwe::Impl {
     // loss would drop the rate geometrically to zero.  With the latch the
     // decrease fires exactly once per observed congestion event and the
     // increase phase resumes after the cooldown.
+    // The loss ratio above which a loss event is declared.
+    //
+    // This threshold is **this repository's own tuning**, not a value
+    // any specification prescribes.  RFC 8698 §5.1.2 measures the loss
+    // ratio but does not threshold it; NADA (which RFC 8698 is) folds
+    // the loss into a delay-equivalent with DLOSS and compares *that*
+    // against a reference ratio (PLRREF = 0.01), which is a different
+    // mechanism, not a threshold on the loss ratio.
+    //
+    // Why 2 %: it is the finest granularity the *windowed* ratio can
+    // decide at.  The observation window holds at least 50 packets before
+    // the ratio is reported, and one packet out of fifty is exactly
+    // 2 % — so a loss of one packet in a full window is the smallest
+    // event the threshold can distinguish from noise.
     static constexpr double kLossEventThreshold = 0.02;
     bool loss_event_pending_ = false;
 
@@ -215,7 +233,7 @@ struct Bwe::Impl {
     /// crossing, and each one halved the rate.  At a transport-cc
     /// cadence of 100 ms that is five halvings per second: the estimate
     /// reached the floor in one second, and the "one decrease per loss
-    /// event" rule (RFC 8698 §5.1) did not bound it, because every
+    /// event" rule (RFC 5348 §5.2) did not bound it, because every
     /// crossing *was* a new event.
     ///
     /// The interval check makes the rate of change of the target
@@ -239,12 +257,27 @@ struct Bwe::Impl {
         raised_this_report_ = false;
 
         // ---- Loss event detection (P1#7 fix) --------------------------------
+        //
         // Edge-triggered: a "loss event" fires when the loss rate crosses the
         // threshold from below.  Subsequent feedback samples at the same or
         // higher loss rate do NOT retrigger the decrease — only one
-        // multiplicative decrease per event (RFC 8698 §5.1).
+        // multiplicative decrease per event (RFC 5348 §5.2 — TFRC's loss
+        // event, whose stated reason is that "TCP ... typically only
+        // performs one halving of the congestion window during any single
+        // RTT").
+        //
+        // The *ratio* the threshold is compared against is the one the
+        // specification describes: RFC 8698 §5.1.2 measures the loss ratio
+        // over an observation window (LOGWIN) and smooths it (ALPHA).
+        // The per-feedback ratio is used only when no windowed ratio is
+        // available — the windowed one is what tells a single lost packet
+        // apart from a run of them.
+        const double judged_loss_rate =
+            feedback.has_windowed_loss_rate ? feedback.windowed_loss_rate
+                                            : feedback.loss_rate;
+
         const bool was_no_loss = (last_loss_rate_ < kLossEventThreshold);
-        const bool is_loss_now = (feedback.loss_rate >= kLossEventThreshold);
+        const bool is_loss_now = (judged_loss_rate >= kLossEventThreshold);
         if (was_no_loss && is_loss_now) {
             loss_event_pending_ = true;
         }
@@ -363,7 +396,7 @@ struct Bwe::Impl {
             if (current_bps_ != before) {
                 bwe_debug("BWE: loss event (rate %.1f%%, was %.1f%%), "
                          "decreased to %u bps",
-                         feedback.loss_rate * 100.0,
+                         judged_loss_rate * 100.0,
                          last_loss_rate_ * 100.0, current_bps_);
             }
             // One decrease per loss event — clear the latch so a second
@@ -500,7 +533,10 @@ struct Bwe::Impl {
             (1.0 - config_.smoothing_alpha) * smoothed_bps_);
 
         last_update_time_ = feedback.timestamp;
-        last_loss_rate_   = feedback.loss_rate;
+        // The edge-trigger compares the *judged* rate against the
+        // previous one, so this remembers what was judged, not what was
+        // reported raw.
+        last_loss_rate_   = judged_loss_rate;
     }
 
     plugins::BweEstimate estimate() const {

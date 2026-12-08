@@ -166,7 +166,7 @@ NimRTCEngine::control_transport() const noexcept {
             return ControlTransport::kNone;
 
         case plugins::ControlChannelTransport::kDtlsAppData:
-            if (impl_->dtls.lock()) return ControlTransport::kDtlsAppData;
+            if (dtls_can_carry_app_data()) return ControlTransport::kDtlsAppData;
             return ControlTransport::kNone;
 
         case plugins::ControlChannelTransport::kDataChannel:
@@ -185,11 +185,31 @@ NimRTCEngine::control_transport() const noexcept {
                 impl_->session.control_stack->has_control_path()) {
                 return ControlTransport::kRawControl;
             }
-            if (impl_->dtls.lock()) return ControlTransport::kDtlsAppData;
+            if (dtls_can_carry_app_data()) return ControlTransport::kDtlsAppData;
             return ControlTransport::kNone;
     }
 
     return ControlTransport::kNone;
+}
+
+bool NimRTCEngine::dtls_can_carry_app_data() const noexcept {
+    // The DTLS app-data seam (plan G1) needs a backend that can
+    // actually carry ApplicationData (ct=23) records.
+    //
+    // The check used to be "is there a DTLS session at all" — which is
+    // true for *every* backend, including the ones that inherit the
+    // seam's default `send_app_data()` (it returns kErrNotReady and
+    // does nothing else).  So a session on such a backend was told
+    // it had the app-data transport, the control channel resolved, the
+    // host's messages were framed and handed to the sink — and the
+    // sink dropped every one of them.
+    //
+    // The failure was silent because the capability was never asked
+    // for.  `supports_app_data()` is that question, and the default is
+    // "no": a backend that has not overridden it has not overridden
+    // `send_app_data()` either, so the two agree by construction.
+    auto d = impl_->dtls.lock();
+    return d && d->supports_app_data();
 }
 
 // ---------------------------------------------------------------------------
@@ -230,10 +250,20 @@ uint32_t NimRTCEngine::resolve_control_channel() noexcept {
     }
     if (transport == plugins::ControlChannelTransport::kDtlsAppData &&
         control_transport() == ControlTransport::kNone) {
+        // Two different reasons, two different messages: the session has
+        // no DTLS at all, or it has one whose backend cannot carry
+        // application-data records.  The second used to be reported as
+        // the first, which sent the host looking for a DTLS session that
+        // was there all along.
+        auto d = impl_->dtls.lock();
         const std::string msg =
-            "engine: the control channel was asked to ride the DTLS "
-            "application-data seam (plan G1), but this session has no "
-            "DTLS session";
+            d ? std::string("engine: the control channel was asked to "
+                            "ride the DTLS application-data seam (plan G1), "
+                            "but this session's DTLS backend cannot carry "
+                            "application-data records")
+              : std::string("engine: the control channel was asked to "
+                            "ride the DTLS application-data seam (plan G1), "
+                            "but this session has no DTLS session");
         core::log::Logger::instance().error(msg);
         if (on_error_) on_error_(core::kEngineConfig, msg);
         return core::kEngineConfig;

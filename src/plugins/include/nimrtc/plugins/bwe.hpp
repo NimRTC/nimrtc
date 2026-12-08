@@ -150,6 +150,37 @@ struct NIMRTC_API_STABLE BweFeedback {
 
     /** How many sequence numbers the feedback acknowledges. */
     std::uint16_t ack_seq_span = 0;
+
+    // ---------------------------------------------------------------------
+    // v1.4.x — additive fields for the windowed loss ratio.  Everything
+    // above keeps its meaning and its layout; an estimator that ignores
+    // these fields behaves exactly as before.
+    // ---------------------------------------------------------------------
+
+    /** The transport-cc loss ratio, measured over an observation window
+     *  and exponentially smoothed.
+     *
+     *  RFC 8698 §5.1.2 measures the loss ratio over a window (LOGWIN) and
+     *  smooths it (ALPHA).  `loss_rate` above is the *per-feedback*
+     *  ratio: it is what the peer said about one feedback, and it is
+     *  still reported because it is the raw observation.
+     *
+     *  The windowed ratio is the one a threshold judgement belongs on.
+     *  One lost packet in a feedback that carries two packets is a 50 %
+     *  per-feedback ratio but a single event in the window — and the
+     *  difference between those two readings is the difference between
+     *  "halve the bitrate" and "do nothing".
+     *
+     *  Meaningful only when `has_windowed_loss_rate` is true. */
+    double windowed_loss_rate = 0.0;
+
+    /** True once `windowed_loss_rate` is meaningful (the observation
+     *  window is full).
+     *
+     *  A ratio measured over a partial window is not comparable to a
+     *  threshold expressed for a full one, so the estimator keeps its
+     *  previous judgement rather than deciding on a half-window. */
+    bool has_windowed_loss_rate = false;
 };
 
 // ---------------------------------------------------------------------------

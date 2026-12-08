@@ -165,6 +165,35 @@ struct NIMRTC_API_STABLE NetFeedbackConfig {
      *  sends transport-cc roughly every 50-100 ms) and comfortably
      *  smaller than the time a human notices a frozen picture. */
     core::Milliseconds transport_cc_timeout = core::Milliseconds{3000};
+
+    /** The observation window the transport-cc loss ratio is measured
+     *  over.
+     *
+     *  RFC 8698 §5.1.2 specifies the loss ratio as "the ratio between the
+     *  number of missing packets over the number of total transmitted
+     *  packets **within the recent observation window LOGWIN**", with
+     *  LOGWIN = 500 ms.  The ratio of a *single* feedback is not the
+     *  criterion: one lost packet in a feedback that carries two packets
+     *  is a 50 % loss, and treating that as a congestion event cuts the
+     *  bitrate in half over a single lost packet.
+     *
+     *  A non-positive window disables the windowing: the collector then
+     *  reports no windowed loss ratio, and the estimator falls back to
+     *  its per-feedback loss rate. */
+    core::Milliseconds loss_observation_window = core::Milliseconds{500};
+
+    /** The exponential-smoothing factor of the loss ratio.
+     *
+     *  RFC 8698 §5.1.2 smooths the instantaneous ratio over the window:
+     *  `p_loss = ALPHA*p_inst + (1-ALPHA)*p_loss`, with ALPHA = 0.1.
+     *  Smoothing is what keeps a *burst* of small losses from reading as
+     *  a step change in the loss rate, and it is applied per feedback
+     *  arrival.
+     *
+     *  Values outside [0, 1] are clamped.  0 means "never update from
+     *  the instantaneous value" (the first sample still seeds it), and 1
+     *  means "no smoothing" — the instantaneous value is used directly. */
+    double loss_smoothing_alpha = 0.1;
 };
 
 // ---------------------------------------------------------------------------
@@ -274,6 +303,34 @@ struct NIMRTC_API_STABLE NetFeedbackSnapshot {
     /** The per-packet arrival deltas of the last transport-cc feedback,
      *  in milliseconds (the arrival-time series F4 asks for). */
     std::vector<double> tc_arrival_deltas_ms;
+
+    // ---- The windowed loss ratio ----------------------------------------
+
+    /** The transport-cc loss ratio, measured over an observation window
+     *  and exponentially smoothed.
+     *
+     *  RFC 8698 §5.1.2: the loss ratio is "the ratio between the number
+     *  of missing packets over the number of total transmitted packets
+     *  within the recent observation window LOGWIN", smoothed as
+     *  `p_loss = ALPHA*p_inst + (1-ALPHA)*p_loss`.
+     *
+     *  This is the ratio the **threshold judgement** belongs on.  The
+     *  per-feedback `tc_packets_lost` / `tc_packets_received` counts
+     *  above are still reported (they are what the peer actually said),
+     *  but a single lost packet in a short feedback is a large *ratio*
+     *  and a small *event*; only the windowed ratio can tell the two
+     *  apart.
+     *
+     *  Meaningful only when `has_tc_loss_ratio` is true. */
+    double tc_loss_ratio = 0.0;
+
+    /** True once the loss ratio has been measured over a full observation
+     *  window.
+     *
+     *  A ratio measured over a partial window is not comparable to a
+     *  threshold expressed for a full one, so it is reported as "not
+     *  measured" rather than as a number. */
+    bool has_tc_loss_ratio = false;
 };
 
 // ---------------------------------------------------------------------------

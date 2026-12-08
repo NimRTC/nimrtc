@@ -181,6 +181,18 @@
           "specPath": "specs/slices/r7-loss-measurement.md",
           "state": "draft",
           "note": "1.4.x Track R wave 5 (docs/plan/v1.4x-loss-layers-plan.md 2 R7). The measurement; closes remote-desktop-plan B.4 M3's open item with the RTX-only baseline (R7-1). Depends on R2 and R4."
+        },
+        {
+          "id": "r2r5r6r7-plan-status-flip",
+          "module": "未指定模块",
+          "title": "r2r5r6r7-plan-status-flip",
+          "writes": [
+            "docs/plan/v1.4x-loss-layers-plan.md",
+            "tools/check_v14x_plan_status.py",
+            "tests/acceptance/v1-4x-r2r5r6r7-plan-status/acceptance.test.cjs"
+          ],
+          "specPath": "specs/slices/r2r5r6r7-plan-status-flip.md",
+          "state": "draft"
         }
       ],
       "integrationTestDir": "tests/acceptance/v1-4x-r1-redundancy/",
@@ -231,6 +243,47 @@
       "status": "delivered",
       "baseCommit": "6fb91168398c47306c9732ba5e6b48f7a01580b9",
       "tag": "plan-1796184654851/v8"
+    },
+    {
+      "version": "v9",
+      "dependsOn": [
+        "v8"
+      ],
+      "description": "1.4.x Track R wave 6（拥塞控制判据）：transport-cc 丢包率改在时间窗口上测量并指数平滑（RFC 8698 5.1.2），重叠 base_seq 区间只算一次；修 Goog-CC REMB 覆写后门与 DTLS app-data 能力判断两处相邻缺陷",
+      "slices": [
+        {
+          "id": "v1-bwe-loss-window",
+          "module": "拥塞控制 / BWE",
+          "title": "v1-bwe-loss-window",
+          "writes": [
+            "src/plugins/include/nimrtc/plugins/net_feedback.hpp",
+            "src/plugins/include/nimrtc/plugins/bwe.hpp",
+            "src/modules/net_feedback/include/nimrtc/net_feedback/net_feedback.hpp",
+            "src/modules/net_feedback/src/collector.cpp",
+            "src/modules/net_feedback/tests/test_net_feedback.cpp",
+            "src/modules/bwe/src/bwe.cpp",
+            "src/modules/bwe/src/bwe_plugin.cpp",
+            "src/modules/bwe/src/goog_cc_bwe.cpp",
+            "src/modules/bwe/tests/test_bwe.cpp",
+            "src/engine/src/transport_manager.cpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/src/engine_control.cpp",
+            "src/modules/dtls/include/nimrtc/dtls/dtls.hpp",
+            "src/modules/dtls/include/nimrtc/dtls/dtls_session_iface.hpp",
+            "src/modules/dtls/include/nimrtc/dtls/dtls_wolfssl_session.hpp",
+            "tests/test_engine_control_channel.cpp",
+            "tests/acceptance/v1-bwe-loss-window/acceptance.test.cjs",
+            "CHANGELOG.md",
+            "docs/adr/ADR-018-bandwidth-signal-policy.md",
+            "specs/slices/v1-bwe-loss-window.md"
+          ],
+          "specPath": "specs/slices/v1-bwe-loss-window.md",
+          "state": "draft"
+        }
+      ],
+      "integrationTestDir": "tests/version/v9",
+      "status": "in_progress",
+      "baseCommit": "42fd1a2e9bc645625b43f50a0974fe7d611ed498"
     }
   ],
   "status": "confirmed",

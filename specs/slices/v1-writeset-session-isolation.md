@@ -197,6 +197,7 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 - `docs/zelto-bug-zd075-worktree-existence-predicate.md`（**可写**：门禁在空根上跑）
 - `docs/zelto-bug-zd076-artifact-evidence-trailer-only.md`（**可写**：产物证据只认 trailer）
 - `docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md`（**可写**：祖先关系兜底被跳过）
+- `docs/zelto-bug-zd078-rerun-action-mapped-to-resume.md`（**可写**：驾驶舱把「退回待重跑」渲染成「续跑」）
 - `tools/fix_lost_characters.py`（丢字修复表：本片的损坏字符登记在此）
 - `CHANGELOG.md`
 

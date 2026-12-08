@@ -400,6 +400,7 @@ test('本片改动仅限写集范围；验证方式：改动清单不越界 + �
         'docs/zelto-bug-zd075-worktree-existence-predicate.md',
         'docs/zelto-bug-zd076-artifact-evidence-trailer-only.md',
         'docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md',
+        'docs/zelto-bug-zd078-rerun-action-mapped-to-resume.md',
     ];
 
     const r = ws.collectSliceChanges({

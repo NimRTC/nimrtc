@@ -112,6 +112,30 @@ test('判据 1d：归属索引要收全有规格的切片，但**不收** v0 基
     }
 });
 
+test('判据 1e：只读标记跨行时也算只读 —— 折行的句子不得被当成认领', () => {
+    // 规格里的句子会折行：
+    //
+    //     **关于越界改别的片的验收文件**：nimrtc 的项目禁区写着「不许修改
+    //     `tests/acceptance/**`（除非对应切片规格一起改并重新 freeze）」。
+    //
+    // 「不许修改」在上一行，路径在下一行。逐行判会漏掉标记 → 认领整个
+    // `tests/acceptance/` → 别人的验收改动全被算成这片的。
+    //
+    // 实证：`v5-writeset-acceptance` 的「范围」小节里就有这么一句。
+    const v5 = own.specScopePaths(ROOT, 'v5-writeset-acceptance');
+    assert.ok(Array.isArray(v5), 'v5 的「范围」小节必须能解析');
+    assert.ok(!v5.includes('tests/acceptance/'),
+        'v5 不得认领整个 tests/acceptance 目录 —— 那句「不许修改」是只读声明');
+    assert.ok(!v5.some((p) => p.includes('**')),
+        'v5 不得认领 `tests/acceptance/**` 这样的通配');
+
+    // 那四个被授权的套件仍要在列表里（只读声明不能误伤真授权）。
+    for (const id of ['v1-video-processing', 'v2-ai-decision', 'v4-ai-teammate', 'v4-voice-agent']) {
+        assert.ok(v5.includes(`tests/acceptance/${id}/acceptance.test.cjs`),
+            `v5 仍须认领 ${id} 的验收文件`);
+    }
+});
+
 test('判据 1b：版本计划是写集的正本 —— 归属认计划的 writes，不只认规格的转述', () => {
     // 规格的「范围」小节是写集的**转述**；版本计划（`versions/plan-*.json`）
     // 才是**正本** —— 仓库里至少两份规格自己这么说（「版本计划（写集的出处）」）。

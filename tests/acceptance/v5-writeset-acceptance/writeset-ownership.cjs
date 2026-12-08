@@ -101,7 +101,12 @@ function specScopePaths(root, sliceId) {
     // 「只读 `src/`」「**不做** 改 `src/`」是在说「本片**不**碰它」。
     // 把它当成认领会让本片**认领整个 src/**，于是别人的改动全被算成
     // 本片的 —— 归属过滤反而帮了倒忙。
-    const READ_ONLY = /(只读|不改|不碰|不许改|read-only|readonly)/i;
+    //
+    // 「不许修改」也必须命中：`不许改` **不是** `不许修改` 的子串，
+    // 少了它，`v5-writeset-acceptance` 的「范围」小节里那句
+    // 「项目禁区写着『不许修改 `tests/acceptance/**`』」会被当成认领 ——
+    // 于是 v5 认领了**整个**验收目录，别人的验收改动全被算成 v5 的。
+    const READ_ONLY = /(只读|不改|不碰|不许改|不许修改|不修改|禁止修改|不得改|read-only|readonly)/i;
 
     // 两种写法都要认 —— 只认一种会让那些规格的切片**认领不到自己的文件**，
     // 归属过滤对它们**完全失效**（退回今天的行为，不更差，但也没修好）：
@@ -110,8 +115,23 @@ function specScopePaths(root, sliceId) {
     //     （`v1-video-processing` 等若干规格是这种）。
     //
     // 逐行扫（不是整段扫）：反引号里的路径可能在**只读**行上。
-    for (const line of body.split('\n')) {
-        if (READ_ONLY.test(line)) continue;
+    //
+    // **只读标记可能落在上一行** —— 规格里的句子会折行：
+    //
+    //     **关于越界改别的片的验收文件**：nimrtc 的项目禁区写着「不许修改
+    //     `tests/acceptance/**`（除非对应切片规格一起改并重新 freeze）」。
+    //
+    // 「不许修改」在上一行，路径在下一行。逐行判会漏掉标记 → 认领整个
+    // `tests/acceptance/` → 别人的验收改动全被算成这片��。
+    //
+    // 所以标记**向前看一行**：本行或上一行有只读标记，本行就不算认领。
+    // 向前看一行是安全的 —— 上一行的只读标记只可能作用于本行的路径
+    // （规格的「范围」小节是列表，不是散文）。
+    const lines = body.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const prev = i > 0 ? lines[i - 1] : '';
+        if (READ_ONLY.test(line) || READ_ONLY.test(prev)) continue;
 
         const ticked = new RegExp(BACKTICK + '([^' + BACKTICK + ']+)' + BACKTICK, 'g');
         let m;
@@ -139,14 +159,20 @@ function specScopePaths(root, sliceId) {
         const token = ascii ? ascii[0].trim() : raw.trim();
         if (!token) continue;
 
+        // 裸路径那一路抓到的词可能**还带着反引号** —— 例如
+        // `- `src/foo.cpp`（说明）` 的首段是 `` `src/foo.cpp`（说明）``。
+        // 去掉首尾的反引号再判。
+        const unquoted = token.replace(/^`+/, '').replace(/`+$/, '').trim();
+        const useToken = unquoted || token;
+
         // 只要看起来像**路径**的：含斜杠，或以常见文件后缀结尾。
         // 规格里也会写 `ADR-075` 这样的编号、`` `int` `` 这样的类型名 ——
         // 那些不是路径，认领它们只会让归属判据误判。
-        if (!token.includes('/') && !/\.(md|hpp|cpp|h|cc|c|txt|yaml|yml|json|cmake)$/i.test(token)) {
+        if (!useToken.includes('/') && !/\.(md|hpp|cpp|h|cc|c|txt|yaml|yml|json|cmake)$/i.test(useToken)) {
             continue;
         }
         // 去掉行尾的标点（`/`、`、`、`。`）与 markdown 强调符号。
-        const clean = token.replace(/[、。，,.;:`*]+$/, '');
+        const clean = useToken.replace(/[、。，,.;:`*]+$/, '');
         if (clean) found.push(clean);
     }
     return found.length ? [...new Set(found)] : null;
@@ -479,7 +505,7 @@ function claimPlanFiles(root, index) {
         const owners = planFileOwners(root, rel);
         if (!owners.length) continue;
         claimed.push(rel);
-        // 改了几片的条目，那几片都认领这份计划 —— 共同��治理动作，
+        // 改了几片的条目，那几片都认领这份计划 —— 共同的治理动作，
         // 谁都不该因为它被判越界。
         for (const id of owners) {
             index.owners.push({

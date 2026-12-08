@@ -79,16 +79,54 @@ ADR-076 已经明确写了方案 A 是禁令：
 
 ### 3.2 「某片的写集」从哪来
 
-两条来源**并起来**：
+三个来源**并起来**：
 
 1. **套件自己的 allow 清单**（显式、逐套件）—— 优先级最高。
 2. **规格「范围」小节解析出来的路径**（`specs/slices/<id>.md` 的
    `## 范围` / `## Scope` 小节里反引号包着或裸写的路径）。
+3. **版本计划的 `writes` 数组**（`versions/plan-*.json`）。
 
-规格的「范围」是「本片改哪些地方」的**权威声明** —— 写集判据与它本来
-就是同一口径，所以拿它当归属的来源，不引入第二份独立清单。
+规格的「范围」是「本片改哪些地方」的**声明** —— 写集判据与它本来就是
+同一口径，所以拿它当归属的来源，不引入第二份独立清单。
 
 实测：**54** 份有规格、**52** 份能解析出路径（1 份的「范围」小节缺失）。
+
+#### 为什么还要第 3 个来源 —— 规格是转述，计划是正本
+
+规格的「范围」小节不是写集的**唯一**权威出处。仓库里至少有两份规格
+自己这么说：
+
+> `specs/slices/v1-gm-srtp-backend.md` / `v1-gm-srtp-negotiation.md` ——
+> 「只读 `versions/plan-1795166129234.json` —— 版本计划（**写集的出处**）」
+
+也就是说，**版本计划才是写集的正本，规格的「范围」是它的转述**。
+只认转述就会漏掉转述没提到的路径 —— 实测（2026-12-08）：
+
+| 文件 | 在规格「范围」里 | 在计划 `writes` 里 |
+|---|---|---|
+| `src/modules/rtp/include/nimrtc/rtp/packet.hpp` | **没有** | 有（R4 stream-id 工作） |
+| `src/modules/rtp/src/builder.cpp` | **没有** | 有 |
+| `src/engine/src/rtp_packetizer.cpp` | **没有** | 有 |
+
+转述漏掉的路径 → 归属认不到 → 「无人认领」→ 照旧计入本片 →
+**每一个**切片都因它判红。
+
+#### 版本计划文件本身
+
+计划文件**不在**任何切片的 `writes` 里 —— 计划记的是「本片改哪些
+**源码**路径」，不是「本片改计划本身」；规格里也只把它标成「只读」。
+于是它成了「无人认领」→ 照旧计入**每一个**切片 → 每个切片都因它判红
+（实测：`v4-ai-teammate` / `v4-production-readiness` / `v4-voice-agent` /
+`v3-n4-d6-connectivity` / `v1-video-processing` 同时报
+「改动超出写集范围：`versions/plan-1796184654851.json`」）。
+
+但改计划**就是**治理动作：某片把自己的写集登记进计划、或把状态从
+`draft` 翻成 `integrated`，改的是**那条片目的条目**。
+所以归属按「**哪一片的条目变了**」判 —— 把工作区的计划与 `HEAD` 的计划
+逐片对比，条目变了的那几片认领这份计划。
+
+计划在 `HEAD` 里**不存在**（新建的）→ 不认领任何片 → 落回「无人认领」
+= 照旧计入 = **安全的失败方向**。
 
 ### 3.3 本片的文件永远算本片的
 
@@ -161,7 +199,7 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 
 - `tests/acceptance/v1-writeset-session-isolation/acceptance.test.cjs` ——
   归属判据（认领 / 不认领 / 无人认领）、**越界检查不得削弱**（正面构造）、
-  确定性、返回形状不变。
+  确定性、返回形状不变，以及两个新归属来源（计划的 `writes`、计划文件本身）。
 - `tests/acceptance/v5-writeset-acceptance/acceptance.test.cjs` ——
   共享判据的既有验收标准（越界检测不得削弱、产物检查是状态判据、
   四套件共用一份实现）全部保持绿。
@@ -175,3 +213,4 @@ ADR-076 的四级 fallback 阶梯、`sliceAncestors`、汇总提交排除、
 | `tests/acceptance/v1-writeset-session-isolation/acceptance.test.cjs` | **新增** —— 本片验收 |
 | `specs/slices/v1-writeset-session-isolation.md` | **新增** —— 本片规格 |
 | `docs/adr/ADR-085-writeset-session-isolation.md` | **新增** —— 本 ADR |
+

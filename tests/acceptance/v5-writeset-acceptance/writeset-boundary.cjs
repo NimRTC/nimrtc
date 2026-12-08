@@ -486,6 +486,10 @@ function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD
     //
     // 详见 `writeset-ownership.cjs` 的注释。
     const ownership = own.buildOwnershipIndex(root, sliceIdsWithSpecs(root));
+    // 版本计划文件不在任何切片的 `writes` 里 —— 单独认领（按「哪一片的
+    // 条目变了」判）。少了这一步，计划文件就是「无人认领」→ 照旧计入
+    // **每一个**切片 → 每个切片都因它判红。
+    own.claimPlanFiles(root, ownership);
     const sessionFiles = [...new Set([...workingTree, ...untracked])]
         .filter((p) => !isSubmoduleLink(p));
     const attributed = own.attributeToSlice(sessionFiles, sliceId, ownership, ownAllow);

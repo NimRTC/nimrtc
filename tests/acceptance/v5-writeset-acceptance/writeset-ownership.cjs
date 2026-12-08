@@ -190,14 +190,160 @@ function pathMatcher(pattern) {
 }
 
 // ---------------------------------------------------------------------------
+// 版本计划 → 路径
+// ---------------------------------------------------------------------------
+
+/**
+ * 读一份版本计划（`versions/plan-*.json`），返回「切片 id → 写集路径」。
+ *
+ * ## 为什么这是第二个归属来源
+ *
+ * 规格的「范围」小节不是写集的**唯一**权威出处。仓库里至少有两份
+ * 规格自己这么说：
+ *
+ *   - `specs/slices/v1-gm-srtp-backend.md:237` ——
+ *     「只读 `versions/plan-1795166129234.json` — 版本计划（**写集的出处**）」
+ *   - `specs/slices/v1-gm-srtp-negotiation.md:128` —— 同一句
+ *
+ * 也就是说，**版本计划才是写集的正本**，规格的「范围」小节是它的**转述**。
+ * 只认转述就会漏掉转述里没提到的路径 —— 实测：
+ *
+ *   - `versions/plan-1796184654851.json` 本身**没有任何切片认领**
+ *     （计划的「范围」只在正文里提了一句「只读」，不是「可写」）；
+ *   - `src/modules/rtp/**` 里的 R4 stream-id 工作同理。
+ *
+ * 归属判据只认转述时，这些文件就成了「无人认领」→ 照旧计入本片 →
+ * **每一个**切片都因它判红。而它们**确实**属于某个切片 —— 计划里写着。
+ *
+ * ## 为什么不是「照抄计划」
+ *
+ * 计划的 `writes` 数组是**写集**（本片可以改哪些路径），不是**归属**
+ * （本片认领哪些路径）。二者在这里恰好重合：本片的 `writes` 就是本片
+ * 的路径。但计划里也有一批切片 `writes` 为空（`v4-production-readiness`、
+ * `v3-dav1d-default-posture`、`v2-svt-av1-roundtrip`、`v1-4x-parallel-enablement`
+ * —— 实测这四片的 `writes` 都是 `[]`），它们不因此认领任何东西。
+ *
+ * @param {string} root 仓库根目录
+ * @returns {Map<string, string[]>} 切片 id → 写集路径列表
+ */
+function versionPlanWrites(root) {
+    const dir = path.join(root, 'versions');
+    const out = new Map();
+    if (!fs.existsSync(dir)) return out;
+
+    let files;
+    try {
+        files = fs.readdirSync(dir).filter((f) => /^plan-.*\.json$/.test(f));
+    } catch {
+        return out;
+    }
+
+    for (const name of files.sort()) {
+        let plan;
+        try {
+            plan = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+        } catch {
+            // 计划文件读不动 → 这一份不参与归属（退回其它来源，不更差）。
+            continue;
+        }
+        for (const version of plan.versions || []) {
+            for (const slice of version.slices || []) {
+                if (!slice || !slice.id) continue;
+                const writes = Array.isArray(slice.writes) ? slice.writes : [];
+                if (!writes.length) continue;
+                const list = out.get(slice.id) || [];
+                list.push(...writes);
+                out.set(slice.id, list);
+            }
+        }
+    }
+    for (const [id, list] of out) out.set(id, [...new Set(list)]);
+    return out;
+}
+
+/**
+ * 一份版本计划文件**归谁** —— 按「哪一片的条目变了」判。
+ *
+ * ## 为什么需要单独一条
+ *
+ * 版本计划文件本身不在任何切片的 `writes` 里（计划记的是「本片改哪些
+ * **源码**路径」，不是「本片改计划本身」），规格里也只把它标成「只读」。
+ * 于是它成了「无人认领」的文件 → 照旧计入**每一个**切片 → 每个切片都
+ * 因它判红。
+ *
+ * 但改计划**就是**治理动作：某片把自己的写集登记进计划、或把某片的状态
+ * 从 draft 翻成 integrated，改的是那条片目的条目。归属应当跟着条目走。
+ *
+ * ## 判据
+ *
+ * 把工作区的计划与 `HEAD` 的计划逐片对比，**条目变了**的那几片就是这份
+ * 文件的归属。确定性：给定同一棵树与同一历史，结果一致。
+ *
+ * ## 保守方向
+ *
+ * - 计划文件在 `HEAD` 里**不存在**（新建的）→ 不认领任何片（退回「无人
+ *   认领」= 照旧计入 = 安全的失败方向）。
+ * - 计划读不动 → 同上。
+ *
+ * @param {string} root 仓库根目录
+ * @param {string} relPath 计划文件相对路径，如 `versions/plan-1796184654851.json`
+ * @returns {string[]} 认领它的切片 id
+ */
+function planFileOwners(root, relPath) {
+    const git = (args) => {
+        const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+        if (r.status !== 0) return null;
+        return r.stdout || '';
+    };
+
+    const headText = git(['show', `HEAD:${relPath}`]);
+    if (headText === null) return [];
+
+    let work;
+    let head;
+    try {
+        work = JSON.parse(fs.readFileSync(path.join(root, relPath), 'utf8'));
+        head = JSON.parse(headText);
+    } catch {
+        return [];
+    }
+
+    /** 计划 → { slice id → 该片目的稳定序列化 } */
+    const entries = (plan) => {
+        const out = new Map();
+        for (const version of (plan && plan.versions) || []) {
+            for (const slice of version.slices || []) {
+                if (!slice || !slice.id) continue;
+                out.set(slice.id, JSON.stringify(slice));
+            }
+        }
+        return out;
+    };
+
+    const a = entries(head);
+    const b = entries(work);
+    const ids = new Set([...a.keys(), ...b.keys()]);
+    const changed = [];
+    for (const id of ids) {
+        if (a.get(id) !== b.get(id)) changed.push(id);
+    }
+    return changed.sort();
+}
+
+// ---------------------------------------------------------------------------
 // 归属索引
 // ---------------------------------------------------------------------------
 
 /**
  * 建一张「文件 → 归属切片」的索引。
  *
- * 索引的来源是**每份切片规格的「范围」小节**。规格的 id 与验收套件的
- * id 同名，所以「某个套件」↔「某份规格」是一一对应的。
+ * 索引有**两个**来源：
+ *
+ *   1. 每份切片规格的「范围」小节（转述）；
+ *   2. 每份版本计划的 `writes` 数组（正本 —— 见 `versionPlanWrites` 的注释）。
+ *
+ * 规格的 id 与验收套件的 id 同名，所以「某个套件」↔「某份规格」是一一
+ * 对应的；计划里也用同一套 slice id。
  *
  * @param {string} root 仓库根目录
  * @param {string[]} sliceIds 要纳入索引的切片 id
@@ -207,9 +353,13 @@ function pathMatcher(pattern) {
 function buildOwnershipIndex(root, sliceIds) {
     const owners = [];
     const unmatched = [];
+    const planWrites = versionPlanWrites(root);
+
     for (const id of sliceIds) {
-        const paths = specScopePaths(root, id);
-        if (!paths) {
+        const specPaths = specScopePaths(root, id);
+        const planPaths = planWrites.get(id) || [];
+        const paths = [...new Set([...(specPaths || []), ...planPaths])];
+        if (!paths.length) {
             unmatched.push(id);
             continue;
         }
@@ -298,11 +448,57 @@ function attributeToSlice(files, sliceId, index, ownAllow) {
     return { kept, dropped };
 }
 
+/**
+ * 把**版本计划文件**的归属接进索引。
+ *
+ * 计划文件不在任何切片的 `writes` 里（见 `planFileOwners` 的注释），
+ * 所以它必须**单独**认领：按「哪一片的条目变了」判。
+ *
+ * 这一步要访问 git（比 `HEAD` 的计划）所以它不在 `buildOwnershipIndex`
+ * 里 —— 那个函数是纯文件读取，调用方（`collectSliceChanges`）本来就在
+ * 跑 git 命令。
+ *
+ * @param {string} root 仓库根目录
+ * @param {{owners: Array<{id: string, match: (f: string) => boolean}>}} index
+ * @returns {string[]} 被认领的计划文件相对路径
+ */
+function claimPlanFiles(root, index) {
+    const dir = path.join(root, 'versions');
+    if (!fs.existsSync(dir)) return [];
+
+    let files;
+    try {
+        files = fs.readdirSync(dir).filter((f) => /^plan-.*\.json$/.test(f));
+    } catch {
+        return [];
+    }
+
+    const claimed = [];
+    for (const name of files.sort()) {
+        const rel = `versions/${name}`;
+        const owners = planFileOwners(root, rel);
+        if (!owners.length) continue;
+        claimed.push(rel);
+        // 改了几片的条目，那几片都认领这份计划 —— 共同��治理动作，
+        // 谁都不该因为它被判越界。
+        for (const id of owners) {
+            index.owners.push({
+                id,
+                match: (f) => f === rel,
+            });
+        }
+    }
+    return claimed;
+}
+
 module.exports = {
     specScopePaths,
+    versionPlanWrites,
+    planFileOwners,
     pathMatcher,
     buildOwnershipIndex,
     ownersOf,
     selfOwnership,
     attributeToSlice,
+    claimPlanFiles,
 };

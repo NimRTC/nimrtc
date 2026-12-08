@@ -87,6 +87,65 @@ test('判据 1：规格「范围」小节能解析成路径；写集归属判据
         `video_source 必须被 v1-video-processing 认领，实际 ${owners.join(',')}`);
 });
 
+test('判据 1b：版本计划是写集的正本 —— 归属认计划的 writes，不只认规格的转述', () => {
+    // 规格的「范围」小节是写集的**转述**；版本计划（`versions/plan-*.json`）
+    // 才是**正本** —— 仓库里至少两份规格自己这么说（「版本计划（写集的出处）」）。
+    //
+    // 只认转述就会漏掉转述没提到的路径：实测 `src/modules/rtp/**` 里的
+    // R4 stream-id 工作在规格的「范围」里一个字都没有，只在计划里。
+    const plan = own.versionPlanWrites(ROOT);
+    assert.ok(plan instanceof Map && plan.size > 0,
+        '版本计划必须能被解析成「切片 id → 写集路径」');
+
+    // 计划里声明的写集路径，归属索引必须认得。
+    const index = own.buildOwnershipIndex(ROOT, ws.sliceIdsWithSpecs(ROOT));
+    const probe = (pattern) => {
+        // 把 glob 模式变成一个具体的候选路径（`**` → `x`）。
+        const concrete = pattern
+            .replace(/\/\*\*$/, '/probe.cpp')
+            .replace(/\/\*\*\/\*$/, '/probe.cpp')
+            .replace(/\*\*\//g, '')
+            .replace(/\*/g, 'probe')
+            .replace(/\/$/, '/probe.cpp');
+        return own.ownersOf(index, concrete);
+    };
+
+    let claimed = 0;
+    for (const [id, writes] of plan) {
+        for (const w of writes) {
+            if (probe(w).includes(id)) { claimed++; break; }
+        }
+    }
+    assert.ok(claimed > 0, '计划里的写集路径必须能被归属索引认领');
+
+    // 「只认转述」会漏掉的那一类：路径在计划里，但规格的「范围」没提。
+    // 至少有一条这样的路径 —— 否则这条判据就是空的。
+    const onlyInPlan = [];
+    for (const [id, writes] of plan) {
+        const specPaths = own.specScopePaths(ROOT, id) || [];
+        const specMatchers = specPaths.map(own.pathMatcher);
+        for (const w of writes) {
+            if (!specMatchers.some((m) => m(w))) { onlyInPlan.push([id, w]); break; }
+        }
+    }
+    assert.ok(onlyInPlan.length > 0,
+        '必须存在「只在计划里声明、规格没提」的路径 —— 否则「只认转述」的漏洞不存在');
+});
+
+test('判据 1c：版本计划文件本身归「改了条目」的那一片', () => {
+    // 计划文件不在任何切片的 `writes` 里（计划记的是「本片改哪些源码路径」，
+    // 不是「本片改计划本身」）。改计划**就是**治理动作：某片把自己的写集
+    // 登记进计划、或把状态从 draft 翻成 integrated，改的是那条片目的条目。
+    //
+    // 少了这条，计划文件就是「无人认领」→ 照旧计入**每一个**切片 → 每个
+    // 切片都因它判红。
+    const owners = own.planFileOwners(ROOT, 'versions/plan-1796184654851.json');
+    assert.ok(Array.isArray(owners), '必须返回数组');
+    // 计划文件不在 HEAD 里（新建）→ 不认领任何片（保守方向）。
+    const missing = own.planFileOwners(ROOT, 'versions/plan-does-not-exist.json');
+    assert.deepEqual(missing, [], 'HEAD 里没有的计划不认领任何片');
+});
+
 test('判据 2：别片的改动不计入本片的改动清单（共享判据层）', () => {
     // 在一个临时仓库里造出「两个切片 + 各自的工作区改动」，断言：
     // 本片的清单里**没有**别片的文件。

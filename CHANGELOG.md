@@ -759,6 +759,37 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   estimator, so this path is not gated by CI in either direction; a
   goog-cc leg would be worth adding.
 
+- **The vendored closure's missing-archive hole has three candidate
+  fixes, and all three are now measured rather than guessed.**
+  The cheapest one turns out to be **one line**, because the reason CI's
+  downstream proof could not see a missing archive is that its consumer
+  references **no symbol at all**: `NIMRTC_API_VERSION_STRING` is a
+  compile-time macro, so `ld` pulls nothing out of `nimrtc_engine.lib`.
+  Measured against a staged tree with `nimrtc_vendor_dav1d.lib` deleted:
+  a consumer whose `main()` only prints that macro **links successfully**;
+  a consumer that merely **constructs an engine** fails with **LNK2019**
+  on `dav1d_open` / `dav1d_default_settings` / `dav1d_data_create` /
+  `dav1d_data_unref` / `dav1d_picture_unref`.  Selecting the av1 codec
+  is *not* required — plain construction already pulls the av1 member.
+  The engine-constructing consumer also **runs clean** against the
+  staged bundle (exit 0, prints `nimrtc 1.4.0`, empty stderr), so adding
+  it to the downstream proof does not fail for an unrelated reason.
+  CI's three platform legs carry three byte-identical copies of that
+  consumer (`ci.yml` lines 474 / 1908 / 2798), so the change has to be
+  made in all three; only the Windows one was tested here.
+  The second candidate — giving the vendored-closure tool a `--root` so
+  it can inspect the staged tree, the way
+  `check_install_tree_video_deps.py` already does — checks *whether the
+  archive is installed*, not *whether the link resolves*.  The third
+  restates the tree-side criterion as conditional on the option being
+  on, which admits it measures the configuration and weakens it.
+  The three are not exclusive: A covers "installed", B covers "resolvable",
+  C states A/B's premise.  One caveat on B is recorded in the spec:
+  once the downstream proof pulls the av1 member, it **depends on
+  dav1d being built**, so a leg without `-DNIMRTC_PLUGINS_DAV1D=ON` would
+  go red somewhere unrelated to the proof.
+
+
 - **Nothing in CI could have caught a vendored archive going missing
   from the staged bundle.**
   The vendored closure is load-bearing: a consumer that pulls the av1

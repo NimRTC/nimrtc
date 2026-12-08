@@ -71,7 +71,7 @@ LNK2019: 无法解析的外部符号 I420Scale
 > 到**这条依赖。这正是模块闭包工具漏掉它的原因，也是本片的工具必须换一种
 > 扫法的原因。
 
-### 三个归档为什么「装不上」
+### 四个归档为什么「装不上」
 
 它们各自的原因**不一样**，所以安装规则**不能**写成一行：
 
@@ -79,8 +79,17 @@ LNK2019: 无法解析的外部符号 I420Scale
 |---|---|---|
 | `nimrtc_vendor_dav1d` | wrapper **直接编译上游源码**（上游是 Meson 构建，没有 CMake `install()` 规则） | NimRTC 自己的安装规则装 |
 | `nimrtc_vendor_libsamplerate` | 同上（wrapper 直接编译上游源码） | NimRTC 自己的安装规则装 |
+| `nimrtc_vendor_libvpx` | 同上（上游是手写的 `configure` 脚本，不是 CMake） | NimRTC 自己的安装规则装 |
 | `yuv` | **上游 libyuv 自己的 archive 名**（wrapper 的 NimRTC target 是 INTERFACE，链的是上游的 `yuv`）；wrapper 需要给上游目录加 `EXCLUDE_FROM_ALL`，所以上游的安装规则**被抑制了** | NimRTC 自己的安装规则装（`if(TARGET yuv)`） |
 | `SvtAv1Enc` | **上游 SVT-AV1 自己的 archive 名**，且上游**自带** `install(TARGETS SvtAv1Enc ...)` | 上游自己装 —— NimRTC 只**链** |
+
+> **`nimrtc_vendor_libvpx` 是 2026-12-07 补上的第四个**，形状与 GmSSL
+> （`nimrtc_vendor_gmssl`）**完全一样**：wrapper 直接编译上游源码，上游
+> 因此没有自己的 `install()` 规则，所以安装清单必须自己点名它。
+> `vp9` 模块通过 `nimrtc_link_libvpx` **PRIVATE** 链它，于是
+> `NIMRTC_VENDORED_LIBVPX=ON` 时装出来的 `nimrtc_vp9.lib` 带着 `vpx_*`
+> 引用而背后空无一物 → LNK2019。
+> **该选项默认 OFF**，这就是默认构建一直没能发现这个缺口的原因。
 
 ### 与其它片的边界（本片**不做**）
 
@@ -97,9 +106,9 @@ LNK2019: 无法解析的外部符号 I420Scale
 ## 范围
 
 - `cmake/NimRTCInstall.cmake`（**可写**：补装 `nimrtc_vendor_dav1d` /
-  `nimrtc_vendor_libsamplerate` / `yuv`）
+  `nimrtc_vendor_libsamplerate` / `nimrtc_vendor_libvpx` / `yuv`）
 - `cmake/NimRTCConfig.cmake.in`（**可写**：链 `nimrtc_vendor_dav1d` /
-  `nimrtc_vendor_libsamplerate` / `yuv` / `SvtAv1Enc`）
+  `nimrtc_vendor_libsamplerate` / `nimrtc_vendor_libvpx` / `yuv` / `SvtAv1Enc`）
 - `.github/workflows/ci.yml`（**可写**：把本片的校验工具接进 CI）
 - `tools/check_install_tree_vendor_closure.py`（**新增**：vendored 闭包校验工具）
 - `tests/acceptance/v1-install-tree-vendor-closure/acceptance.test.cjs`（**新增**：本片验收）
@@ -120,17 +129,45 @@ LNK2019: 无法解析的外部符号 I420Scale
 
 ### 一、工具怎么找到「模块 PRIVATE 链了哪个 vendored 归档」
 
-**helper 调用是权威来源。** 工具读每个
-`src/modules/<name>/CMakeLists.txt`（排除 `tests/`），用
+**helper 调用是权威来源** —— 但**不是唯一**的来源（2026-12-07 修正）。
+
+工具读每个 `src/modules/<name>/CMakeLists.txt`（排除 `tests/`），用
 
 ```
 nimrtc_link_<x>(nimrtc_<module>)
 ```
 
 的形状取出 helper 名，再用一张 `helper → 归档名` 的表映射到具体归档。
-
 表里**只有**归档名与 wrapper 路径；**wrapper 路径的作用**是判断该 vendor
 **到底有没有被填充**（submodule 在不在）。
+
+> **修正（2026-12-07）**：把「helper 调用是权威来源」当成**唯一**来源，
+> 工具就看不见另外两条路，于是 `nimrtc_vendor_libvpx` 从两份清单里
+> 漏掉了整整一个归档期，而工具**报绿**。实测的两条盲路：
+>
+> 1. **直接链**：模块可以直接
+>    `target_link_libraries(nimrtc_ice PRIVATE nimrtc_vendor_libjuice)`
+>    —— 不经 helper。工具只扫 helper 调用，于是这类依赖**完全不进闭包**：
+>    一棵带这种直接链、又没有把归档列进清单的合成树，会报
+>    *"vendored archives pulled in by modules: 0"* 并**退出 0**。
+>    绿，而下游宿主会撞上 LNK2019。
+> 2. **表外的 helper**：helper 名不在表里时，工具**静默丢弃**它。代码注释
+>    写着「会被报出来」，但代码只做了 `used.setdefault(target, set())`
+>    —— 一个**空集**，它既不参与扁平的闭包，也不打印任何一行。
+>    `nimrtc_link_libvpx` 正是这样一个表外 helper。
+>
+> 所以工具现在**两条路都扫**：helper 调用**和**模块里的直接
+> `target_link_libraries(<vendor>)`；表外 helper 则**从它自己的定义**
+> 反解出归档（读 wrapper 的 `add_library` 形状）。
+>
+> 反解要分清三种结果，**不能**混为一谈：
+>
+> - **解出来了** —— 归档进了闭包，**被检查了**。表里缺这个 helper 是一条
+>   **表缺口**（可见，但不是失败）。
+> - **只链了 vendor SDK**（NVENC / AMF / oneVPL / VA-API / DirectX MF）
+>   —— 宿主**本来就有**那些，所以**没有归档**要装或要链。已解决，不是缺口。
+> - **解不出来** —— 这个 helper 的归档**根本不在本检查的射程内**，
+>   这**是**失败。
 
 ### 二、「vendor 没填充」不是缺口
 
@@ -182,31 +219,39 @@ wrapper 挪了目录，检查跟着走。
    装了没链、链了没装，三种都要红，且消息**点名**归档。
 3. 一个 **vendor 树没填充**的 vendor **不**报缺口（不是假警报）。
 4. 工具**只读**、确定性、不需要构建、不需要网络。
+5. 工具**看得见直接链**：模块用
+   `target_link_libraries(<module> PRIVATE <vendor>)` 直接链一个 vendored
+   归档（不经 `nimrtc_link_*` helper）时，那个归档**必须**进闭包。
+6. 工具**看得见表外的 helper**：helper 名不在表里时，工具从它自己的定义
+   反解出归档，那个归档**必须**进闭包；解不出来**必须**报红。
+7. 工具**认得只链 vendor SDK 的 helper**（NVENC / AMF / oneVPL / VA-API /
+   DirectX MF）：那种 helper **不**报缺口（宿主本来就有那些 SDK）。
 
 ### 二、源侧
 
-5. `cmake/NimRTCInstall.cmake` **装** `nimrtc_vendor_dav1d` /
-   `nimrtc_vendor_libsamplerate` / `yuv`。
-6. `cmake/NimRTCConfig.cmake.in` **链** `nimrtc_vendor_dav1d` /
-   `nimrtc_vendor_libsamplerate` / `yuv` / `SvtAv1Enc`。
+8. `cmake/NimRTCInstall.cmake` **装** `nimrtc_vendor_dav1d` /
+   `nimrtc_vendor_libsamplerate` / `nimrtc_vendor_libvpx` / `yuv`。
+9. `cmake/NimRTCConfig.cmake.in` **链** `nimrtc_vendor_dav1d` /
+   `nimrtc_vendor_libsamplerate` / `nimrtc_vendor_libvpx` / `yuv` /
+   `SvtAv1Enc`。
 
 ### 三、树侧
 
-7. 暂存的 `<prefix>/lib/` 里**有** `nimrtc_vendor_dav1d.lib` /
-   `nimrtc_vendor_libsamplerate.lib` / `yuv.lib`。
-8. 暂存的 `NimRTCConfig.cmake` **链**这三个归档。
+10. 暂存的 `<prefix>/lib/` 里**有** `nimrtc_vendor_dav1d.lib` /
+    `nimrtc_vendor_libsamplerate.lib` / `yuv.lib`。
+11. 暂存的 `NimRTCConfig.cmake` **链**这三个归档。
 
 ### 四、边界与回归
 
-9. `src/engine/` **不**被修改。
-10. `src/modules/**` **不**被修改。
-11. `src/third_party/**` **不**被修改。
-12. 模块闭包那片的验收**仍然绿**（本片不回归它）。
+12. `src/engine/` **不**被修改。
+13. `src/modules/**` **不**被修改。
+14. `src/third_party/**` **不**被修改。
+15. 模块闭包那片的验收**仍然绿**（本片不回归它）。
 
 ### 五、文档与契约
 
-13. `CHANGELOG.md` 有对应条目。
-14. 本片规格记录实施中的发现。
+16. `CHANGELOG.md` 有对应条目。
+17. 本片规格记录实施中的发现。
 
 ## 实施记录（2026-11-28）
 
@@ -244,3 +289,34 @@ wrapper 挪了目录，检查跟着走。
 **并行**：与 `v1-install-tree-video-deps`（ADR-038）**写集不重叠**（它碰
 `nvcodec` / openh264 / `d3d11` / `dxgi`，本片碰 dav1d / libsamplerate / yuv /
 SvtAv1Enc）。
+
+## 实施记录（2026-12-07）
+
+本片签下之后又跑了一轮，同一形状的缺口**又漏了一个**，而这轮把**工具本身**
+的两个盲路也堵上了 —— 因为「漏一个」和「工具看不见」是同一件事的两面。
+
+- **`nimrtc_vendor_libvpx` 是第四个漏掉的归档**，形状与 GmSSL
+  （`nimrtc_vendor_gmssl`）**完全一样**：wrapper 直接编译上游源码，上游是
+  手写的 `configure` 脚本而不是 CMake，所以**没有**自己的 `install()` 规则
+  —— 安装清单必须自己点名它，而它当时在两份清单里都**不在**。
+  `vp9` 模块通过 `nimrtc_link_libvpx` **PRIVATE** 链它，于是
+  `NIMRTC_VENDORED_LIBVPX=ON` 时装出来的 `nimrtc_vp9.lib` 带着 `vpx_*`
+  引用而背后空无一物 → LNK2019。**该选项默认 OFF**，这正是默认构建
+  一直没能发现它的原因。
+- **工具的两个盲路**（设计 §一 的两条）：
+  - **只扫 helper 调用** → 模块的**直接** `target_link_libraries(<vendor>)`
+    完全不进闭包。一棵带这种直接链、又没有把归档列进清单的合成树会报
+    *"vendored archives pulled in by modules: 0"* 并**退出 0** —— 绿，
+    而下游宿主会撞上 LNK2019。
+  - **表外 helper 被静默丢弃** → 代码注释写着「会被报出来」，但代码只做了
+    `used.setdefault(target, set())`，一个**空集**：既不参与扁平的闭包，也
+    不打印任何一行。`nimrtc_link_libvpx` 正是这样一个表外 helper。
+- **修法**：工具**两条路都扫**（helper 调用 + 直接链），表外 helper 从它
+  自己的定义**反解**归档；反解分三种结果 —— **解出来了**（归档被检查，
+  表缺口可见但不是失败）、**只链了 vendor SDK**（NVENC / AMF / oneVPL /
+  VA-API / DirectX MF，宿主本来就有，不是缺口）、**解不出来**（**是**失败）。
+  闭包从 **9** 个归档涨到 **14** 个，自测从 **5** 条涨到 **9** 条。
+- **验证**：工具在真实树上绿；把 libvpx 那一条拿掉就**红**；合成直接链的
+  树也**红**。安装守卫（`if(TARGET ...)` + `STATIC_LIBRARY` 检查）让新条目
+  在选项关闭时是 no-op，所以默认 bundle 不变。
+

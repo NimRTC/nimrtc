@@ -509,6 +509,48 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **The vendored-closure checker could not see two of the three ways a
+  module reaches a vendored archive — and a fourth archive was missing
+  from the bundle because of it.**
+  `tools/check_install_tree_vendor_closure.py` only scanned
+  `nimrtc_link_*` **helper calls**.  A module that reaches a vendored
+  archive **directly** —
+  `target_link_libraries(nimrtc_ice PRIVATE nimrtc_vendor_libjuice)` —
+  therefore contributed nothing to the closure: a synthetic tree with
+  such a link and no listing reported *"vendored archives pulled in by
+  modules: 0"* and exited **0**.  Green, while a downstream host would
+  have hit LNK2019.
+  Separately, a helper absent from the tool's table was dropped
+  **silently**: the code comment claimed *"it is reported"*, but the code
+  only did `used.setdefault(target, set())` — an empty set, which
+  contributes nothing to the flattened closure and prints no line at
+  all.  `nimrtc_link_libvpx` was exactly such a helper.
+  The gap that survived both blind spots was `nimrtc_vendor_libvpx`:
+  the libvpx wrapper compiles upstream's sources directly (upstream
+  ships a hand-rolled `configure` script, not CMake), so it has no
+  upstream `install()` rules — the same shape as GmSSL — and it was in
+  neither `cmake/NimRTCInstall.cmake`'s vendor list nor
+  `cmake/NimRTCConfig.cmake.in`'s chained vendor list.  The vp9 module
+  links it `PRIVATE`, so with `NIMRTC_VENDORED_LIBVPX=ON` the installed
+  `nimrtc_vp9.lib` carries the `vpx_*` references with nothing behind
+  them.  The option is **OFF by default**, which is why the default
+  build never noticed.
+  **Fixed** on three fronts: `nimrtc_vendor_libvpx` joins the install
+  list and the chained vendor list (the install guard
+  `if(TARGET ...)` + the `STATIC_LIBRARY` check makes it a no-op when
+  the option is off, so the default bundle is unchanged); the checker
+  now resolves an unknown helper from its own definition and scans the
+  direct links; and it keeps three cases apart — a **resolved** helper
+  (its archive *is* checked), a helper that links only the **vendor
+  SDK** (NVENC / AMF / oneVPL / VA-API / DirectX MF — the host already
+  has those, so there is no archive to install or chain), and a
+  **genuinely unresolved** helper, which is a failure.
+  The closure the checker computes grows from **9** archives to **14**,
+  the self-test grows from **5** cases to **9**, and the checker is now
+  red on a tree with the libvpx entry removed and red on a synthetic
+  direct-link tree.
+
+
 - **The `docs` CI job's `actionlint` step never linted anything: it died
   on a literal glob before it started.**
   The step was `uses: docker://rhysd/actionlint:1.7.7` with

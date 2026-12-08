@@ -34,6 +34,8 @@
 #include <nimrtc/core/api_version.hpp>
 
 #include <cstdint>
+#include <array>
+#include <vector>
 
 #include <nimrtc/core/bytes.hpp>
 #include <nimrtc/core/time.hpp>
@@ -99,6 +101,14 @@ private:
      *  configured timeout (the freshness axis of the policy). */
     bool transport_cc_stale(core::TimePoint now) const noexcept;
 
+    /** Fold one feedback's packet counts into the observation window and
+     *  refresh the smoothed loss ratio.
+     *
+     *  RFC 8698 §5.1.2: the loss ratio is measured over an observation
+     *  window (LOGWIN) and smoothed (ALPHA). */
+    void update_loss_window(core::TimePoint now, std::uint32_t received,
+                            std::uint32_t lost) noexcept;
+
     plugins::NetFeedbackSnapshot snap_{};
 
     /** The collector's configuration (policy + freshness timeout). */
@@ -128,6 +138,102 @@ private:
 
     /** Whether `prev_cumulative_lost_` holds a real value. */
     bool has_prev_cumulative_lost_ = false;
+
+    // ---- The windowed transport-cc loss ratio --------------------------
+    //
+    // RFC 8698 §5.1.2 measures the loss ratio over an observation window
+    // (LOGWIN) and smooths it (ALPHA), because the ratio of a *single*
+    // feedback is not a congestion event: one lost packet in a feedback
+    // that carries two packets is a 50 % ratio and a single event.
+    //
+    // The window is measured on the feedback's arrival instants, because
+    // the arrival-time series is relative to a sender-chosen reference
+    // time and only the feedback's own arrival is an absolute instant
+    // the receiver can observe.
+    //
+    // Each entry is one feedback's contribution, kept separately so the
+    // window can roll: when a feedback falls out of the window, its
+    // contribution is subtracted again.
+    struct LossWindowEntry {
+        /** When the feedback arrived. */
+        core::TimePoint at{};
+        /** The packets this feedback contributed to the window. */
+        std::uint32_t received = 0;
+        /** The packets this feedback contributed to the window as lost. */
+        std::uint32_t lost = 0;
+    };
+
+    /** The contributions of the feedbacks inside the observation window. */
+    std::vector<LossWindowEntry> loss_window_;
+
+    /** The smoothed loss ratio (RFC 8698 §5.1.2's p_loss). */
+    double smoothed_loss_ratio_ = 0.0;
+
+    /** Whether the smoothed ratio has been seeded by a first sample. */
+    bool has_smoothed_loss_ratio_ = false;
+
+    /** Whether the observation window has been filled at least once. */
+    bool has_full_loss_window_ = false;
+
+    // ---- The per-sequence-number accounting -----------------------------
+    //
+    // transport-cc feedbacks overlap: the draft says the base sequence
+    // number "is not necessarily increased for every feedback; in the
+    // case of reordering it may be decreased", and that "the status for
+    // any packets previously reported as received must be marked as
+    // 'Packet not received'".  So a packet that was already reported
+    // appears again in the next feedback, this time as "not received".
+    //
+    // Counting that second appearance as another loss would double-count
+    // every reordered packet, and counting it as a receipt would undo a
+    // real loss.  Neither is right: the packet's fate was decided the
+    // first time it was reported, so it is only counted once.
+    //
+    // ## Why a sliding window and not a scan
+    //
+    // The first implementation kept a vector of the accounted sequence
+    // numbers and **scanned it** for every packet of every feedback.
+    // That is quadratic in the feedback size, and the feedback size is
+    // the number of packets the receiver has in flight: a few hundred
+    // at a high bitrate.  A quadratic scan on the engine thread, at
+    // transport-cc's 10-20 feedbacks a second, is a few million
+    // comparisons a second doing nothing -- on the path that is
+    // supposed to be the engine's cheapest.
+    //
+    // The transport-wide sequence number is 16 bits and moves forward,
+    // so a packet can only reappear while the feedback windows still
+    // overlap -- which is at most one feedback's worth of packets.  A
+    // sliding window of sequence numbers, indexed by the sequence
+    // number itself, therefore holds every entry that can still be
+    // asked about, and the test is O(1).
+    //
+    // Each slot stores the sequence number it last held (*tagged*), so
+    // a slot that has been recycled for a different sequence number is
+    // recognised as a miss rather than as a false hit.  The window is
+    // four times wider than the widest feedback the draft can describe
+    // (a 16-bit packet-status vector), so a live entry is never
+    // recycled while it can still be asked about.
+
+    /** The width of the sliding window, in sequence numbers.
+     *
+     *  A feedback's packet-status vector is at most 65535 entries
+     *  (the draft's `packet_status` length is 16 bits), and the
+     *  overlap between two consecutive feedbacks is bounded by the
+     *  feedback size.  4096 is comfortably wider than any real
+     *  feedback, and it is a power of two so the index is a mask. */
+    static constexpr std::size_t kSeqWindow = 4096;
+
+    /** The sequence number each window slot last held. */
+    std::array<std::uint16_t, kSeqWindow> accounted_seq_tags_{};
+
+    /** The accounted-sequence bitmap, one bit per window slot. */
+    std::array<std::uint64_t, kSeqWindow / 64> accounted_seq_bits_{};
+
+    /** Account a transport-wide sequence number, if it is new.
+     *
+     * @return true when the sequence number had not been counted before.
+     */
+    bool account_sequence(std::uint16_t seq) noexcept;
 };
 
 /**

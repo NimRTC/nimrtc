@@ -69,7 +69,17 @@
             "docs/api/public_headers.manifest",
             "tests/test_api_classification.cpp",
             "CHANGELOG.md",
-            "tests/acceptance/v1-4x-r4-simulcast/**"
+            "tests/acceptance/v1-4x-r4-simulcast/**",
+            "specs/slices/r4-simulcast-negotiation.md",
+            "src/modules/rtp/include/nimrtc/rtp/packet.hpp",
+            "src/modules/rtp/src/builder.cpp",
+            "src/modules/rtp/src/parser.cpp",
+            "src/modules/rtp/tests/test_rtp.cpp",
+            "src/engine/src/rtp_packetizer.hpp",
+            "src/engine/src/rtp_packetizer.cpp",
+            "tests/test_rtp_packetizer.cpp",
+            "tests/test_engine_inbound_rtp_stats.cpp",
+            "tests/test_r4_simulcast_signaling.cpp"
           ],
           "specPath": "specs/slices/r4-simulcast-negotiation.md",
           "state": "draft",
@@ -181,6 +191,43 @@
           "specPath": "specs/slices/r7-loss-measurement.md",
           "state": "draft",
           "note": "1.4.x Track R wave 5 (docs/plan/v1.4x-loss-layers-plan.md 2 R7). The measurement; closes remote-desktop-plan B.4 M3's open item with the RTX-only baseline (R7-1). Depends on R2 and R4."
+        },
+        {
+          "id": "r2r5r6r7-plan-status-flip",
+          "module": "未指定模块",
+          "title": "r2r5r6r7-plan-status-flip",
+          "writes": [
+            "docs/plan/v1.4x-loss-layers-plan.md",
+            "tools/check_v14x_plan_status.py",
+            "tests/acceptance/v1-4x-r2r5r6r7-plan-status/acceptance.test.cjs"
+          ],
+          "specPath": "specs/slices/r2r5r6r7-plan-status-flip.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-writeset-session-isolation",
+          "module": "验收判据 / 写集归属",
+          "title": "写集归属判据 —— 别片的改动不是本片的越界（ADR-085）",
+          "writes": [
+            "specs/slices/v1-writeset-session-isolation.md",
+            "docs/adr/ADR-085-writeset-session-isolation.md",
+            "docs/adr/README.md",
+            "tests/acceptance/v1-writeset-session-isolation/acceptance.test.cjs",
+            "tests/acceptance/v5-writeset-acceptance/writeset-boundary.cjs",
+            "tests/acceptance/v5-writeset-acceptance/writeset-ownership.cjs",
+            "tools/fix_lost_characters.py",
+            "CHANGELOG.md",
+            "docs/zelto-defects-index.md",
+            "docs/zelto-defects-index.en.md",
+            "docs/zelto-bug-zd075-worktree-existence-predicate.md",
+            "docs/zelto-bug-zd076-artifact-evidence-trailer-only.md",
+            "docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md",
+            "tests/acceptance/v4-production-readiness/acceptance.test.cjs",
+            "docs/zelto-bug-zd078-rerun-action-mapped-to-resume.md"
+          ],
+          "specPath": "specs/slices/v1-writeset-session-isolation.md",
+          "state": "draft",
+          "note": "Maintenance slice for the acceptance write-set criterion. ADR-085: attribute a working-tree file by slice ownership (spec scope + version-plan writes + the plan file itself) instead of charging the whole working tree to every slice."
         }
       ],
       "integrationTestDir": "tests/acceptance/v1-4x-r1-redundancy/",
@@ -231,6 +278,52 @@
       "status": "delivered",
       "baseCommit": "6fb91168398c47306c9732ba5e6b48f7a01580b9",
       "tag": "plan-1796184654851/v8"
+    },
+    {
+      "version": "v9",
+      "dependsOn": [
+        "v8"
+      ],
+      "description": "1.4.x Track R wave 6（拥塞控制判据）：transport-cc 丢包率改在时间窗口上测量并指数平滑（RFC 8698 5.1.2），重叠 base_seq 区间只算一次；修 Goog-CC REMB 覆写后门与 DTLS app-data 能力判断两处相邻缺陷",
+      "slices": [
+        {
+          "id": "v1-bwe-loss-window",
+          "module": "拥塞控制 / BWE",
+          "title": "v1-bwe-loss-window",
+          "writes": [
+            "src/plugins/include/nimrtc/plugins/net_feedback.hpp",
+            "src/plugins/include/nimrtc/plugins/bwe.hpp",
+            "src/modules/net_feedback/include/nimrtc/net_feedback/net_feedback.hpp",
+            "src/modules/net_feedback/src/collector.cpp",
+            "src/modules/net_feedback/tests/test_net_feedback.cpp",
+            "src/modules/bwe/src/bwe.cpp",
+            "src/modules/bwe/src/bwe_plugin.cpp",
+            "src/modules/bwe/src/goog_cc_bwe.cpp",
+            "src/modules/bwe/tests/test_bwe.cpp",
+            "src/engine/src/transport_manager.cpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/src/engine_control.cpp",
+            "src/modules/dtls/include/nimrtc/dtls/dtls.hpp",
+            "src/modules/dtls/include/nimrtc/dtls/dtls_session_iface.hpp",
+            "src/modules/dtls/include/nimrtc/dtls/dtls_wolfssl_session.hpp",
+            "tests/test_engine_control_channel.cpp",
+            "tests/acceptance/v1-bwe-loss-window/acceptance.test.cjs",
+            "CHANGELOG.md",
+            "docs/adr/ADR-018-bandwidth-signal-policy.md",
+            "specs/slices/v1-bwe-loss-window.md",
+            "tests/test_engine_qoe.cpp",
+            "tests/bench/bench_saturation.cpp",
+            "tools/benchmark_saturation.py",
+            "tools/README.md",
+            "tools/fix_lost_characters.py"
+          ],
+          "specPath": "specs/slices/v1-bwe-loss-window.md",
+          "state": "delivered"
+        }
+      ],
+      "integrationTestDir": "tests/version/v9",
+      "status": "integrated",
+      "baseCommit": "42fd1a2e9bc645625b43f50a0974fe7d611ed498"
     }
   ],
   "status": "confirmed",

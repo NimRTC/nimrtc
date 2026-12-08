@@ -122,6 +122,31 @@ REPAIRS = {
         ("判据 8：必须有\ufffd\ufffd帧请求的适配器".encode("utf-8"),
          "判据 8：必须有视频帧请求的适配器".encode("utf-8")),
     ],
+    "specs/slices/v1-bwe-loss-window.md": [
+        # "任何不产<X>窗口化比率的调用方" -- a caller that does not
+        # *produce* a windowed loss rate.  The repo's own wording for
+        # this shape is "不产出" (see `docs/plan/post-v1.4-gap-inventory.md`:
+        # "不产出像..."), and the sentence continues "的调用方（自定义
+        # `INetFeedback` 实现、单元测试直接构造 `BweFeedback`）都走原路径" --
+        # i.e. callers that never compute the windowed ratio.
+        #
+        # The pattern is anchored on "任何不产" so the bare "产出" cannot
+        # match elsewhere: the repair refuses to guess.
+        ("任何不产\ufffd\ufffd窗口化比率".encode("utf-8"),
+         "任何不产出窗口化比率".encode("utf-8")),
+    ],
+    "tests/acceptance/v5-writeset-acceptance/writeset-ownership.cjs": [
+        # "共同<X>治理动作" -- the slices that changed the plan *jointly*
+        # perform one governance action, so none of them may be judged
+        # out-of-bounds for it.  The source wording is ADR-085
+        # ("改计划**就是**治理动作") and this same file says it at
+        # line 274; here the adjective is "共同的" (a shared action).
+        #
+        # Anchored on "共同" -- the bare "治理动作" occurs at line 274 too,
+        # so an unanchored pattern would be ambiguous.
+        ("共同\ufffd\ufffd治理动作".encode("utf-8"),
+         "共同的治理动作".encode("utf-8")),
+    ],
     "tests/test_engine_video_params.cpp": [
         # "RFC 8692 <X>3 defines three values" -- RFC 8692 section 3
         # ("Content Hints") is where the three values are defined.

@@ -46,6 +46,9 @@
 'use strict';
 
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const own = require('./writeset-ownership.cjs');
 
 // ---------------------------------------------------------------------------
 // 写集定义（来自各片规格的「范围」，与现状验收的允许清单一致）
@@ -167,6 +170,126 @@ function sliceTrailerIds(body) {
         if (id) ids.push(id);
     }
     return [...new Set(ids)];
+}
+
+/**
+ * 列出仓库里**有规格文件**的切片 id —— 归属索引的来源。
+ *
+ * 规格是「本片改哪些地方」的**权威声明**（写集判据与它同一口径），
+ * 所以归属判据从规格的「范围」小节解析，而不是另维护一份清单。
+ *
+ * ## 切片 id 与验收目录名不一定同名
+ *
+ * 归属索引要覆盖**所有**有规格的切片，不只是「验收目录名 == 规格名」
+ * 的那批。Track R 就是反例：
+ *
+ *   | 规格 | 验收目录 | 版本计划里的 id |
+ *   |---|---|---|
+ *   | `r4-simulcast-negotiation.md` | `v1-4x-r4-simulcast/` | `r4-simulcast-negotiation` |
+ *   | `r1-redundancy-seam.md` | `v1-4x-r1-redundancy/` | `r1-redundancy-seam` |
+ *
+ * 只按「目录名 == 规格名」取，Track R 的 9 个切片**一个都进不了索引**
+ * —— 而它们的规格里写着 `src/modules/sdp/**`、`src/modules/redundancy/**`
+ * 这些写集。于是那些路径成了「无人认领」，照旧计入**每一个**切片。
+ *
+ * ## 三条来源并起来
+ *
+ *   1. 验收目录名 == 规格名（绝大多数切片）；
+ *   2. `versions/plan-*.json` 里的 slice id（带 `specPath` 的）；
+ *   3. 规格正文里**点名了某个验收目录**的那一片 —— 兜底。
+ *
+ * ## 为什么第 3 条不能扫「所有规格文件」
+ *
+ * 仓库里有一批 **v0 基线片**（`v0-src-modules` / `v0-tests` / `v0-tools`
+ * …），它们的「范围」是**兜底的通配**：
+ *
+ *   - `v0-src-modules.md` —— 整个 `src/modules` 树
+ *   - `v0-tests.md` —— 整个 `tests` 树
+ *   - `v0-tools.md` —— 整个 `tools` 树
+ *
+ * 它们的验收标准只有一句「现有代码不变」，是**基线快照**，不是在做
+ * 活的切片。把它们放进索引，它们会认领**整个仓库** —— 于是归属过滤
+ * 变成「什么都不算越界」，判据被彻底掏空。
+ *
+ * 所以第 3 条只在「规格正文点名了某个验收目录」时才收 —— 那说明这片
+ * **真的在做**（它在跑验收）。v0 基线片没有验收目录，也不点名任何
+ * 目录，自然被排除。
+ *
+ * 三者都取**并集**：多认一个切片只是多一个认领者，不会把真越界放过
+ * （归属过滤只剔「明确属于别片」的文件）。
+ *
+ * @param {string} root 仓库根目录
+ * @returns {string[]} 切片 id（已排序）
+ */
+function sliceIdsWithSpecs(root) {
+    const acceptanceDir = path.join(root, 'tests', 'acceptance');
+    const specDir = path.join(root, 'specs', 'slices');
+    if (!fs.existsSync(specDir)) return [];
+
+    const out = new Set();
+
+    // 来源 1：验收目录名 == 规格名。
+    if (fs.existsSync(acceptanceDir)) {
+        for (const name of fs.readdirSync(acceptanceDir)) {
+            if (!fs.existsSync(path.join(acceptanceDir, name, 'acceptance.test.cjs'))) continue;
+            if (!fs.existsSync(path.join(specDir, `${name}.md`))) continue;
+            out.add(name);
+        }
+    }
+
+    // 来源 2：版本计划里的 slice id（带 specPath 的）。
+    const versionsDir = path.join(root, 'versions');
+    if (fs.existsSync(versionsDir)) {
+        for (const name of fs.readdirSync(versionsDir)) {
+            if (!/^plan-.*\.json$/.test(name)) continue;
+            let plan;
+            try {
+                plan = JSON.parse(fs.readFileSync(path.join(versionsDir, name), 'utf8'));
+            } catch {
+                continue;
+            }
+            for (const version of plan.versions || []) {
+                for (const slice of version.slices || []) {
+                    if (!slice || !slice.id) continue;
+                    const specPath = slice.specPath || `specs/slices/${slice.id}.md`;
+                    if (fs.existsSync(path.join(root, specPath))) out.add(slice.id);
+                }
+            }
+        }
+    }
+
+    // 来源 3：规格正文里点名了某个验收目录的那一片 —— 兜底。
+    //
+    // 只收「点了验收目录」的：v0 基线片（`v0-src-modules` / `v0-tests` /
+    // `v0-tools` …）的「范围」是兜底通配（`src/modules/**` / `tests/**` /
+    // `tools/**`），收进来等于认领整个仓库，判据就被掏空了。
+    for (const name of fs.readdirSync(specDir)) {
+        if (!name.endsWith('.md')) continue;
+        const specPath = path.join(specDir, name);
+        let text;
+        try {
+            text = fs.readFileSync(specPath, 'utf8');
+        } catch {
+            continue;
+        }
+        const id = name.replace(/\.md$/, '');
+        // 规格自己的标题（`# Slice: <id>`）—— 标题可能与文件名不同。
+        const title = /^#\s*Slice:\s*(\S+)\s*$/m.exec(text);
+        const sliceId = title ? title[1] : id;
+        // 正文里点名了哪个验收目录？
+        const dirs = new Set();
+        for (const m of text.matchAll(/tests\/acceptance\/([A-Za-z0-9._-]+)/g)) {
+            dirs.add(m[1]);
+        }
+        for (const d of dirs) {
+            if (fs.existsSync(path.join(acceptanceDir, d, 'acceptance.test.cjs'))) {
+                out.add(sliceId);
+                break;
+            }
+        }
+    }
+
+    return [...out].sort();
 }
 
 /**
@@ -387,11 +510,14 @@ function sliceAncestors(root, commit) {
  * @param {string|null} opts.baseCommit 基点 commit（本片记录的 baseCommit；缺省按
  *                                    feat(<id>): slice approved 提交的父提交推导）
  * @param {string}   opts.headRef 终点 ref，默认 HEAD
+ * @param {string[]} [opts.ownAllow] 本片自己的 allow 清单。给了它，本片的
+ *        文件就**永远**算本片的（不被兄弟片抢走）—— 归属过滤因此
+ *        **不放宽**本片自己的越界检查。
  * @returns {{ changed: string[], sliceCommits: string[], boundary: string|null,
  *             base: string|null, committed: string[], workingTree: string[],
  *             untracked: string[] }}
  */
-function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD' }) {
+function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD', ownAllow = null }) {
     // 来源 2：本片自己的提交 → 先按签收边界过滤，再逐提交算差异。
     const { base, commits } = findSliceCommits({ root, sliceId, baseCommit, headRef });
     const boundary = sliceBoundaryCommit(root, sliceId, headRef);
@@ -442,7 +568,27 @@ function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD
 
     const isSubmoduleLink = (p) => submodulePaths.has(p);
 
-    const changed = [...new Set([...committed, ...workingTree, ...untracked])]
+    // ── 归属过滤：别片的改动不是本片的改动 ─────────────────────────
+    //
+    // 来源 1（工作区差异）与来源 3（未跟踪文件）读的是**整个仓库的工作区**。
+    // 第二个 agent 在同一个工作区里干活时，它未提交的文件会落进**每一个**
+    // 切片的改动清单 → 落在写集外 → **越界** → 假红。
+    //
+    // 归属判据把「明确属于别的片」的文件从本片的清单里剔掉。**只有**明确
+    // 属于别的片、且本片没认领的文件才剔；没人认领的文件**照旧计入**
+    // —— 真越界必须继续被拦下（越界检查的强度不变）。
+    //
+    // 详见 `writeset-ownership.cjs` 的注释。
+    const ownership = own.buildOwnershipIndex(root, sliceIdsWithSpecs(root));
+    // 版本计划文件不在任何切片的 `writes` 里 —— 单独认领（按「哪一片的
+    // 条目变了」判）。少了这一步，计划文件就是「无人认领」→ 照旧计入
+    // **每一个**切片 → 每个切片都因它判红。
+    own.claimPlanFiles(root, ownership);
+    const sessionFiles = [...new Set([...workingTree, ...untracked])]
+        .filter((p) => !isSubmoduleLink(p));
+    const attributed = own.attributeToSlice(sessionFiles, sliceId, ownership, ownAllow);
+
+    const changed = [...new Set([...committed, ...attributed.kept])]
         .filter((p) => !isSubmoduleLink(p))
         .sort();
     return {
@@ -451,8 +597,8 @@ function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD
         boundary,
         base,
         committed: [...committed].filter((p) => !isSubmoduleLink(p)).sort(),
-        workingTree: [...workingTree].filter((p) => !isSubmoduleLink(p)).sort(),
-        untracked: [...untracked].filter((p) => !isSubmoduleLink(p)).sort(),
+        workingTree: attributed.kept.filter((p) => workingTree.has(p)).sort(),
+        untracked: attributed.kept.filter((p) => untracked.has(p)).sort(),
     };
 }
 
@@ -539,7 +685,11 @@ function trackedOnTree(root, paths) {
 function evaluateSliceWriteSet({ root, sliceId, baseCommit = null, headRef = 'HEAD' }) {
     const spec = WRITE_SETS[sliceId];
     if (!spec) throw new Error(`evaluateSliceWriteSet: unknown sliceId '${sliceId}'`);
-    const { changed, sliceCommits } = collectSliceChanges({ root, sliceId, baseCommit, headRef });
+    // 本片的 allow 清单同时作为**归属**的一部分传下去：本片的文件永远算
+    // 本片的（不被兄弟片抢走），归属过滤因此不放宽本片自己的越界检查。
+    const { changed, sliceCommits } = collectSliceChanges({
+        root, sliceId, baseCommit, headRef, ownAllow: spec.allow,
+    });
 
     // 第 1 条：越界检查（改动是否落在写集内）
     // 第 2 条：产物检查 —— 状态判据（`git ls-files`），与提交历史无关
@@ -576,4 +726,5 @@ module.exports = {
     isSliceMarker,
     isAggregateCommit,
     sliceTrailerIds,
+    sliceIdsWithSpecs,
 };

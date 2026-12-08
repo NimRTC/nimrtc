@@ -6,10 +6,14 @@
  *
  * - **AIMD** (Additive Increase / Multiplicative Decrease):
  *   - No loss: increase bitrate by `increase_bps` per second
- *   - Loss event (RFC 8698 §5.1): one multiplicative decrease per loss event,
- *     triggered on the rising edge of the loss rate crossing the 2% threshold
- *     — *not* on every feedback with loss>0 (avoids geometric decay under
- *     persistent loss; P1#7).
+ *   - Loss event (RFC 5348 §5.2): one multiplicative decrease per loss
+ *     event, triggered on the rising edge of the loss rate crossing the
+ *     2% threshold — *not* on every feedback with loss>0 (avoids
+ *     geometric decay under persistent loss; P1#7).
+ *   - The ratio the threshold is compared against is the **windowed** one
+ *     (RFC 8698 §5.1.2: measured over an observation window, LOGWIN, and
+ *     exponentially smoothed, ALPHA).  The per-feedback ratio is the raw
+ *     observation and is used only when no windowed ratio is available.
  *   - Cooldown (500 ms) before resuming additive increase.
  *
  * - **REMB passthrough**: if receiver reports higher bandwidth, adopt it
@@ -41,6 +45,7 @@
 #include <nimrtc/core/log.hpp>
 
 #include "arrival_trend.hpp"
+#include "loss_criterion.hpp"
 
 namespace nimrtc::bwe {
 
@@ -144,22 +149,51 @@ struct Bwe::Impl {
     // happened.
     bool raised_this_report_ = false;
 
-    // Loss history (for trend detection)
-    double last_loss_rate_ = 0.0;
+    // The receiver's opinion, held while the `change_interval` bound
+    // forbids adopting it.
+    //
+    // A REMB is the receiver's estimate of the **maximum** bitrate the
+    // path currently sustains (ADR-018 Decision 3): it is a hint about
+    // capacity, not an observation of the current state.  Two things
+    // follow from that:
+    //
+    // * It may raise the estimate and may never lower it — so it is
+    //   compared against **both** the smoothed value and the current
+    //   target before it is adopted.
+    // * It is a **raise**, and `change_interval` bounds the interval
+    //   between two consecutive bitrate changes of *any* kind.  A REMB
+    //   that arrives too soon after the last change is therefore
+    //   **deferred**, not discarded: the receiver's opinion does not
+    //   expire because the estimator was busy, and dropping it would
+    //   make the estimator ignore the receiver until the peer happened
+    //   to send another one.
+    //
+    // Zero means "no opinion pending" — a REMB of zero is below the
+    // floor and is clamped to `min_bitrate_bps` anyway, so the zero
+    // carries no information.
+    std::uint32_t pending_remb_bps_ = 0;
 
-    // Loss-event detection (RFC 8698 §5.1 — AIMD applies the multiplicative
-    // decrease *once per loss event*, not once per feedback with loss>0).
-    // A "loss event" is the rising-edge transition from no-loss (loss_rate
-    // below the 2% threshold) to lossy (loss_rate above the threshold).
-    // We latch `loss_event_pending_` on that rising edge and clear it once
-    // the decrease has fired or the network returns to clean.
+    // The loss criterion (the threshold, the resolution rule and the
+    // edge trigger's memory).
+    //
+    // It lives in `loss_criterion.hpp` because the Goog-CC front-end
+    // must judge exactly the same thing: a front-end is a *choice* the
+    // host makes, and switching between them must not change what the
+    // estimator believes about the link.
+    //
+    // Loss-event detection (RFC 5348 §5.2 — AIMD applies the
+    // multiplicative decrease *once per loss event*, not once per
+    // feedback with loss>0).  A "loss event" is the rising-edge
+    // transition from clean to lossy.  We latch `loss_event_pending_`
+    // on that rising edge and clear it once the decrease has fired or
+    // the network returns to clean.
     //
     // Without this latch the original code applied the multiplicative
     // decrease on every RTCP feedback that reported loss>0; persistent
     // loss would drop the rate geometrically to zero.  With the latch the
     // decrease fires exactly once per observed congestion event and the
     // increase phase resumes after the cooldown.
-    static constexpr double kLossEventThreshold = 0.02;
+    detail::LossCriterion loss_criterion_;
     bool loss_event_pending_ = false;
 
     enum class State {
@@ -215,7 +249,7 @@ struct Bwe::Impl {
     /// crossing, and each one halved the rate.  At a transport-cc
     /// cadence of 100 ms that is five halvings per second: the estimate
     /// reached the floor in one second, and the "one decrease per loss
-    /// event" rule (RFC 8698 §5.1) did not bound it, because every
+    /// event" rule (RFC 5348 §5.2) did not bound it, because every
     /// crossing *was* a new event.
     ///
     /// The interval check makes the rate of change of the target
@@ -239,13 +273,30 @@ struct Bwe::Impl {
         raised_this_report_ = false;
 
         // ---- Loss event detection (P1#7 fix) --------------------------------
+        //
         // Edge-triggered: a "loss event" fires when the loss rate crosses the
         // threshold from below.  Subsequent feedback samples at the same or
         // higher loss rate do NOT retrigger the decrease — only one
-        // multiplicative decrease per event (RFC 8698 §5.1).
-        const bool was_no_loss = (last_loss_rate_ < kLossEventThreshold);
-        const bool is_loss_now = (feedback.loss_rate >= kLossEventThreshold);
-        if (was_no_loss && is_loss_now) {
+        // multiplicative decrease per event (RFC 5348 §5.2 — TFRC's loss
+        // event, whose stated reason is that "TCP ... typically only
+        // performs one halving of the congestion window during any single
+        // RTT").
+        //
+        // The criterion itself lives in `loss_criterion.hpp`, because the
+        // Goog-CC front-end must judge exactly the same thing: a
+        // front-end is a choice the host makes, and switching between
+        // them must not change what the estimator believes about the
+        // link.  It judges the **windowed** ratio (RFC 8698 §5.1.2:
+        // measured over an observation window, LOGWIN, and exponentially
+        // smoothed, ALPHA) when the feedback carries it, and it adds the
+        // condition that gives the criterion its resolution back — the
+        // loss must be more than a single packet.
+        const detail::LossCriterion::Verdict loss_verdict =
+            loss_criterion_.judge(feedback);
+        const double judged_loss_rate = loss_verdict.rate;
+        const bool is_loss_now = loss_verdict.lossy;
+
+        if (loss_verdict.rising_edge) {
             loss_event_pending_ = true;
         }
 
@@ -273,7 +324,7 @@ struct Bwe::Impl {
         }
         // Clear the latch on a clean (sub-low) feedback so a future loss
         // event retriggers the decrease path.
-        if (!is_loss_now && last_loss_rate_ >= kLossEventThreshold) {
+        if (loss_verdict.falling_edge) {
             loss_event_pending_ = false;
         }
 
@@ -321,6 +372,29 @@ struct Bwe::Impl {
         // The guard is therefore the link itself: a REMB is only adopted
         // on a report that said there was **no** loss.  While the link is
         // still lossy, the multiplicative decrease owns the rate.
+        //
+        // ---- And the raise is a *change*, so it observes the interval ------
+        //
+        // The REMB override is a **raise**, and `change_interval` is
+        // documented as "the minimum interval between two consecutive
+        // bitrate changes" — *any* change.  The override did not consult
+        // it: the branch above fired on every clean report that carried
+        // a REMB, and every one of them moved the target to the
+        // receiver's number.  A peer that sends REMB every 50 ms therefore
+        // moved the target 20 times per second, and the bound that had
+        // just been added to the *loss* path was worth nothing on the
+        // *raise* path.
+        //
+        // The consequence is the same shape as the loss path's: the
+        // decrease was bounded, the raise was not, so the estimate
+        // oscillated at the receiver's cadence with the
+        // `change_interval` doing nothing.  And a REMB that is *not*
+        // adopted is not a REMB that is forgotten: the receiver's
+        // opinion is still valid, so the deferred REMB is **latched** and
+        // applied as soon as the interval has passed.  Dropping it would
+        // make the estimator ignore the receiver for the rest of the
+        // report interval; latching it keeps the receiver's opinion
+        // without letting it bypass the bound.
         if (feedback.remb_bps.has_value() && !loss_event_pending_ &&
             !delay_overuse && !is_loss_now) {
             std::uint32_t remb = *feedback.remb_bps;
@@ -329,16 +403,49 @@ struct Bwe::Impl {
             if (remb > config_.max_bitrate_bps) remb = config_.max_bitrate_bps;
             if (remb < config_.min_bitrate_bps) remb = config_.min_bitrate_bps;
 
-            // If REMB suggests we should go higher, adopt it.
-            if (remb > smoothed_bps_) {
-                current_bps_  = remb;
-                last_reason_  = plugins::BweEstimate::Reason::REMBOverride;
-                raised_this_report_ = true;
-                // The target jumped: the send spacing follows it, so the
-                // arrival-trend baseline describes a different operating
-                // point now.
-                arrival_trend_.invalidate();
-                bwe_debug("BWE: REMB override: %u bps", remb);
+            // Remember the receiver's opinion.  It is kept even when it
+            // cannot be adopted yet, because "the interval has not
+            // passed" is not "the receiver is wrong" — and a REMB that
+            // is dropped is a REMB the estimator will not see again
+            // until the peer sends another one.
+            pending_remb_bps_ = remb;
+
+            // If REMB suggests we should go higher, adopt it — subject
+            // to the same interval bound as every other change.
+            //
+            // The candidate must clear **both** the smoothed value and
+            // the current target.  `smoothed_bps_` alone was not
+            // enough: the smoothed value is an exponentially weighted
+            // average that trails the current target, so after a
+            // multiplicative decrease the smoothed value was still
+            // *above* the target, and a REMB between the two passed the
+            // `remb > smoothed_bps_` test — the override then set the
+            // target to a number **below** the target the decrease had
+            // just installed.  A "raise" that lowers the target is not a
+            // raise, and it undid the congestion response it was
+            // supposed to respect.
+            if (remb > smoothed_bps_ && remb > current_bps_) {
+                if (may_change(feedback.timestamp)) {
+                    current_bps_  = remb;
+                    last_reason_  = plugins::BweEstimate::Reason::REMBOverride;
+                    raised_this_report_ = true;
+                    // The target jumped: the send spacing follows it, so the
+                    // arrival-trend baseline describes a different operating
+                    // point now.
+                    arrival_trend_.invalidate();
+                    // A raise is a change: it starts the interval that
+                    // bounds the next one, and it is the end of the
+                    // probe's run (the probe's elapsed time is measured
+                    // against this clock, so a REMB raise consumes the
+                    // probe time rather than letting the additive
+                    // increase claim it on top).
+                    last_change_time_ = feedback.timestamp;
+                    last_probe_time_   = feedback.timestamp;
+                    pending_remb_bps_  = 0;
+                    bwe_debug("BWE: REMB override: %u bps", remb);
+                }
+                // Otherwise the raise is deferred, not dropped: the
+                // latch above holds it until the interval has passed.
             }
         }
 
@@ -363,8 +470,8 @@ struct Bwe::Impl {
             if (current_bps_ != before) {
                 bwe_debug("BWE: loss event (rate %.1f%%, was %.1f%%), "
                          "decreased to %u bps",
-                         feedback.loss_rate * 100.0,
-                         last_loss_rate_ * 100.0, current_bps_);
+                         judged_loss_rate * 100.0,
+                         loss_verdict.previous_rate * 100.0, current_bps_);
             }
             // One decrease per loss event — clear the latch so a second
             // feedback at the same loss rate does not decrease again.
@@ -494,13 +601,48 @@ struct Bwe::Impl {
             }
         }
 
+        // ---- The deferred REMB --------------------------------------------
+        //
+        // A REMB that arrived too soon after the last change was **held**
+        // rather than dropped (see the REMB block above).  It is applied
+        // here, once the interval has passed.
+        //
+        // It is applied *after* the loss and delay paths on purpose: the
+        // link's own signals decide the rate first, and the receiver's
+        // opinion is adopted on top of that.  A REMB that was held while
+        // the link was congested is therefore applied on a clean report
+        // — and if the link is *still* congested on this report, the
+        // pending opinion is dropped, because the receiver's estimate
+        // was made against a path that has since changed.
+        if (pending_remb_bps_ > 0 && !is_loss_now && !delay_overuse &&
+            may_change(feedback.timestamp)) {
+            const std::uint32_t remb = pending_remb_bps_;
+            if (remb > smoothed_bps_ && remb > current_bps_) {
+                current_bps_  = remb;
+                last_reason_  = plugins::BweEstimate::Reason::REMBOverride;
+                raised_this_report_ = true;
+                arrival_trend_.invalidate();
+                last_change_time_ = feedback.timestamp;
+                last_probe_time_   = feedback.timestamp;
+                bwe_debug("BWE: REMB override (deferred): %u bps", remb);
+            }
+            pending_remb_bps_ = 0;
+        } else if (is_loss_now || delay_overuse) {
+            // The link is congested: the receiver's opinion was made
+            // against a path we have since changed, so it does not carry
+            // over.
+            pending_remb_bps_ = 0;
+        }
+
         // ---- Smoothing ---------------------------------------------------
         smoothed_bps_ = static_cast<std::uint32_t>(
             config_.smoothing_alpha * current_bps_ +
             (1.0 - config_.smoothing_alpha) * smoothed_bps_);
 
         last_update_time_ = feedback.timestamp;
-        last_loss_rate_   = feedback.loss_rate;
+        // The criterion remembers the verdict (the edge trigger's
+        // memory and the ratio it judged on); there is nothing else to
+        // store here.
     }
 
     plugins::BweEstimate estimate() const {
@@ -536,12 +678,13 @@ struct Bwe::Impl {
         last_update_time_ = std::nullopt;
         last_change_time_ = std::nullopt;
         last_probe_time_ = std::nullopt;
-        last_loss_rate_ = 0.0;
+        loss_criterion_.reset();
         loss_event_pending_ = false;
         state_ = State::kIncrease;
         decrease_start_ = std::nullopt;
         last_reason_ = plugins::BweEstimate::Reason::Initial;
         raised_this_report_ = false;
+        pending_remb_bps_ = 0;
         arrival_trend_.reset();
     }
 };

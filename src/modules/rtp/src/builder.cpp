@@ -60,6 +60,153 @@ inline void serialise_report_block(std::uint8_t* p, const ReportBlock& rb) {
     write_be32(p + 20, rb.delay_since_last_sr);
 }
 
+// ---------------------------------------------------------------------------
+// The composed extension block
+// ---------------------------------------------------------------------------
+//
+// RFC 8285 §4.1.2: "A stream MUST contain only one-byte headers or only
+// two-byte headers" -- so the abs-send-time element and the
+// rtp-stream-id element cannot use different forms in one packet.  They
+// have to share a profile.
+//
+// The one-byte form is preferred (RFC 8285 §4.1.2: "Transmitters SHOULD
+// NOT use the two-byte header form when all extensions are small enough
+// for the one-byte header form"), and it is used whenever every element
+// fits it: the element id must be 1..14 and the element data 1..16
+// bytes (RFC 8285 §4.2).  The two-byte form (RFC 8285 §4.3) is the
+// fallback, for a negotiated id above 14.
+//
+// The two forms' element headers:
+//
+//   one-byte:  [ (id << 4) | (len - 1) ][ len bytes of data ]
+//              RFC 8285 §4.2: the 4-bit length is "the number, minus
+//              one, of data bytes", so a 0 length field means ONE
+//              byte of data follows and a 15 means sixteen.
+//   two-byte:  [ id ][ len ][ len bytes of data ]
+//              RFC 8285 §4.3: the 8-bit length is the data length
+//              itself, and zero means no data follows.
+//
+// Padding: RFC 8285 §4.1 -- "In both forms, padding bytes have the
+// value of 0 (zero) ... A padding byte does not supply the ID of an
+// element, nor does it supply the length field.  When a padding byte
+// is found, it is ignored, and the parser moves on to interpreting the
+// next byte."  So a pad is ONE byte in either form, and the block is
+// padded up to a 32-bit boundary with such bytes.
+
+enum class ExtForm {
+    kRaw,      ///< a caller-supplied block, used verbatim
+    kOneByte,  ///< the RFC 8285 §4.2 form (profile 0xBEDE)
+    kTwoByte,  ///< the RFC 8285 §4.3 form (profile 0x1000)
+};
+
+/** One element of the composed block. */
+struct ExtElement {
+    std::uint16_t id = 0;
+    const std::uint8_t* data = nullptr;
+    std::size_t len = 0;
+};
+
+/** The extension block a builder will emit. */
+struct ExtLayout {
+    /** Whether there is an extension block at all. */
+    bool present = false;
+
+    /** The form the block uses. */
+    ExtForm form = ExtForm::kRaw;
+
+    /** The elements (at most two: abs-send-time and the stream id). */
+    ExtElement elements[2];
+    std::size_t element_count = 0;
+
+    /** The raw block (the `kRaw` form only). */
+    std::uint16_t raw_profile = 0;
+    core::ByteSpan raw_data{};
+
+    /** The element bytes, before padding. */
+    std::size_t data_bytes = 0;
+
+    /** The element bytes, padded up to a 32-bit boundary. */
+    std::size_t block_bytes = 0;
+};
+
+/** Round `n` up to the next 32-bit boundary. */
+inline std::size_t round_up_4(std::size_t n) noexcept {
+    return (n + 3u) & ~static_cast<std::size_t>(3u);
+}
+
+/** Compute the block the builder's current state describes.
+ *
+ *  The three extension sources are mutually exclusive except for the
+ *  abs-send-time / stream-id pair: `set_extension()` supplies the whole
+ *  block verbatim (so there is no room beside it), while
+ *  `set_abs_send_time()` and `set_rtp_stream_id()` contribute *elements*
+ *  to a composed block.
+ *
+ *  @param ast_data  The caller's 3-byte abs-send-time value.  It is
+ *                  passed as a pointer (not a value) because the layout
+ *                  refers to it, and the caller's buffer has to outlive
+ *                  the layout. */
+ExtLayout build_ext_layout(bool has_raw,
+                           std::uint16_t raw_profile,
+                           core::ByteSpan raw_data,
+                           bool has_ast,
+                           std::uint16_t ast_id,
+                           const std::uint8_t* ast_data,
+                           bool has_rid,
+                           std::uint16_t rid_id,
+                           const char* rid_data,
+                           std::size_t rid_len) {
+    ExtLayout out;
+
+    // The raw block IS the block: the caller supplied the bytes, so
+    // there is no room for a composed element beside it.
+    if (has_raw) {
+        out.present     = true;
+        out.form        = ExtForm::kRaw;
+        out.raw_profile = raw_profile;
+        out.raw_data    = raw_data;
+        out.data_bytes  = raw_data.size();
+        out.block_bytes = round_up_4(out.data_bytes);
+        return out;
+    }
+
+    // The abs-send-time element: 3 bytes of 24-bit send instant
+    // (RFC 8285 §4.2's length-3 element).
+    if (has_ast) {
+        out.elements[out.element_count++] =
+            ExtElement{ast_id, ast_data, 3u};
+    }
+
+    // The RTP Stream Identifier element (RFC 8852 §3.3): the rid
+    // itself, ASCII encoded and not null terminated.
+    if (has_rid) {
+        out.elements[out.element_count++] = ExtElement{
+            rid_id, reinterpret_cast<const std::uint8_t*>(rid_data), rid_len};
+    }
+
+    if (out.element_count == 0) return out;
+
+    // The profile every element has to share.  The one-byte form is
+    // used when every element fits it; otherwise the two-byte form,
+    // which carries ids 1..255 and data lengths 0..255.
+    bool one_byte = true;
+    for (std::size_t i = 0; i < out.element_count; ++i) {
+        const ExtElement& e = out.elements[i];
+        if (e.id < 1 || e.id > kExtProfileOneByteMaxId) { one_byte = false; break; }
+        if (e.len < 1 || e.len > 16) { one_byte = false; break; }
+    }
+    out.form = one_byte ? ExtForm::kOneByte : ExtForm::kTwoByte;
+
+    const std::size_t header_bytes = (out.form == ExtForm::kOneByte) ? 1u : 2u;
+    for (std::size_t i = 0; i < out.element_count; ++i) {
+        out.data_bytes += header_bytes + out.elements[i].len;
+    }
+    out.block_bytes = round_up_4(out.data_bytes);
+
+    out.present = true;
+    return out;
+}
+
 } // anonymous namespace
 
 // ---------------------------------------------------------------------------
@@ -102,6 +249,11 @@ PacketBuilder& PacketBuilder::set_extension(std::uint16_t type, core::ByteSpan d
     extension_->data = data;
     abs_send_time_ = std::nullopt;  // disambiguate: explicit extension wins
     abs_send_time_id_ = 1;
+    // A raw extension *is* the whole block, so the composed elements
+    // cannot ride alongside it: the caller supplied the bytes, and
+    // there is no room left for an element the caller did not ask for.
+    rid_len_ = 0;
+    rid_id_  = 0;
     return *this;
 }
 
@@ -118,10 +270,53 @@ PacketBuilder& PacketBuilder::set_abs_send_time(AbsSendTime t,
     return *this;
 }
 
+PacketBuilder& PacketBuilder::set_rtp_stream_id(std::string_view rid,
+                                                 std::uint16_t id) noexcept {
+    // An empty rid or a zero id means "no stream id": the element is
+    // absent, and the packet carries whatever else was set.  (A zero id
+    // is not a legal extension id — RFC 8285 §4.1 reserves id 0 for
+    // padding — so it cannot mean "id 0".)
+    if (rid.empty() || id == 0) {
+        rid_len_ = 0;
+        rid_id_  = 0;
+        return *this;
+    }
+
+    // RFC 8285 §4.2: the one-byte header form carries at most 16 bytes
+    // of element data.  A longer rid cannot ride in that form, so it is
+    // truncated to the form's limit rather than emitted malformed: the
+    // two-byte form *could* carry it, but the block's profile is decided
+    // by the *other* elements too (RFC 8285 §4.1.2 forbids mixing the
+    // forms in one packet), so a rid that does not fit the one-byte form
+    // would force the whole block into the two-byte form — including the
+    // abs-send-time element, whose id Chrome has used for years.
+    //
+    // The truncation is a *defensive* measure: RFC 8851 §10's grammar
+    // (`1*(alpha-numeric / "-" / "_")`) already caps a conforming
+    // rid-id at what fits, so a longer value is a caller error and the
+    // engine never produces one.
+    const std::size_t n =
+        (rid.size() < kRtpStreamIdMaxLen) ? rid.size() : kRtpStreamIdMaxLen;
+    for (std::size_t i = 0; i < n; ++i) {
+        rid_[i] = rid[i];
+    }
+    rid_len_ = n;
+    rid_id_  = id;
+
+    // A raw extension is the whole block, so it cannot coexist with the
+    // composed elements — the same disambiguation `set_abs_send_time`
+    // does.  The *stream id* wins here because it is the element that
+    // RFC 8853 §5.5 makes mandatory for simulcast.
+    extension_ = std::nullopt;
+    return *this;
+}
+
 PacketBuilder& PacketBuilder::clear_extension() noexcept {
     extension_     = std::nullopt;
     abs_send_time_ = std::nullopt;
     abs_send_time_id_ = 1;
+    rid_len_ = 0;
+    rid_id_  = 0;
     return *this;
 }
 
@@ -141,22 +336,51 @@ std::size_t PacketBuilder::compute_size() const noexcept {
     // CSRC list
     size += csrc_.size() * 4;
 
-    // Extension header (4 bytes) + extension data (rounded up to 4-byte boundary).
-    // abs-send-time is emitted as a one-byte-form element (RFC 5285 §4.2,
-    // profile = 0xBEDE) with local id 1 and 3 data bytes = 4 bytes total
-    // (already 4-aligned, so no extra padding).
-    // When the negotiated id exceeds 14 the RFC 8285 two-byte form is used
-    // instead: id byte + length byte + 3 data bytes = 5 bytes, padded to
-    // 8 bytes with RFC 8285 padding elements (id = 0).
-    if (extension_.has_value() || abs_send_time_.has_value()) {
+    // Extension header (4 bytes: profile + length) + the extension
+    // block, padded up to a 32-bit boundary.
+    //
+    // The block's *content* depends on which elements the builder holds:
+    //
+    //   * a raw block (the caller supplied the bytes) — used verbatim,
+    //     padded to the boundary;
+    //   * the abs-send-time element alone (RFC 8285 §4.2 one-byte form:
+    //     1 header byte + 3 data bytes = 4 bytes, already 4-aligned);
+    //   * the abs-send-time element *and* the rtp-stream-id element —
+    //     one composed block, because RFC 8285 §4.1.2 forbids mixing
+    //     the one-byte and the two-byte header form in one packet;
+    //   * the rtp-stream-id element alone.
+    //
+    // The two-byte form's element header is 2 bytes (RFC 8285 §4.3),
+    // which is why a two-byte block is generally *not* the same size as
+    // the one-byte one — the layout is computed once, here, and reused
+    // by build_into().
+    // The abs-send-time element: 3 bytes of 24-bit send instant
+    // (RFC 8285 §4.2's length-3 element).  The bytes live in this
+    // function's frame, so the layout's pointer to them stays valid for
+    // as long as the layout is used.
+    const std::uint32_t ast24 =
+        (abs_send_time_.has_value() ? abs_send_time_->send_time_24mhz : 0u) &
+        0x00FFFFFFu;
+    const std::uint8_t ast_bytes[3] = {
+        static_cast<std::uint8_t>((ast24 >> 16) & 0xFFu),
+        static_cast<std::uint8_t>((ast24 >>  8) & 0xFFu),
+        static_cast<std::uint8_t>( ast24        & 0xFFu),
+    };
+    const ExtLayout layout = build_ext_layout(
+        extension_.has_value(),
+        extension_.has_value() ? extension_->type : 0,
+        extension_.has_value() ? extension_->data : core::ByteSpan{},
+        abs_send_time_.has_value(),
+        abs_send_time_id_,
+        ast_bytes,
+        rid_len_ > 0,
+        rid_id_,
+        rid_.data(),
+        rid_len_);
+
+    if (layout.present) {
         size += 4;  // 2 bytes profile + 2 bytes length
-        std::size_t data_bytes = extension_.has_value()
-                                     ? extension_->data.size()
-                                     : (abs_send_time_id_ <= kExtProfileOneByteMaxId
-                                            ? 4   // one-byte form: 1 hdr + 3 data
-                                            : 5); // two-byte form: 1 id + 1 len + 3 data
-        std::size_t words = (data_bytes + 3) / 4;
-        size += words * 4;
+        size += layout.block_bytes;
     }
 
     // Payload
@@ -192,12 +416,39 @@ std::size_t PacketBuilder::build_into(std::uint8_t* buf,
     const std::size_t needed = compute_size();
     if (!buf || capacity < needed) return 0;
 
+    // The same layout compute_size() used -- the two agree by
+    // construction, which is what lets build_into() write without
+    // re-deriving the sizes.
+    // The abs-send-time element: 3 bytes of 24-bit send instant
+    // (RFC 8285 §4.2's length-3 element).  The bytes live in this
+    // function's frame, so the layout's pointer to them stays valid for
+    // as long as the layout is used.
+    const std::uint32_t ast24 =
+        (abs_send_time_.has_value() ? abs_send_time_->send_time_24mhz : 0u) &
+        0x00FFFFFFu;
+    const std::uint8_t ast_bytes[3] = {
+        static_cast<std::uint8_t>((ast24 >> 16) & 0xFFu),
+        static_cast<std::uint8_t>((ast24 >>  8) & 0xFFu),
+        static_cast<std::uint8_t>( ast24        & 0xFFu),
+    };
+    const ExtLayout layout = build_ext_layout(
+        extension_.has_value(),
+        extension_.has_value() ? extension_->type : 0,
+        extension_.has_value() ? extension_->data : core::ByteSpan{},
+        abs_send_time_.has_value(),
+        abs_send_time_id_,
+        ast_bytes,
+        rid_len_ > 0,
+        rid_id_,
+        rid_.data(),
+        rid_len_);
+
     std::size_t offset = 0;
 
     // Byte 0: version=2 (bits 6-7), padding flag, extension flag, CSRC count
     std::uint8_t byte0 = (kVersion << 6);
     if (padding_bytes_ > 0) byte0 |= 0x20;
-    if (extension_.has_value() || abs_send_time_.has_value()) byte0 |= 0x10;
+    if (layout.present) byte0 |= 0x10;
     byte0 |= static_cast<std::uint8_t>(csrc_.size() & 0x0F);
     buf[offset++] = byte0;
 
@@ -223,60 +474,65 @@ std::size_t PacketBuilder::build_into(std::uint8_t* buf,
         offset += 4;
     }
 
-    // Extension header
-    if (extension_.has_value() || abs_send_time_.has_value()) {
-        if (abs_send_time_.has_value()) {
-            const std::uint32_t ts24 = abs_send_time_->send_time_24mhz & 0x00FFFFFFu;
-            if (abs_send_time_id_ <= kExtProfileOneByteMaxId) {
-                // Emit abs-send-time as a one-byte-form extension element
-                // (RFC 5285 §4.2 with profile = 0xBEDE).
-                //
-                // On-wire layout:
-                //   2 bytes profile      = 0xBEDE
-                //   2 bytes length       = 1  (one 32-bit word of element data)
-                //   1 byte  id+len       = (id << 4) | 2 ; len=2 (3-1)
-                //   3 bytes abs-send-time = 24-bit BE timestamp at 24 MHz
-                write_be16(buf + offset, kExtProfileOneByte);
-                offset += 2;
-                write_be16(buf + offset, 1);  // one 32-bit word
-                offset += 2;
+    // Extension header + block
+    if (layout.present) {
+        if (layout.form == ExtForm::kRaw) {
+            // Generic extension (caller-supplied profile + raw payload).
+            write_be16(buf + offset, layout.raw_profile);
+            offset += 2;
+            write_be16(buf + offset,
+                       static_cast<std::uint16_t>(layout.block_bytes / 4));
+            offset += 2;
 
-                buf[offset++] = static_cast<std::uint8_t>(
-                    (static_cast<std::uint32_t>(abs_send_time_id_) << 4) | 0x02u);
-                buf[offset++] = static_cast<std::uint8_t>((ts24 >> 16) & 0xFFu);
-                buf[offset++] = static_cast<std::uint8_t>((ts24 >>  8) & 0xFFu);
-                buf[offset++] = static_cast<std::uint8_t>( ts24        & 0xFFu);
-            } else {
-                // RFC 8285 two-byte form: profile 0x1000, element id byte,
-                // explicit length byte, then the 3-byte payload.  The block
-                // is padded to a 32-bit boundary with padding elements
-                // (id = 0, length = 0) — RFC 8285 §4.2.
-                write_be16(buf + offset, kExtProfileTwoByte);
-                offset += 2;
-                write_be16(buf + offset, 2);  // two 32-bit words (8 bytes)
-                offset += 2;
-
-                buf[offset++] = static_cast<std::uint8_t>(abs_send_time_id_);
-                buf[offset++] = 3;  // element payload length in bytes
-                buf[offset++] = static_cast<std::uint8_t>((ts24 >> 16) & 0xFFu);
-                buf[offset++] = static_cast<std::uint8_t>((ts24 >>  8) & 0xFFu);
-                buf[offset++] = static_cast<std::uint8_t>( ts24        & 0xFFu);
-                // 3 bytes of padding to reach the 8-byte block boundary.
-                buf[offset++] = 0;
-                buf[offset++] = 0;
-                buf[offset++] = 0;
+            std::memcpy(buf + offset, layout.raw_data.data(),
+                        layout.raw_data.size());
+            offset += layout.raw_data.size();
+            // Pad up to the 32-bit boundary with zero bytes.
+            const std::size_t pad = layout.block_bytes - layout.data_bytes;
+            if (pad > 0) {
+                std::memset(buf + offset, 0, pad);
+                offset += pad;
             }
         } else {
-            // Generic extension (caller-supplied profile + raw payload).
-            write_be16(buf + offset, extension_->type);
+            // The composed block: a profile, a length in 32-bit words,
+            // then the elements back to back, then zero-byte padding
+            // up to the 32-bit boundary (RFC 8285 §4.1).
+            const bool one_byte = (layout.form == ExtForm::kOneByte);
+            write_be16(buf + offset,
+                       one_byte ? kExtProfileOneByte : kExtProfileTwoByte);
+            offset += 2;
+            write_be16(buf + offset,
+                       static_cast<std::uint16_t>(layout.block_bytes / 4));
             offset += 2;
 
-            std::size_t ext_words = (extension_->data.size() + 3) / 4;
-            write_be16(buf + offset, static_cast<std::uint16_t>(ext_words));
-            offset += 2;
+            for (std::size_t i = 0; i < layout.element_count; ++i) {
+                const ExtElement& e = layout.elements[i];
+                if (one_byte) {
+                    // RFC 8285 §4.2: one header byte, [id | len-1], and
+                    // the length is the data length MINUS one.
+                    buf[offset++] = static_cast<std::uint8_t>(
+                        (static_cast<std::uint32_t>(e.id) << 4) |
+                        static_cast<std::uint32_t>(e.len - 1u));
+                } else {
+                    // RFC 8285 §4.3: two header bytes, [id][len], and the
+                    // length is the data length itself.
+                    buf[offset++] = static_cast<std::uint8_t>(e.id);
+                    buf[offset++] = static_cast<std::uint8_t>(e.len);
+                }
+                if (e.len > 0 && e.data != nullptr) {
+                    std::memcpy(buf + offset, e.data, e.len);
+                    offset += e.len;
+                }
+            }
 
-            std::memcpy(buf + offset, extension_->data.data(), extension_->data.size());
-            offset += ext_words * 4;
+            // Pad up to the 32-bit boundary.  RFC 8285 §4.1: a padding
+            // byte carries neither an id nor a length -- it is a single
+            // zero byte the parser steps over.
+            const std::size_t pad = layout.block_bytes - layout.data_bytes;
+            if (pad > 0) {
+                std::memset(buf + offset, 0, pad);
+                offset += pad;
+            }
         }
     }
 
@@ -308,6 +564,8 @@ void PacketBuilder::reset() noexcept {
     extension_ = std::nullopt;
     abs_send_time_ = std::nullopt;
     abs_send_time_id_ = 1;
+    rid_len_ = 0;
+    rid_id_  = 0;
     payload_ = {};
     padding_bytes_ = 0;
 }

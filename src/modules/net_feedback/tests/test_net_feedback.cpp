@@ -123,6 +123,10 @@ ByteBuffer make_remb(std::uint64_t bitrate_bps) {
     return out;
 }
 
+/// Assemble the RTCP framing around a transport-cc feedback body.
+ByteBuffer finish_transport_cc(std::uint16_t base_seq, std::uint16_t count,
+                               const ByteBuffer& body);
+
 /// Build a transport-cc feedback (RTPFB, FMT 15) with one run-length chunk
 /// of "received with a small delta" packets.
 ///
@@ -139,7 +143,57 @@ ByteBuffer make_transport_cc(std::uint16_t base_seq, std::uint16_t count,
     for (std::uint8_t d : deltas) {
         put_u8(body, d);
     }
+    return finish_transport_cc(base_seq, count, body);
+}
 
+/// Build a transport-cc feedback whose packets have **mixed** statuses.
+///
+/// `statuses` holds one symbol per packet: 1 = "received, small delta",
+/// 0 = "not received".  The statuses are emitted as consecutive run-length
+/// chunks, one per run, which is what a real encoder produces for a mixed
+/// window.
+///
+/// The receive deltas are **not** interleaved with the chunks: the wire
+/// format puts the whole chunk section first and the whole delta list
+/// after it, and the parser reads them in that order.
+///
+/// This is what the loss-window tests need: a window that contains both
+/// arrivals and losses, with a *known* sequence number per packet.
+ByteBuffer make_transport_cc_mixed(std::uint16_t base_seq,
+                                   const std::vector<std::uint8_t>& statuses) {
+    ByteBuffer chunks;
+    std::size_t i = 0;
+    while (i < statuses.size()) {
+        const std::uint8_t symbol = statuses[i];
+        std::size_t run = 1;
+        while (i + run < statuses.size() && statuses[i + run] == symbol) {
+            ++run;
+        }
+        // Run length chunk: 0 | symbol (2 bit) | run length (13 bit).
+        put_be16(chunks, static_cast<std::uint16_t>(
+                            (static_cast<std::uint16_t>(symbol & 0x3u) << 13) |
+                            (static_cast<std::uint16_t>(run) & 0x1FFFu)));
+        i += run;
+    }
+
+    // The delta list: one 8-bit delta per received packet, in packet
+    // order.
+    ByteBuffer deltas;
+    for (const std::uint8_t symbol : statuses) {
+        if (symbol == 1u) {
+            put_u8(deltas, 4u);   // 4 ticks = 1 ms
+        }
+    }
+
+    ByteBuffer body = chunks;
+    body.insert(body.end(), deltas.begin(), deltas.end());
+    return finish_transport_cc(base_seq, static_cast<std::uint16_t>(statuses.size()),
+                               body);
+}
+
+/// Assemble the RTCP framing around a transport-cc feedback body.
+ByteBuffer finish_transport_cc(std::uint16_t base_seq, std::uint16_t count,
+                               const ByteBuffer& body) {
     // 4 B RTCP header + 16 B feedback header + body, padded to a 32-bit word.
     const std::size_t total = 20u + body.size();
     const std::size_t pad = (4u - (total % 4u)) % 4u;
@@ -487,4 +541,321 @@ TEST(NetFeedback, ResetClearsTheSnapshot) {
     const auto snap = collector.snapshot();
     EXPECT_FALSE(snap.has_loss_rtt);
     EXPECT_DOUBLE_EQ(snap.loss_rate, 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// The windowed transport-cc loss ratio (RFC 8698 §5.1.2)
+// ---------------------------------------------------------------------------
+//
+// The criterion the judgement belongs on is the loss ratio measured over
+// an observation window and exponentially smoothed -- not the ratio of one
+// feedback.  These cases pin the measurement; the estimator-side cases
+// live in `src/modules/bwe/tests/test_bwe.cpp`.
+
+namespace {
+
+/// A window configuration with a 500 ms observation window and ALPHA 0.1
+/// (the RFC 8698 §5.1.2 defaults).
+nimrtc::plugins::NetFeedbackConfig windowed_config() {
+    nimrtc::plugins::NetFeedbackConfig cfg;
+    cfg.loss_observation_window = std::chrono::milliseconds{500};
+    cfg.loss_smoothing_alpha = 0.1;
+    return cfg;
+}
+
+/// `count` received packets.
+std::vector<std::uint8_t> received_run(std::size_t count) {
+    return std::vector<std::uint8_t>(count, 1u);
+}
+
+/// `count` lost packets.
+std::vector<std::uint8_t> lost_run(std::size_t count) {
+    return std::vector<std::uint8_t>(count, 0u);
+}
+
+}  // namespace
+
+TEST(NetFeedback, TheLossRatioIsNotMeasuredBeforeTheWindowIsFull) {
+    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    collector.set_config(windowed_config());
+
+    // One feedback with a single lost packet: the per-feedback ratio is
+    // 100 %, and it is exactly the case the windowed ratio has to defuse.
+    ByteBuffer cc = make_transport_cc_mixed(0, {0u});
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+
+    const auto snap = collector.snapshot();
+    EXPECT_EQ(snap.tc_packets_lost, 1u);
+    // The window is not full yet: a ratio over one packet is either 0 %
+    // or 100 %, and neither is comparable to a 2 % threshold.
+    EXPECT_FALSE(snap.has_tc_loss_ratio);
+}
+
+TEST(NetFeedback, AWindowHoldingEnoughPacketsIsMeasured) {
+    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    collector.set_config(windowed_config());
+
+    // 60 packets, one of them lost: 1/60 = 1.67 %, below the 2 %
+    // threshold.  The window holds 50 packets, so the ratio is measured.
+    std::vector<std::uint8_t> statuses = received_run(30);
+    statuses.push_back(0u);                       // one loss
+    const std::vector<std::uint8_t> rest = received_run(29);
+    statuses.insert(statuses.end(), rest.begin(), rest.end());
+
+    ByteBuffer cc = make_transport_cc_mixed(0, statuses);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+
+    const auto snap = collector.snapshot();
+    EXPECT_TRUE(snap.has_tc_loss_ratio);
+    EXPECT_NEAR(snap.tc_loss_ratio, 1.0 / 60.0, 1e-9);
+}
+
+TEST(NetFeedback, TheLossRatioIsSmoothedOverSuccessiveFeedbacks) {
+    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    collector.set_config(windowed_config());
+
+    // A window with 10 % loss: 60 packets, 6 of them lost.
+    std::vector<std::uint8_t> statuses = received_run(27);
+    const std::vector<std::uint8_t> six_lost = lost_run(6);
+    statuses.insert(statuses.end(), six_lost.begin(), six_lost.end());
+    const std::vector<std::uint8_t> rest = received_run(27);
+    statuses.insert(statuses.end(), rest.begin(), rest.end());
+
+    ByteBuffer cc = make_transport_cc_mixed(0, statuses);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+
+    const double first = collector.snapshot().tc_loss_ratio;
+    ASSERT_TRUE(collector.snapshot().has_tc_loss_ratio);
+    EXPECT_NEAR(first, 0.1, 1e-9);
+
+    // The second feedback reports the same 10 % loss.  The window now
+    // holds both feedbacks: 120 packets, 12 lost -> still 10 %, so the
+    // smoothed value is unchanged.
+    ByteBuffer cc2 = make_transport_cc_mixed(60, statuses);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc2.data(), cc2.size()}, at_ms(1100));
+
+    EXPECT_NEAR(collector.snapshot().tc_loss_ratio, 0.1, 1e-9);
+}
+
+TEST(NetFeedback, TheSmoothingFactorIsApplied) {
+    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    nimrtc::plugins::NetFeedbackConfig cfg = windowed_config();
+    cfg.loss_smoothing_alpha = 0.5;
+    collector.set_config(cfg);
+
+    // First feedback: 20 % loss (12 of 60).
+    std::vector<std::uint8_t> statuses = received_run(24);
+    const std::vector<std::uint8_t> twelve_lost = lost_run(12);
+    statuses.insert(statuses.end(), twelve_lost.begin(), twelve_lost.end());
+    const std::vector<std::uint8_t> rest = received_run(24);
+    statuses.insert(statuses.end(), rest.begin(), rest.end());
+
+    ByteBuffer cc = make_transport_cc_mixed(0, statuses);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+    EXPECT_NEAR(collector.snapshot().tc_loss_ratio, 0.2, 1e-9);
+
+    // Second feedback: a clean window of 60 packets.  The window now
+    // holds 120 packets, 12 lost -> 10 % instantaneous.  With ALPHA 0.5:
+    //     p = 0.5 * 0.1 + 0.5 * 0.2 = 0.15
+    ByteBuffer cc2 = make_transport_cc_mixed(60, received_run(60));
+    collector.on_rtcp_block(205, 15, ByteSpan{cc2.data(), cc2.size()}, at_ms(1100));
+    EXPECT_NEAR(collector.snapshot().tc_loss_ratio, 0.15, 1e-9);
+}
+
+TEST(NetFeedback, AnOverlappingFeedbackIsNotCountedTwice) {
+    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    collector.set_config(windowed_config());
+
+    // The first feedback reports 60 packets, one of them lost.
+    std::vector<std::uint8_t> statuses = received_run(30);
+    statuses.push_back(0u);
+    const std::vector<std::uint8_t> rest = received_run(29);
+    statuses.insert(statuses.end(), rest.begin(), rest.end());
+
+    ByteBuffer cc = make_transport_cc_mixed(0, statuses);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+    ASSERT_TRUE(collector.snapshot().has_tc_loss_ratio);
+    EXPECT_NEAR(collector.snapshot().tc_loss_ratio, 1.0 / 60.0, 1e-9);
+
+    // The second feedback **overlaps** the first: it starts at sequence
+    // 40 and carries 60 packets, so packets 40..59 (20 of them) appear
+    // again -- and the draft requires them to be marked "not received"
+    // this time.  If the overlap were counted, the window would hold
+    // 120 packets with 21 losses (the one real loss plus 20 overlapping
+    // ones marked as lost).
+    //
+    // The overlapping packets are marked *received* here, which is the
+    // harder case for the de-duplication: a naive implementation that
+    // re-counts the overlap would add 60 receipts to the window.
+    std::vector<std::uint8_t> overlapping = received_run(60);
+    ByteBuffer cc2 = make_transport_cc_mixed(40, overlapping);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc2.data(), cc2.size()}, at_ms(1100));
+
+    const auto snap = collector.snapshot();
+    // The window holds 100 packets (60 + 40 new), and exactly one loss.
+    // The reported value is the *smoothed* one:
+    //     p = 0.1 * (1/100) + 0.9 * (1/60)
+    EXPECT_NEAR(snap.tc_loss_ratio,
+                0.1 * (1.0 / 100.0) + 0.9 * (1.0 / 60.0), 1e-9);
+    // Without the de-duplication the window would hold 120 packets and
+    // the smoothed value would be 0.1 * (1/120) + 0.9 * (1/60), which is
+    // measurably different -- so this assertion really does pin the
+    // de-duplication.
+    EXPECT_GT(snap.tc_loss_ratio, 0.1 * (1.0 / 120.0) + 0.9 * (1.0 / 60.0));
+}
+
+TEST(NetFeedback, AnOverlapMarkedNotReceivedIsNotCountedAsALoss) {
+    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    collector.set_config(windowed_config());
+
+    // A clean first feedback: 60 received packets.
+    ByteBuffer cc = make_transport_cc_mixed(0, received_run(60));
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+    ASSERT_TRUE(collector.snapshot().has_tc_loss_ratio);
+    EXPECT_NEAR(collector.snapshot().tc_loss_ratio, 0.0, 1e-9);
+
+    // The second feedback overlaps and, as the draft requires, marks the
+    // overlapping packets "not received".  If that were counted, the
+    // window would hold 120 packets with 20 losses -- a 16.7 % loss out
+    // of packets that all *arrived*.
+    std::vector<std::uint8_t> overlapping = lost_run(20);
+    const std::vector<std::uint8_t> rest = received_run(40);
+    overlapping.insert(overlapping.end(), rest.begin(), rest.end());
+
+    ByteBuffer cc2 = make_transport_cc_mixed(40, overlapping);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc2.data(), cc2.size()}, at_ms(1100));
+
+    const auto snap = collector.snapshot();
+    // The window holds 100 packets (60 + 40 new) and no loss at all.
+    EXPECT_NEAR(snap.tc_loss_ratio, 0.0, 1e-9);
+}
+
+TEST(NetFeedback, TheWindowRollsAndForgetsOldFeedbacks) {    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    collector.set_config(windowed_config());
+
+    // A lossy feedback at t=0: 60 packets, 30 of them lost (50 %).
+    std::vector<std::uint8_t> statuses = received_run(15);
+    const std::vector<std::uint8_t> thirty_lost = lost_run(30);
+    statuses.insert(statuses.end(), thirty_lost.begin(), thirty_lost.end());
+    const std::vector<std::uint8_t> rest = received_run(15);
+    statuses.insert(statuses.end(), rest.begin(), rest.end());
+
+    ByteBuffer cc = make_transport_cc_mixed(0, statuses);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+    ASSERT_NEAR(collector.snapshot().tc_loss_ratio, 0.5, 1e-9);
+
+    // A clean feedback well after the observation window (500 ms) has
+    // passed.  The lossy feedback has rolled out of the window, so the
+    // instantaneous ratio is 0 and the smoothed value decays.
+    ByteBuffer cc2 = make_transport_cc_mixed(60, received_run(60));
+    collector.on_rtcp_block(205, 15, ByteSpan{cc2.data(), cc2.size()}, at_ms(2000));
+
+    const auto snap = collector.snapshot();
+    // 0.1 * 0 + 0.9 * 0.5 = 0.45
+    EXPECT_NEAR(snap.tc_loss_ratio, 0.45, 1e-9);
+    EXPECT_TRUE(snap.has_tc_loss_ratio);
+}
+
+TEST(NetFeedback, ANonPositiveWindowDisablesTheWindowedRatio) {
+    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    nimrtc::plugins::NetFeedbackConfig cfg = windowed_config();
+    cfg.loss_observation_window = std::chrono::milliseconds{0};
+    collector.set_config(cfg);
+
+    std::vector<std::uint8_t> statuses = received_run(30);
+    statuses.push_back(0u);
+    const std::vector<std::uint8_t> rest = received_run(29);
+    statuses.insert(statuses.end(), rest.begin(), rest.end());
+
+    ByteBuffer cc = make_transport_cc_mixed(0, statuses);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+
+    const auto snap = collector.snapshot();
+    EXPECT_FALSE(snap.has_tc_loss_ratio);
+    EXPECT_DOUBLE_EQ(snap.tc_loss_ratio, 0.0);
+    // The window's counts are cleared with the ratio: there is no
+    // window, so there is no count.
+    EXPECT_EQ(snap.tc_window_packets_lost, 0u);
+    EXPECT_EQ(snap.tc_window_packets_total, 0u);
+    // The raw per-feedback counts are unchanged.
+    EXPECT_EQ(snap.tc_packets_lost, 1u);
+    EXPECT_EQ(snap.tc_packets_received, 59u);
+}
+
+// ---------------------------------------------------------------------------
+// The window's counts (the resolution of the loss measurement)
+// ---------------------------------------------------------------------------
+//
+// A ratio over N packets resolves to 1/N.  The estimator therefore
+// cannot decide a congestion event on the ratio alone: one packet in
+// twenty is 5 %, and twenty packets in a hundred is 20 %, and a
+// threshold of 2 % crosses both.
+//
+// The **count** is what carries the information the ratio threw away,
+// so the collector publishes the window's counts next to the ratio.
+
+TEST(NetFeedback, TheWindowReportsItsLostPacketCount) {
+    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    collector.set_config(windowed_config());
+
+    // 60 packets, one of them lost.
+    std::vector<std::uint8_t> statuses = received_run(30);
+    statuses.push_back(0u);                       // one loss
+    const std::vector<std::uint8_t> rest = received_run(29);
+    statuses.insert(statuses.end(), rest.begin(), rest.end());
+
+    ByteBuffer cc = make_transport_cc_mixed(0, statuses);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+
+    const auto snap = collector.snapshot();
+    ASSERT_TRUE(snap.has_tc_loss_ratio);
+    // The count is the window's, and the total is the window's N.
+    EXPECT_EQ(snap.tc_window_packets_lost, 1u);
+    EXPECT_EQ(snap.tc_window_packets_total, 60u);
+}
+
+TEST(NetFeedback, TheWindowsCountsAreTheDeduplicatedOnes) {
+    nimrtc::net_feedback::Collector collector;
+    collector.open();
+    collector.set_config(windowed_config());
+
+    // The first feedback: 60 packets, one lost.
+    std::vector<std::uint8_t> statuses = received_run(30);
+    statuses.push_back(0u);
+    const std::vector<std::uint8_t> rest = received_run(29);
+    statuses.insert(statuses.end(), rest.begin(), rest.end());
+
+    ByteBuffer cc = make_transport_cc_mixed(0, statuses);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc.data(), cc.size()}, at_ms(1000));
+    ASSERT_TRUE(collector.snapshot().has_tc_loss_ratio);
+
+    // The second feedback overlaps (it starts at sequence 40 and marks
+    // the overlapping packets "not received"), and it also carries 40
+    // *new* packets (sequences 60..99, received).  If the overlap were
+    // counted, the window would hold 120 packets with 21 losses.  The
+    // counts must describe the **de-duplicated** window — the same
+    // population the ratio describes.
+    std::vector<std::uint8_t> overlapping = lost_run(20);
+    const std::vector<std::uint8_t> new_packets = received_run(40);
+    overlapping.insert(overlapping.end(), new_packets.begin(),
+                       new_packets.end());
+
+    ByteBuffer cc2 = make_transport_cc_mixed(40, overlapping);
+    collector.on_rtcp_block(205, 15, ByteSpan{cc2.data(), cc2.size()}, at_ms(1100));
+
+    const auto snap = collector.snapshot();
+    EXPECT_EQ(snap.tc_window_packets_total, 100u)
+        << "the window holds 60 + 40 distinct packets, not 120";
+    EXPECT_EQ(snap.tc_window_packets_lost, 1u)
+        << "the 20 overlapping packets marked 'not received' were already "
+           "accounted for";
 }

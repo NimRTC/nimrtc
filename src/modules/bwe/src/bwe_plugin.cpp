@@ -28,7 +28,7 @@ class AimdPluginFactory final : public plugins::IBweFactory {
 public:
     std::string_view id()          const noexcept override { return "aimd"; }
     std::string_view display_name()const noexcept override {
-        return "AIMD bandwidth estimator (RFC 8698 §6 P1 default)";
+        return "AIMD bandwidth estimator (P1 default; windowed loss ratio)";
     }
     plugins::IBwe* create(plugins::BweConfig config) const override {
         return new Bwe(config);

@@ -1244,6 +1244,44 @@ TEST(TransportManagerBwe, FeedBweMapsTransportCcSnapshot) {
     EXPECT_EQ(rb->feedbacks[0].arrival_deltas_ms.size(), 3u);
 }
 
+TEST(TransportManagerBwe, FeedBweCarriesTheWindowsCounts) {
+    std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
+    std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;
+    nimrtc::TransportSession session;
+    detail::SecurityState security;
+    detail::FeedbackState feedback;
+    TransportManager transport(dtls, srtp, session, security, feedback);
+
+    std::unique_ptr<plugins::INetFeedback> net_feedback =
+        std::make_unique<ScriptedNetFeedback>();
+    std::unique_ptr<plugins::IBwe> bwe = std::make_unique<RecordingBwe>();
+    auto* nf = static_cast<ScriptedNetFeedback*>(net_feedback.get());
+    auto* rb = static_cast<RecordingBwe*>(bwe.get());
+
+    nf->snap.source = plugins::NetFeedbackSource::kTransportCc;
+    nf->snap.has_transport_cc = true;
+    nf->snap.timestamp = core::TimePoint{core::Milliseconds{1000}};
+    nf->snap.tc_packets_received = 49;
+    nf->snap.tc_packets_lost = 1;
+    // The windowed ratio and the window's counts.
+    nf->snap.tc_loss_ratio = 0.02;
+    nf->snap.has_tc_loss_ratio = true;
+    nf->snap.tc_window_packets_lost = 1;
+    nf->snap.tc_window_packets_total = 50;
+
+    transport.feed_bwe_from_net_feedback(net_feedback, bwe);
+
+    ASSERT_EQ(rb->feedbacks.size(), 1u);
+    // The counts must reach the estimator: they are what gives the
+    // loss criterion its resolution back (a ratio over 50 packets
+    // resolves to 2 % — one packet — so the ratio alone cannot tell
+    // one jittered packet from a fifth of the window dropped).
+    EXPECT_EQ(rb->feedbacks[0].windowed_packets_lost, 1u);
+    EXPECT_EQ(rb->feedbacks[0].windowed_packets_total, 50u);
+    EXPECT_TRUE(rb->feedbacks[0].has_windowed_loss_rate);
+    EXPECT_DOUBLE_EQ(rb->feedbacks[0].windowed_loss_rate, 0.02);
+}
+
 TEST(TransportManagerBwe, FeedBweSkipsSnapshotWithoutSignals) {
     std::weak_ptr<nimrtc::dtls::IDtlsSession> dtls;
     std::unique_ptr<nimrtc::srtp::SrtpContext> srtp;

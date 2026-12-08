@@ -759,6 +759,78 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   estimator, so this path is not gated by CI in either direction; a
   goog-cc leg would be worth adding.
 
+- **The saturated-link benchmark's congestion guard was measuring the wrong
+  thing, and it went red on a link that was behaving correctly.**
+  The benchmark's `estimate_did_not_climb_while_congested` invariant is
+  the regression guard for the AIMD defect the benchmark itself
+  uncovered: the estimator must never raise its target on a report that
+  said the link was congested.  It decided that on the estimator's
+  **`reason`** field — and `reason` is **sticky**: it names the last
+  *change*, so it survives a report that changed nothing.
+
+  The shape that broke it is the normal shape of a congested link.  A
+  loss event arrives and the estimator's `change_interval` bound
+  **defers** the multiplicative decrease (the target moved too recently).
+  The estimator then correctly does **not** resume its additive increase
+  — the link is congested, and the guard it carries says so — but
+  `reason` still names the previous clean report's `aimd_increase`.
+  The benchmark read that as a raise that never happened and failed the
+  run.  Measured on the Windows leg of PR #216: the flagged report's
+  target had **not** moved up, and the very next report carried the
+  multiplicative decrease (a 741 kbps cut) that proves the congestion
+  signal was honoured.  The Linux leg of the same run was green, so the
+  failure was a function of the loss pattern's timing.
+
+  Two other candidate signals were wrong for the same kind of reason:
+  the reported estimate is an **exponentially smoothed** value, so it
+  drifts upwards by a few bits after a decrease without the estimator
+  having raised anything; and the before/after pair therefore cannot say
+  whether the target was raised either.
+
+  The verdict now comes from the estimator itself.
+  `plugins::BweEstimate` gains an additive `raised_target` field, set
+  only on the reports where the target actually moved up, and both
+  front-ends (AIMD and Goog-CC) report it.  The guard is decided on
+  that field, which is exact by construction.
+
+  A report that carries **no** `raised_target` field is now a **hard
+  error** rather than a report that raised nothing: the absence means
+  the artifact came from a binary that predates the field, and treating
+  that as "no raise" would turn the guard into a no-op that always
+  passes.  A gate that quietly degrades into doing nothing is worse
+  than no gate at all.
+
+- **The vendored closure's missing-archive hole has three candidate
+  fixes, and all three are now measured rather than guessed.**
+  The cheapest one turns out to be **one line**, because the reason CI's
+  downstream proof could not see a missing archive is that its consumer
+  references **no symbol at all**: `NIMRTC_API_VERSION_STRING` is a
+  compile-time macro, so `ld` pulls nothing out of `nimrtc_engine.lib`.
+  Measured against a staged tree with `nimrtc_vendor_dav1d.lib` deleted:
+  a consumer whose `main()` only prints that macro **links successfully**;
+  a consumer that merely **constructs an engine** fails with **LNK2019**
+  on `dav1d_open` / `dav1d_default_settings` / `dav1d_data_create` /
+  `dav1d_data_unref` / `dav1d_picture_unref`.  Selecting the av1 codec
+  is *not* required — plain construction already pulls the av1 member.
+  The engine-constructing consumer also **runs clean** against the
+  staged bundle (exit 0, prints `nimrtc 1.4.0`, empty stderr), so adding
+  it to the downstream proof does not fail for an unrelated reason.
+  CI's three platform legs carry three byte-identical copies of that
+  consumer (`ci.yml` lines 474 / 1908 / 2798), so the change has to be
+  made in all three; only the Windows one was tested here.
+  The second candidate — giving the vendored-closure tool a `--root` so
+  it can inspect the staged tree, the way
+  `check_install_tree_video_deps.py` already does — checks *whether the
+  archive is installed*, not *whether the link resolves*.  The third
+  restates the tree-side criterion as conditional on the option being
+  on, which admits it measures the configuration and weakens it.
+  The three are not exclusive: A covers "installed", B covers "resolvable",
+  C states A/B's premise.  One caveat on B is recorded in the spec:
+  once the downstream proof pulls the av1 member, it **depends on
+  dav1d being built**, so a leg without `-DNIMRTC_PLUGINS_DAV1D=ON` would
+  go red somewhere unrelated to the proof.
+
+
 - **Nothing in CI could have caught a vendored archive going missing
   from the staged bundle.**
   The vendored closure is load-bearing: a consumer that pulls the av1
@@ -781,6 +853,31 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   acceptance that can see it is ungated, and CI's downstream proof
   cannot pull the member that would make it visible.
 
+- **The write-set boundary criterion counted *another agent's* uncommitted
+  files as *this slice's* out-of-write-set changes.**
+  The shared criterion (`tests/acceptance/v5-writeset-acceptance/
+  writeset-boundary.cjs`) builds its change list from three sources:
+  the uncommitted working-tree diff, the slice's own commits, and the
+  untracked files.  The first and third read **the whole repository's
+  working tree**, not "this slice's changes" — so a second agent working
+  in the same tree had its files attributed to **every** slice, and every
+  slice whose write set did not name them went **red**.
+  Measured (2026-12-07): 12 files belonging to another slice turned
+  `v1-video-processing` from 0 violations into 12; two full sweeps of
+  the 62 acceptance suites reported `fail=13` and `fail=23`, and **not
+  one of those failures was real**.
+  The criterion now decides **ownership** instead of mere presence: a
+  file that is claimed by another slice's write set is not counted as
+  this slice's change, while a file **no** slice claims is still counted
+  (so a genuine out-of-write-set change is still caught — the criterion's
+  strength is unchanged, and there is a positive test for that).
+  Ownership comes from the slice specs' own "范围" sections, so no suite
+  keeps a hand-maintained list of "someone else's files".  The
+  repository had already recorded the problem
+  (`docs/plan/acceptance-mutation-test-review.md`, finding 5) and worked
+  around it by hand — moving untracked files out of the tree before
+  running the tests.
+  See ADR-085.
 
 - **The install tree's vendored-closure acceptance was asserting a
   property of the *configuration*, not of the code.**
@@ -833,6 +930,38 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   TFRC（**RFC 5348 §5.2**），而 2% 阈值是**本仓库自己的调参**（在 50 包的
   窗口上 1 个包 ≈ 2%，是可判定的最小粒度），现已如实标注。
 
+- **丢包判据不再由「一个包」决定 —— 阈值低于它自己的分辨率（v1-bwe-loss-window
+  续）。**
+  上一条把判据换成了窗口化比率，但**判据本身仍然是「比率 ≥ 2%」**，而
+  **N 个包的比率分辨率就是 1/N** —— 于是 2% 阈值比它自己的测量**更细**：
+  50 包丢 1 个 = 2%（正好压在阈值上）、20 包丢 1 个 = 5%（阈值的 2.5 倍）、
+  100 包丢 20 个 = 20%（阈值的 10 倍），**三种情况落在同一档**，判据无法
+  区分。后果是**一个抖动包**（乱序、单次队列溢出都能造成）就足以换掉整个
+  拥塞区间的带宽 —— 二十秒的糊画。上一轮的 `a3ada72d` 只限住了**频率**
+  （`change_interval`），没修**分辨率**。
+  改后：判据是**两条** —— ① 窗口化比率 ≥ 2%；② **窗口内丢掉的包数 > 1**。
+  修的不是阈值**值**（换任何百分比都只是挪动「哪一种情况先跨过」），而是
+  判据**用上了计数**：比率是丢掉了信息的那个测量，**计数**才是把「一个包被
+  抖掉了」和「五分之一的窗口掉了」分开的那一个。一个包是测量能分辨的**最细
+  区别**，按构造就是噪声；**两个包**才是「一串」，一串才是拥塞。
+  **计数与比率必须描述同一批包**，所以 `net_feedback` 侧把窗口的**去重后**
+  计数（`tc_window_packets_lost` / `tc_window_packets_total`）与比率一起
+  报出来，引擎把它送进 `BweFeedback::windowed_packets_lost` /
+  `windowed_packets_total`。
+  **判据本身只有一份**，在 `src/modules/bwe/src/loss_criterion.hpp` 里，
+  两个前端共用 —— 前端是**宿主的选择**，换个前端就换了行为在拥塞链路上不可
+  接受（REMB 守卫已经因此分过一次叉）。**没有计数时**（自定义
+  `INetFeedback`、手搓 `BweFeedback` 的既有调用方）回落到「只看比率」，逐字
+  保持它们一直以来的行为。
+  用例：`src/modules/bwe/tests/test_bwe.cpp`（窗口里一个包不是拥塞 / 两个包
+  是拥塞 / 计数与比率必须一致 / 无计数时回落 / **两个前端对同一个窗口判定
+  相同**）与 `src/modules/net_feedback/tests/test_net_feedback.cpp`（窗口报
+  出丢包计数 / 窗口的计数是**去重后**的）与
+  `tests/test_engine_transport_manager.cpp`（引擎把计数送到估计器）。
+  **变异验证**（四条）：① 去掉计数条件 → 5 条用例变红；② 采集器不报计数
+  → 5 + 2 条变红；③ 引擎把计数清零 → 1 条变红；④ Goog-CC 前端只比比率
+  → 10 条变红。
+
 - **Goog-CC 的 REMB 覆写不再在持续丢包期间抬高估计。**
   该分支原只查 `loss_event_pending_`（边沿触发的闩锁），而闩锁在减半施加
   之后**立刻清空**、持续丢包期间不会重新置位 —— 于是 `!loss_event_pending_`
@@ -843,6 +972,73 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   用例：`GoogCcBweTest.SustainedLossDoesNotLetTheRembOverrideTheEstimate` /
   `GoogCcBweTest.ACleanSampleStillTakesTheRembOverride`（两条都做过变异
   验证：去掉 `!is_lossy` 时前者变红）。
+
+- **The REMB override bypassed the very bound that had just been added to
+  the loss path — the decrease was bounded and the raise was not.**
+  `BweConfig::change_interval` is documented as "the minimum interval
+  between two consecutive bitrate changes", and the bound was added to
+  the **loss** path a few commits earlier (the loss event is edge-
+  triggered, so a link whose loss rate oscillated around the threshold
+  retriggered the decrease on every crossing).  The **REMB override** is
+  a raise, and it moved the target on *every* clean report that carried
+  a REMB — it never consulted the interval at all.  A peer that sends
+  REMB every 50 ms therefore moved the target 20 times per second, and
+  the bound was worth nothing on the raise path: the estimate oscillated
+  at the receiver's cadence.
+
+  Three defects, one shape — a path that changes the target without
+  consulting the state of the link:
+
+  1. **The raise was unbounded.**  It now observes `change_interval`, and
+     a REMB that arrives too soon is **deferred**, not discarded: "the
+     interval has not passed" is not "the receiver is wrong", and a REMB
+     that was dropped is a REMB the estimator will not see again until
+     the peer happens to send another one.  The deferred raise lands on
+     the first clean report that follows the interval.
+  2. **A "raise" could lower the target.**  The guard compared the
+     candidate against the **smoothed** value only.  The smoothed value
+     is an exponentially weighted average that *trails* the current
+     target, so after a raise it was still *below* the target — and a
+     REMB between the two passed the test.  The override then set the
+     target to a number **below** the one the raise had just installed,
+     undoing the response it was supposed to respect.  The candidate is
+     now compared against **both** the smoothed value and the current
+     target.
+  3. **The Goog-CC front-end's congestion guard was inert on the path it
+     guarded least.**  It consulted the **delay trend**
+     (`delay_overuse`) rather than the **congestion verdict** (`overuse`).
+     On the transport-cc path the two are the same thing — the trend *is*
+     the verdict — but on the **loss/RTT** path the verdict comes from
+     the RTT gate, and `delay_overuse` is always false there.  So the
+     guard did nothing on that path, and a REMB was adopted while the
+     estimator itself had just called the path congested.
+
+  A REMB raise is also now recorded as a **change** (`last_change_time_`)
+  and as the **end of the probe's run** (`last_probe_time_`), so the
+  additive increase does not claim the probe time on top of a REMB
+  raise.
+
+  Both front-ends carry the same rules — the choice between them must
+  not change the behaviour on a lossy link.  New cases:
+  `BweTest.TheRembRaiseIsBoundedByTheChangeInterval` /
+  `BweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed` /
+  `BweTest.ARembBetweenTheSmoothedValueAndTheTargetDoesNotLowerIt` /
+  `GoogCcBweTest.TheRembRaiseIsBoundedByTheChangeInterval` /
+  `GoogCcBweTest.ADeferredRembIsAppliedOnceTheIntervalHasPassed` /
+  `GoogCcBweTest.ARembDoesNotUndoTheRttDrivenBackOff`.
+
+  **变异验证**（四条，全部做过）：
+
+  | 变异 | 变红的用例 |
+  |---|---|
+  | REMB 抬升去掉 `may_change()` 闸门 | 上面 4 条（两个前端的「有界」与「延迟落地」） |
+  | 延迟的 REMB 被丢弃（`pending_remb_bps_ = 0`） | 两条 `ADeferredRembIsAppliedOnceTheIntervalHasPassed` |
+  | 抬升判据去掉 `remb > current_bps_` | `BweTest.ARembBetweenTheSmoothedValueAndTheTargetDoesNotLowerIt` |
+  | Goog-CC 的守卫换回 `!delay_overuse` | `GoogCcBweTest.ARembDoesNotUndoTheRttDrivenBackOff` |
+
+  两条既有用例（`RembMayRaiseButNeverUndoesATransportCcSample`）原先把
+  三条 feedback 压在 10/20 ms 内 —— 那是**旧行为**（抬升不受约束）才成立的
+  形状；它们现在按 200 ms 的 `change_interval` 布点，断言的性质不变。
 
 - **`net_feedback` 的序号记账从 O(n²) 改成 O(1)。**
   改前 collector 对每条 feedback 的每个包**线性扫描**已记账的序号集合 ——

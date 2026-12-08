@@ -2523,6 +2523,17 @@ struct NIMRTC_API_STABLE InboundRtpStats {
 
     /** The current playout delay of this source, in milliseconds. */
     std::uint32_t playout_delay_ms = 0;
+
+    /** The RTP Stream Identifier this source's packets carry.
+     *
+     *  RFC 8852 §3.3 defines the element; RFC 8853 §5.5 makes it the
+     *  *only* thing that binds a simulcast packet to a layer.  An SSRC
+     *  alone says "a source"; the rid says "which layer of the peer's
+     *  ladder".
+     *
+     *  Empty when the peer never advertised the extension, or when the
+     *  source's packets carry no such element. */
+    std::string rid;
 };
 
 // ---------------------------------------------------------------------------
@@ -6975,6 +6986,19 @@ private:
      *  engine only protects them (SRTCP) and sends them. */
     void flush_video_feedback() noexcept;
     void observe_timeline(const rtp::PacketView& pv) noexcept;
+    /** Observe the RTP Stream Identifier element (RFC 8852 §3.3) on an
+     *  inbound packet and record the SSRC → rid mapping.
+     *
+     *  RFC 8853 §5.5: the simulcast layers are related on the RTP level
+     *  *only* through this element — the `a=rid` / `a=simulcast` lines
+     *  name the layers, but the packet says which layer it belongs to.
+     *
+     *  The extension id is the one the peer advertised (RFC 5285 §6
+     *  negotiates it per direction); 0 means it was never negotiated.
+     *
+     *  The observation is bounded: an SSRC whose rid is already known
+     *  never walks the extension block again. */
+    void observe_rtp_stream_id(const rtp::PacketView& pv) noexcept;
     void maybe_send_sender_report() noexcept;
     // ---- RTCP XR / TMMBR (v1.2.0, session capability plan X2–X5) ------
     //
@@ -8076,6 +8100,18 @@ private:
     enum class ControlTransport { kNone, kDtlsAppData, kRawControl };
 
     [[nodiscard]] ControlTransport control_transport() const noexcept;
+
+    /** Whether the DTLS backend can carry ApplicationData (ct=23).
+     *
+     *  The DTLS app-data seam (plan G1) needs a backend that can
+     *  encrypt and decrypt application-data records.  Not every backend
+     *  can: the ones that inherit the seam's default `send_app_data()`
+     *  accept the bytes and drop them.
+     *
+     *  A host that asked for the app-data seam on such a backend gets
+     *  an **explicit error at open() time**, not a control channel that
+     *  accepts messages and silently loses them. */
+    [[nodiscard]] bool dtls_can_carry_app_data() const noexcept;
 
     /** Emit the queued DTMF events (RFC 4733 §2.5).
      *

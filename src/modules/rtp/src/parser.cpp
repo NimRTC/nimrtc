@@ -76,14 +76,16 @@ constexpr std::uint16_t kTwoByteExtProfile = 0x1000;
 // find_extension_element — locate a negotiated extension element
 // ---------------------------------------------------------------------------
 //
-// RFC 5285 §4.2 (one-byte form, profile 0xBEDE):
-//   element := [ 4-bit id | 4-bit (len-1) ] [ len bytes of data ]
+// RFC 5285 §4.2 / RFC 8285 §4.2 (one-byte form, profile 0xBEDE):
+//   element := [ (id << 4) | (len - 1) ] [ len bytes of data ]
 //
-// RFC 8285 §4.2 (two-byte form, profile 0x1000):
-//   element := [ 8-bit id ] [ 8-bit len ] [ len bytes of data ]
+// RFC 8285 §4.3 (two-byte form, profile 0x1000):
+//   element := [ id ] [ len ] [ len bytes of data ]
 //
-// The block is padded to a 32-bit boundary with padding elements (id = 0),
-// so the walk stops as soon as it would run past the end of the block.
+// A 0x00 byte is a padding byte: it carries neither an id nor a length,
+// so the parser ignores it and moves on to the next byte (RFC 8285 §4.1).
+// In the one-byte form the id 15 terminates the whole extension
+// (RFC 8285 §4.2).
 //
 core::Result<core::ByteSpan>
     find_extension_element(core::ByteSpan ext_block,
@@ -99,7 +101,22 @@ core::Result<core::ByteSpan>
         std::size_t off = 0;
         while (off < ext_block.size()) {
             const std::uint8_t hdr = ext_block[off];
+            // RFC 8285 §4.1: a padding byte is a single zero byte that
+            // carries neither an id nor a length -- the parser ignores it
+            // and moves on to the next byte.  It is NOT an element with
+            // id 0 and length 1.
+            if (hdr == 0x00) {
+                ++off;
+                continue;
+            }
             const std::uint16_t elem_id = static_cast<std::uint16_t>(hdr >> 4);
+            // RFC 8285 §4.2: the id 15 is reserved.  When it is
+            // encountered the length field is ignored and the parsing of
+            // the entire extension terminates -- so nothing after it is
+            // an element, and a lookup for an id past it must fail.
+            if (elem_id == 15) break;
+            // RFC 8285 §4.2: the 4-bit length is "the number, minus one,
+            // of data bytes" -- so the data length is the nibble PLUS one.
             const std::size_t len = static_cast<std::size_t>(hdr & 0x0Fu) + 1u;
             if (off + 1u + len > ext_block.size()) {
                 return core::Result<core::ByteSpan>::fail(
@@ -120,8 +137,25 @@ core::Result<core::ByteSpan>
 
     if (profile == kExtProfileTwoByte) {
         std::size_t off = 0;
-        while (off + 1u < ext_block.size()) {
+        while (off < ext_block.size()) {
+            // RFC 8285 §4.1: a padding byte is a single zero byte here
+            // too -- it is neither an id nor a length.
+            if (ext_block[off] == 0x00) {
+                ++off;
+                continue;
+            }
+            if (off + 2u > ext_block.size()) {
+                return core::Result<core::ByteSpan>::fail(
+                    core::ErrorCode::ProtocolError,
+                    "two-byte extension element truncated at offset " +
+                        std::to_string(off));
+            }
+            // RFC 8285 §4.3: the element header is TWO bytes -- an
+            // 8-bit id followed by an 8-bit length.  (The appbits live
+            // in the 16-bit profile word, not in the element header.)
             const std::uint16_t elem_id = ext_block[off];
+            // RFC 8285 §4.3: the 8-bit length IS the data length (no
+            // "minus one" here -- that is the one-byte form's rule).
             const std::size_t len = ext_block[off + 1u];
             if (off + 2u + len > ext_block.size()) {
                 return core::Result<core::ByteSpan>::fail(
@@ -158,14 +192,14 @@ struct Parser::Impl {
 
 private:
     // Walk a one-byte-form (0xBEDE) extension data block. Each element is
-    // [4-bit id | 4-bit len] [len bytes data] until a 0/0 terminator, then
-    // padding to 4-byte boundary.
+    // [4-bit id | 4-bit (len-1)] [len bytes data]; a 0x00 byte is padding
+    // and the id 15 terminates the whole block (RFC 8285 §4.1 / §4.2).
     void walk_one_byte(core::ByteSpan block,
                        std::map<std::uint16_t, std::string>& uri_out) const;
 
     // Walk a two-byte-form (0x1000) extension data block. Each element is
-    // [8-bit appbits | 8-bit id] [8-bit len] [len bytes data] until a 0
-    // terminator, then padding to 4-byte boundary.
+    // [8-bit id][8-bit len][len bytes data]; a 0x00 byte is padding
+    // (RFC 8285 §4.1 / §4.3).
     void walk_two_byte(core::ByteSpan block,
                        std::map<std::uint16_t, std::string>& uri_out) const;
 };
@@ -315,17 +349,31 @@ core::Result<PacketView> Parser::Impl::parse(core::ByteSpan raw) const {
 
 void Parser::Impl::walk_one_byte(core::ByteSpan block,
                                  std::map<std::uint16_t, std::string>& uri_out) const {
-    // Each element header is 1 byte: high nibble = id (1..14), low nibble = len.
-    // A header of 0x00 terminates the list.
+    // RFC 8285 §4.2 (one-byte form, profile 0xBEDE):
+    //
+    //   element := [ (ID << 4) | (len - 1) ][ len bytes of data ]
+    //
+    // * The 4-bit length is "the number, minus one, of data bytes"
+    //   (RFC 8285 §4.2) -- so the data length is the nibble PLUS one.
+    //   A length nibble of 0 means ONE data byte follows.
+    // * A 0x00 byte is a *padding* byte, not an element: it supplies
+    //   neither an id nor a length, and the parser ignores it and moves
+    //   on to the next byte (RFC 8285 §4.1).
+    // * The id 15 is reserved: when it is encountered the length field
+    //   is ignored and parsing of the entire extension terminates
+    //   (RFC 8285 §4.2).
     std::size_t i = 0;
-    while (i + 1 <= block.size()) {
-        std::uint8_t hdr = block[i];
-        if (hdr == 0x00) break;                       // terminator
-        std::uint8_t id  = (hdr >> 4) & 0x0F;
-        std::uint8_t len = hdr & 0x0F;
+    while (i < block.size()) {
+        const std::uint8_t hdr = block[i];
+        if (hdr == 0x00) {   // padding byte
+            ++i;
+            continue;
+        }
+        const std::uint8_t id = (hdr >> 4) & 0x0F;
+        if (id == 15) return;   // reserved: the whole extension ends here
+        const std::size_t len = static_cast<std::size_t>(hdr & 0x0F) + 1u;
         ++i;
-        if (id < 1 || id > 14) return;                // malformed, bail
-        if (i + len > block.size()) return;           // truncated
+        if (i + len > block.size()) return;   // truncated
         if (auto it = extension_uris_.find(id); it != extension_uris_.end()) {
             uri_out[id] = it->second;
         }
@@ -335,15 +383,28 @@ void Parser::Impl::walk_one_byte(core::ByteSpan block,
 
 void Parser::Impl::walk_two_byte(core::ByteSpan block,
                                  std::map<std::uint16_t, std::string>& uri_out) const {
-    // Each element is [1 byte appbits][1 byte id][1 byte len][len bytes data].
-    // An id of 0 terminates the list.
+    // RFC 8285 §4.3 (two-byte form, profile 0x1000):
+    //
+    //   element := [ ID ][ length ][ length bytes of data ]
+    //
+    // * The element header is TWO bytes -- an 8-bit id followed by an
+    //   8-bit length.  The appbits live in the 16-bit profile word
+    //   (0x1000 | appbits), NOT in the element header.
+    // * The 8-bit length IS the data length (the "minus one" rule is
+    //   the one-byte form's), and zero means no data follows.
+    // * A 0x00 byte is a padding byte: it supplies neither an id nor a
+    //   length, and the parser ignores it and moves on (RFC 8285 §4.1).
     std::size_t i = 0;
-    while (i + 2 <= block.size()) {
-        std::uint8_t id = block[i + 1];
-        if (id == 0) break;                           // terminator
-        std::uint8_t len = block[i + 2];
-        std::size_t hdr = 3;
-        if (i + hdr + len > block.size()) return;     // truncated
+    while (i < block.size()) {
+        if (block[i] == 0x00) {   // padding byte
+            ++i;
+            continue;
+        }
+        if (i + 2u > block.size()) return;   // truncated header
+        const std::uint8_t id  = block[i];
+        const std::size_t len  = block[i + 1u];
+        const std::size_t hdr  = 2u;
+        if (i + hdr + len > block.size()) return;   // truncated data
         if (auto it = extension_uris_.find(id); it != extension_uris_.end()) {
             uri_out[id] = it->second;
         }

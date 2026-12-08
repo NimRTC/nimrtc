@@ -150,6 +150,61 @@ struct NIMRTC_API_STABLE BweFeedback {
 
     /** How many sequence numbers the feedback acknowledges. */
     std::uint16_t ack_seq_span = 0;
+
+    // ---------------------------------------------------------------------
+    // v1.4.x — additive fields for the windowed loss ratio.  Everything
+    // above keeps its meaning and its layout; an estimator that ignores
+    // these fields behaves exactly as before.
+    // ---------------------------------------------------------------------
+
+    /** The transport-cc loss ratio, measured over an observation window
+     *  and exponentially smoothed.
+     *
+     *  RFC 8698 §5.1.2 measures the loss ratio over a window (LOGWIN) and
+     *  smooths it (ALPHA).  `loss_rate` above is the *per-feedback*
+     *  ratio: it is what the peer said about one feedback, and it is
+     *  still reported because it is the raw observation.
+     *
+     *  The windowed ratio is the one a threshold judgement belongs on.
+     *  One lost packet in a feedback that carries two packets is a 50 %
+     *  per-feedback ratio but a single event in the window — and the
+     *  difference between those two readings is the difference between
+     *  "halve the bitrate" and "do nothing".
+     *
+     *  Meaningful only when `has_windowed_loss_rate` is true. */
+    double windowed_loss_rate = 0.0;
+
+    /** True once `windowed_loss_rate` is meaningful (the observation
+     *  window is full).
+     *
+     *  A ratio measured over a partial window is not comparable to a
+     *  threshold expressed for a full one, so the estimator keeps its
+     *  previous judgement rather than deciding on a half-window. */
+    bool has_windowed_loss_rate = false;
+
+    /** The number of packets lost **inside the observation window**.
+     *
+     *  The ratio above has a resolution of 1/N — one packet in twenty
+     *  is 5 %, and twenty packets out of a hundred is 20 %, and a
+     *  threshold expressed in percent crosses both.  A ratio therefore
+     *  cannot tell "one packet was jittered" from "a fifth of the
+     *  window was dropped", and the two deserve different answers: one
+     *  costs a moment of blur, the other is congestion.
+     *
+     *  The count is the number that tells them apart, so it is reported
+     *  next to the ratio and the estimator judges **both**: the ratio
+     *  must be over the threshold *and* the count must be more than a
+     *  single lost packet.
+     *
+     *  Meaningful only when `has_windowed_loss_rate` is true. */
+    std::uint32_t windowed_packets_lost = 0;
+
+    /** The number of packets **accounted** inside the observation window
+     *  (received + lost) — the N the ratio's resolution is measured
+     *  against.
+     *
+     *  Meaningful only when `has_windowed_loss_rate` is true. */
+    std::uint32_t windowed_packets_total = 0;
 };
 
 // ---------------------------------------------------------------------------

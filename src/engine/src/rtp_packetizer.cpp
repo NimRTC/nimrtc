@@ -45,6 +45,14 @@ void apply(const RtpPacketSpec& spec, rtp::PacketBuilder& pb) noexcept {
         pb.set_abs_send_time(rtp::AbsSendTime{spec.abs_send_time_24mhz},
                               spec.abs_send_time_ext_id);
     }
+    if (spec.rid_ext_id != 0 && !spec.rid.empty()) {
+        // The RTP Stream Identifier element (RFC 8852 §3.3).  The
+        // builder composes it with the abs-send-time element into a
+        // single extension block when both are present, because RFC
+        // 8285 §4.1.2 forbids mixing the one-byte and the two-byte
+        // header form in one packet.
+        pb.set_rtp_stream_id(spec.rid, spec.rid_ext_id);
+    }
     pb.set_payload(spec.payload);
 }
 

@@ -111,6 +111,7 @@ LNK2019: 无法解析的外部符号 I420Scale
   `nimrtc_vendor_libsamplerate` / `nimrtc_vendor_libvpx` / `yuv` / `SvtAv1Enc`）
 - `.github/workflows/ci.yml`（**可写**：把本片的校验工具接进 CI）
 - `tools/check_install_tree_vendor_closure.py`（**新增**：vendored 闭包校验工具）
+- `tools/check_install_tree_apple_frameworks.py`（**新增**：Apple 系统框架闭包校验工具 —— 静态归档保留目标码但**不保留**链接属性，所以 vendored 归档引用的系统框架名会从安装后的链接行里消失，与 Windows SDK import library 同形）
 - `tests/acceptance/v1-install-tree-vendor-closure/acceptance.test.cjs`（**新增**：本片验收）
 - `CHANGELOG.md`（**可写**）
 - `specs/slices/v1-install-tree-vendor-closure.md`（**可写**）
@@ -421,7 +422,6 @@ SvtAv1Enc）。
      形状一致；② 把 CI 的下游证明改成**引用 av1 编解码器**，让那个成员
      被拉起 —— 这会让缺归档立刻变成 LNK2019；③ 承认判据 5 是「配置」的
      属性（见上一条实施记录），在开关关着时**不**断言归档在树里。
-
 
 ## 实施记录（2026-12-08 · 第三轮：三个修法的**实测**结论）
 

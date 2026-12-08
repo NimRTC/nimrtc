@@ -425,9 +425,113 @@ aggregation lives in `net_feedback`.
 * **`kRembTrustFactor = 0.8` is unchanged.** F7 keeps the existing
   REMB-override semantics; REMB becomes one *input* rather than the only
   receiver-side opinion.
+* **A REMB raise is a bitrate change, so it observes
+  `change_interval`; and it is adopted only on a report that said the
+  path was clean.**  Decision 3 says "a REMB sample may only *raise*
+  the estimate" — but a raise is a bitrate change, and
+  `BweConfig::change_interval` is documented as "the minimum interval
+  between two consecutive bitrate changes" of *any* kind.  The override
+  consulted neither the interval nor the link's congestion verdict, so
+  the estimate could be moved 20 times per second by a peer that sends
+  REMB at 50 ms cadence, and a REMB could be adopted on a report that
+  the estimator itself had just called congested.
+
+  Three rules, in both front-ends:
+
+  * The raise observes `change_interval`.  A REMB that arrives too soon
+    is **deferred**, not discarded — "the interval has not passed" is
+    not "the receiver is wrong", and dropping it would make the
+    estimator ignore the receiver until the peer happened to send
+    another one.  The deferred raise lands on the first clean report
+    that follows the interval.
+  * The candidate is compared against **both** the smoothed value and
+    the current target.  The smoothed value is an exponentially
+    weighted average that *trails* the target, so comparing against it
+    alone let a REMB **lower** the target — a "raise" that undid the
+    response it was supposed to respect.
+  * The congestion guard is the **whole verdict** (`overuse`), not only
+    the delay trend (`delay_overuse`).  On the transport-cc path the
+    two are the same thing — the trend *is* the verdict — but on the
+    loss/RTT path the verdict comes from the RTT gate, and the trend
+    flag is always false there, so the guard was inert on that path.
+
+  A REMB raise is also recorded as a change and as the end of the
+  probe's run, so the additive increase does not claim the probe time
+  on top of a REMB raise.
 * The `net_feedback` module is named to avoid confusion with the existing
   `video_rtcp_feedback` module, which handles *video-side* PSFB / RTPFB
   feedback (NACK / PLI / FIR), not sender-side network feedback.
+* **Decision 4's "loss" is measured over a window, and smoothed**
+  (the `v1-bwe-loss-window` slice).  The per-feedback ratio
+  `tc_packets_lost / (tc_packets_received + tc_packets_lost)` is the raw
+  observation, and it is *not* comparable to a threshold: one lost packet
+  in a feedback that carries two packets is a 50 % ratio and a single
+  event.  RFC 8698 §5.1.2 (NADA — the specification RFC 8698 actually
+  is) measures the loss ratio "within the recent observation window
+  LOGWIN" and smooths it as `p_loss = ALPHA*p_inst + (1-ALPHA)*p_loss`;
+  the defaults are `LOGWIN = 500 ms` and `ALPHA = 0.1`.  Two
+  configuration fields carry them (`plugins::NetFeedbackConfig`:
+  `loss_observation_window`, `loss_smoothing_alpha`), two snapshot fields
+  carry the result (`plugins::NetFeedbackSnapshot`: `tc_loss_ratio`,
+  `has_tc_loss_ratio`), and two feedback fields carry it to the estimator
+  (`plugins::BweFeedback`: `windowed_loss_rate`, `has_windowed_loss_rate`).
+  The estimator judges the **windowed** ratio and falls back to the
+  per-feedback one only when no windowed ratio is available — so a caller
+  that produces no windowed ratio (a custom `INetFeedback`, an existing
+  test) behaves exactly as before.
+* **The overlapping feedback windows are de-duplicated at the collector.**
+  The transport-wide-cc draft says the base sequence number "is not
+  necessarily increased for every feedback; in the case of reordering it
+  may be decreased", and that a previously-reported packet must be
+  re-marked "not received".  So a packet can appear again in the next
+  feedback — and counting that second appearance would double-count every
+  reordered packet.  The packet's fate was decided the first time it was
+  reported, so it is counted exactly once.  The collector is the only
+  place that knows which sequence numbers are new, which is why the
+  measurement lives here and not in the estimator.
+* **The windowed ratio is reported only once the window is full.**  A ratio
+  over a partial window is not comparable to a threshold expressed for a
+  full one, so `has_tc_loss_ratio` stays false until the window either
+  covers the full observation span or holds enough packets for the ratio
+  to mean anything (50 packets — one packet out of fifty is exactly the
+  2 % threshold, which is the finest granularity that threshold can be
+  decided at).
+* **The 2 % threshold is this repository's own tuning.**  RFC 8698 §5.1.2
+  measures the loss ratio but does not threshold it; NADA folds the loss
+  into a delay-equivalent with `DLOSS` and compares *that* against a
+  reference ratio (`PLRREF = 0.01`) — a different mechanism.  The
+  "one loss event, one halving" rule that the estimator uses is TFRC's
+  (RFC 5348 §5.2), not RFC 8698's.  Both mis-citations were corrected in
+  the same slice.
+* **The criterion judges the loss's *count*, not only its ratio.**  A ratio
+  over N packets resolves to 1/N, so a 2 % threshold is *finer than the
+  measurement can decide*: one packet out of fifty is 2 % (exactly the
+  threshold), one packet out of twenty is 5 %, and twenty packets out of a
+  hundred is 20 % — all three cross the same threshold, and the criterion
+  treated them alike.  One jittered packet was therefore enough to spend a
+  whole congestion episode's bandwidth.
+  The criterion is therefore two conditions: the windowed ratio is at or
+  above the threshold, **and** the window's lost-packet count is **more than
+  one**.  What restores the resolution is not a different percentage — a
+  percentage is resolution-free, and any value of it only decides which of
+  the two cases crosses first — but the **count**, because the count is the
+  measurement that still carries what the ratio threw away.  One lost packet
+  is the finest distinction the measurement can make, so it is noise by
+  construction; a *run* of losses (two or more) is congestion.
+  The count and the ratio must describe the **same population**, so the
+  collector publishes the window's **de-duplicated** counts next to the
+  ratio (`plugins::NetFeedbackSnapshot`: `tc_window_packets_lost`,
+  `tc_window_packets_total`) and the engine carries them to the estimator
+  (`plugins::BweFeedback`: `windowed_packets_lost`,
+  `windowed_packets_total`).
+  The criterion itself has **one** implementation
+  (`src/modules/bwe/src/loss_criterion.hpp`), shared by both front-ends: a
+  front-end is a choice the host makes, and switching between them must not
+  change what the estimator believes about the link (the REMB guard above
+  had already diverged once for exactly that reason).  When the count is
+  not available — a custom `INetFeedback`, a hand-built `BweFeedback` —
+  the criterion falls back to the ratio alone, so those callers behave
+  exactly as before.
 
 ## Status
 

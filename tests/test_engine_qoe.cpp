@@ -220,6 +220,13 @@ public:
         return bus_->take(index_);
     }
 
+    // This fake **does** implement the app-data seam (the two methods
+    // above deliver to the bus), so it must say so.  The seam's
+    // capability query defaults to "no" — a backend that implements the
+    // seam without declaring it is reported as unable to carry app
+    // data, and the engine then refuses to open the control channel.
+    bool supports_app_data() const noexcept override { return true; }
+
 private:
     AppDataBus* bus_ = nullptr;
     int index_ = 0;

@@ -62,8 +62,25 @@ constexpr double kDeltaUnitMs = 0.25;
 // connection cannot grow the snapshot without limit.
 constexpr std::size_t kMaxArrivalSamples = 1024;
 
-} // namespace
+// How many of the most recent transport-wide sequence numbers are
+// remembered for the "already counted" test.
+//
+// The transport-wide sequence number is 16 bits and moves forward, so a
+// packet that was reported once can only reappear while the feedback
+// windows still overlap.  The window is a *sliding* one indexed by the
+// sequence number itself (see `Collector::account_sequence`), so the
+// test is O(1) rather than a scan over the remembered numbers.
 
+// The minimum number of packets the observation window must hold before
+// the windowed loss ratio is reported.
+//
+// The judgement threshold is a *ratio* (2 %), and a ratio over one
+// packet is either 0 % or 100 % — neither is comparable to a 2 %
+// threshold.  Fifty packets make one packet exactly 2 %, which is the
+// finest granularity a 2 % threshold can be decided at.
+constexpr std::uint32_t kMinWindowPackets = 50;
+
+} // namespace
 // ---------------------------------------------------------------------------
 // Construction / lifecycle
 // ---------------------------------------------------------------------------
@@ -92,6 +109,22 @@ void Collector::reset() noexcept {
     prev_cumulative_lost_ = 0;
     has_prev_cumulative_lost_ = false;
     transport_cc_unavailable_ = false;
+    // The loss window is session state: it describes the packets of one
+    // stream, so a restart has to start it over.  (A stream restart
+    // renumbers the transport-wide sequence numbers anyway, so carrying
+    // the old window over would compare two different numberings.)
+    loss_window_.clear();
+    smoothed_loss_ratio_ = 0.0;
+    has_smoothed_loss_ratio_ = false;
+    has_full_loss_window_ = false;
+    // The accounted-sequence window is cleared with a *tag* sweep rather
+    // than a value sweep: setting every tag to a value that cannot be a
+    // real sequence number would work, but the tags are sequence
+    // numbers, so "no tag" has to be representable.  Clearing the bitmap
+    // is enough, because a slot is only a hit when the bitmap says so
+    // *and* the tag matches -- and a cleared bitmap never says so.
+    accounted_seq_bits_.fill(0);
+    accounted_seq_tags_.fill(0);
     // The clock rate is a property of the negotiated stream, not of the
     // collector's state, so it survives a reset.  So do the policy and
     // the peer's capabilities: both describe the *session*, not the
@@ -287,9 +320,21 @@ void Collector::handle_transport_cc(core::ByteSpan block, core::TimePoint now) n
     std::vector<double> deltas;
     deltas.reserve(f.packets.size());
 
+    // The packets this feedback contributes to the observation window.
+    //
+    // The counts below are the raw per-feedback counts — what the peer
+    // said about *this* feedback.  The window counts are different: a
+    // transport-cc feedback overlaps the previous one, and the packets
+    // in the overlap must not be counted twice.
+    std::uint32_t window_received = 0;
+    std::uint32_t window_lost = 0;
+
+    std::uint16_t seq = f.base_seq;
     for (const rtp::TransportCcPacketStatus& p : f.packets) {
+        bool is_received = true;
         switch (p.status) {
             case rtp::PacketStatus::NotReceived:
+                is_received = false;
                 ++lost;
                 break;
             case rtp::PacketStatus::Received:
@@ -307,6 +352,17 @@ void Collector::handle_transport_cc(core::ByteSpan block, core::TimePoint now) n
                 ++received;
                 break;
         }
+
+        // Count the packet towards the observation window only if this
+        // is the first time its sequence number is reported.
+        if (account_sequence(seq)) {
+            if (is_received) {
+                ++window_received;
+            } else {
+                ++window_lost;
+            }
+        }
+        ++seq;
     }
 
     snap_.has_transport_cc = true;
@@ -333,7 +389,139 @@ void Collector::handle_transport_cc(core::ByteSpan block, core::TimePoint now) n
     }
     snap_.tc_arrival_deltas_ms = std::move(deltas);
 
+    // ---- The windowed, smoothed loss ratio (RFC 8698 §5.1.2) -----------
+    //
+    // The loss ratio the judgement belongs on is measured over an
+    // observation window and smoothed; the per-feedback ratio above is
+    // the raw observation.  One lost packet in a short feedback is a
+    // large *ratio* and a single *event*, and only the windowed ratio
+    // can tell those two apart.
+    update_loss_window(now, window_received, window_lost);
+
     refresh_source(now);
+}
+
+// ---------------------------------------------------------------------------
+// The windowed transport-cc loss ratio (RFC 8698 §5.1.2)
+// ---------------------------------------------------------------------------
+
+bool Collector::account_sequence(std::uint16_t seq) noexcept {
+    // Has this sequence number been counted before?  A transport-cc
+    // feedback may overlap the previous one, and the overlap must not be
+    // counted twice — neither as a loss nor as a receipt.
+    //
+    // The test is O(1): the sequence number indexes the sliding window
+    // directly, and the slot's *tag* says which sequence number it last
+    // held.  A tag mismatch means the slot has been recycled for a
+    // different sequence number, so the answer is "not counted".
+    const std::size_t slot = static_cast<std::size_t>(seq) & (kSeqWindow - 1);
+
+    if (accounted_seq_tags_[slot] == seq) {
+        const std::size_t word = slot / 64;
+        const std::uint64_t bit = std::uint64_t{1} << (slot % 64);
+        if ((accounted_seq_bits_[word] & bit) != 0) {
+            return false;
+        }
+    }
+
+    // New sequence number: claim the slot and mark it accounted.
+    accounted_seq_tags_[slot] = seq;
+    accounted_seq_bits_[slot / 64] |= (std::uint64_t{1} << (slot % 64));
+    return true;
+}
+
+void Collector::update_loss_window(core::TimePoint now,
+                                   std::uint32_t received,
+                                   std::uint32_t lost) noexcept {
+    // A non-positive window disables the windowing: the estimator then
+    // keeps its per-feedback judgement.
+    if (config_.loss_observation_window.count() <= 0) {
+        snap_.has_tc_loss_ratio = false;
+        snap_.tc_loss_ratio = 0.0;
+        snap_.tc_window_packets_lost = 0;
+        snap_.tc_window_packets_total = 0;
+        return;
+    }
+
+    loss_window_.push_back(LossWindowEntry{now, received, lost});
+
+    // Roll the window: a feedback that fell out of the observation
+    // window no longer contributes.
+    const core::TimePoint cutoff =
+        now - config_.loss_observation_window;
+    while (loss_window_.size() > 1 &&
+           loss_window_.front().at < cutoff) {
+        loss_window_.erase(loss_window_.begin());
+    }
+
+    std::uint32_t window_received = 0;
+    std::uint32_t window_lost = 0;
+    for (const LossWindowEntry& e : loss_window_) {
+        window_received += e.received;
+        window_lost += e.lost;
+    }
+    const std::uint32_t window_total = window_received + window_lost;
+    if (window_total == 0) {
+        return;
+    }
+
+    const double instantaneous =
+        static_cast<double>(window_lost) / static_cast<double>(window_total);
+
+    // The window is "full" when it covers the whole observation span,
+    // or when it holds enough packets for the ratio to mean anything.
+    //
+    // The time condition is the specification's; the packet condition
+    // is what makes the window usable at a low bitrate, where a feedback
+    // can cover only a few milliseconds and no amount of waiting would
+    // fill the window with *packets*.
+    const bool window_covers_span =
+        !loss_window_.empty() && (now - loss_window_.front().at) >=
+                                    config_.loss_observation_window;
+    const bool window_has_packets = window_total >= kMinWindowPackets;
+    if (window_covers_span || window_has_packets) {
+        has_full_loss_window_ = true;
+    }
+
+    // Exponential smoothing (RFC 8698 §5.1.2):
+    //     p_loss = ALPHA*p_inst + (1-ALPHA)*p_loss
+    double alpha = config_.loss_smoothing_alpha;
+    if (alpha < 0.0) {
+        alpha = 0.0;
+    } else if (alpha > 1.0) {
+        alpha = 1.0;
+    }
+    if (!has_smoothed_loss_ratio_) {
+        // The first sample seeds the smoothed value.  Discounting it
+        // would hide the first loss entirely, which is the opposite of
+        // what the smoothing is for.
+        smoothed_loss_ratio_ = instantaneous;
+        has_smoothed_loss_ratio_ = true;
+    } else {
+        smoothed_loss_ratio_ =
+            alpha * instantaneous + (1.0 - alpha) * smoothed_loss_ratio_;
+    }
+
+    // A ratio measured over a partial window is not comparable to a
+    // threshold expressed for a full one, so it is reported as "not
+    // measured" until the window is full.
+    snap_.has_tc_loss_ratio = has_full_loss_window_;
+    snap_.tc_loss_ratio = smoothed_loss_ratio_;
+
+    // The window's **counts** are published next to the ratio.
+    //
+    // The ratio is the smoothed one, and a smoothed ratio has lost the
+    // thing the judgement actually needs: how many packets were lost.
+    // A ratio over N packets resolves to 1/N — one packet in twenty is
+    // 5 %, and twenty packets out of a hundred is 20 %, and *a
+    // threshold of 2 % crosses both*.  The count is what separates
+    // them, so the estimator gets it.
+    //
+    // The counts are the **window's** counts (after the overlapping
+    // feedback windows were de-duplicated), not the last feedback's:
+    // they have to describe the same population the ratio describes.
+    snap_.tc_window_packets_lost = window_lost;
+    snap_.tc_window_packets_total = window_total;
 }
 
 // ---------------------------------------------------------------------------

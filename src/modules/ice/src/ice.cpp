@@ -1458,6 +1458,23 @@ plugins::Status IceTransport::set_remote_description(std::string_view sdp) noexc
         // agent_gather_candidates().  This is the preferred path for loopback
         // tests: the answerer knows the offerer's ICE credentials before its
         // ICE transport opens, so libjuice sets the agent to CONTROLLED.
+        //
+        // The block is **validated** before it is parked.  Deferring the
+        // parse to `create_agent()` would mean a malformed description is
+        // only noticed when the session opens -- and by then the error
+        // surfaces as "the peer never connected", with the corrupt input
+        // long gone from the message.  Rejecting it here keeps the error
+        // attached to the call that carried it.
+        //
+        // The credentials are mandatory (RFC 8445 §5.3: an ICE agent needs
+        // both ice-ufrag and ice-pwd), so their absence is a malformed
+        // description rather than an empty one.
+        if (ufrag.empty() || pwd.empty()) {
+            core::log::Logger::instance().error(
+                "ice: the remote ICE description is missing its "
+                "credentials (ice-ufrag / ice-pwd)");
+            return plugins::kErrInvalidParam;
+        }
         impl_->pending_remote_sdp_ = tmp;
         impl_->remote_ufrag_str = ufrag;
         impl_->remote_pwd_str = pwd;
@@ -1795,19 +1812,31 @@ bool IceTransport::selected_path_is_relayed() const noexcept {
     // The TCP driver (RFC 6544) has no TURN allocation, so its path is
     // never relayed.  Report it first so the answer never flaps between
     // "udp" and "tcp" as the two sources settle (ADR-028 Decision 6).
+    //
+    // The agent handle is copied under the lock: `close()` (and an ICE
+    // restart) drops it, and this accessor runs on the host's stats
+    // thread while the session may be tearing down.  Calling into
+    // libjuice with a stale handle would be a use-after-free.
+    juice_agent_t* agent = nullptr;
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         if (impl_->tcp_driver_) {
             if (impl_->tcp_driver_->nominated()) return false;
         }
+        agent = impl_->agent;
     }
-    if (!impl_->agent) return false;
+    if (!agent) return false;
 
     // libjuice answers from the entry that carries the traffic, which is
     // the authority on where the bytes go -- unlike the pair's candidate
     // types, which can read "host" on both ends while the media still
     // crosses a relay allocation.
-    return juice_is_selected_path_relayed(impl_->agent) == 1;
+    //
+    // libjuice publishes the verdict as an atomic snapshot that its ICE
+    // thread refreshes, so this read is a single atomic load: it neither
+    // takes the connection lock nor walks the candidate list.  The stats
+    // thread therefore never blocks behind the ICE thread's bookkeeping.
+    return juice_is_selected_path_relayed(agent) == 1;
 }
 
 plugins::Status IceTransport::gather_candidates() noexcept {

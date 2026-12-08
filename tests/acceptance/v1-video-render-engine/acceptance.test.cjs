@@ -77,7 +77,12 @@ function countCtest(nameRe) {
 
 // 生产源码路径。
 const ENGINE_HPP   = path.join(ROOT, 'src/engine/include/nimrtc/engine/engine.hpp');
-const MEDIA_CPP    = path.join(ROOT, 'src/engine/src/engine_media.cpp');
+// video sink 的解析与降级现在住在 `video_pipeline.cpp`（VideoPipeline 协作者
+// 拆分时从 engine_media.cpp 搬过来的，逻辑逐字保留）。断言跟着代码走。
+const MEDIA_CPP    = path.join(ROOT, 'src/engine/src/video_pipeline.cpp');
+// Stats 快照的回填仍归 engine 所有（那两个字段是 engine 的私有成员，
+// 不是 sink 插件的），所以它还住在 engine_media.cpp。
+const ENGINE_MEDIA_CPP = path.join(ROOT, 'src/engine/src/engine_media.cpp');
 const POLICY_HPP   = path.join(ROOT, 'src/engine/src/engine_render_policy.hpp');
 const POLICY_CPP   = path.join(ROOT, 'src/engine/src/engine_render_policy.cpp');
 const D3D11_CPP    = path.join(ROOT, 'src/modules/video_sink/src/d3d11_renderer.cpp');
@@ -106,7 +111,7 @@ test('判据 1：默认值是 "auto"；验证方式：静态检查 engine.hpp �
 test('判据 2："" → headless；验证方式：静态检查取值表 + 单测文件用例', () => {
     const media = readText(MEDIA_CPP);
     assert.match(media, /configured\.empty\(\)\s*\|\|\s*configured\s*==\s*"headless"/,
-        'engine_media.cpp 必须把 "" 与 "headless" 合并进同一条头less 分支');
+        'video_pipeline.cpp 必须把 "" 与 "headless" 合并进同一条头less 分支');
     assert.match(media, /make_plugin<&pal::resolve_video_sink>\(\s*"headless"/,
         '该分支必须实例化 headless sink');
     const testCpp = readText(TEST_CPP);
@@ -119,8 +124,8 @@ test('判据 2："" → headless；验证方式：静态检查取值表 + 单测
 test('判据 3："none" → 无 sink；验证方式：静态检查 + 单测文件用例', () => {
     const media = readText(MEDIA_CPP);
     assert.match(media, /configured\s*==\s*"none"/,
-        'engine_media.cpp 必须有 "none" 分支');
-    assert.match(media, /configured == "none"[\s\S]*?\{[\s\S]*?video_sink_backend_\s*=\s*""/,
+        'video_pipeline.cpp 必须有 "none" 分支');
+    assert.match(media, /configured == "none"[\s\S]*?\{[\s\S]*?sink_backend_\s*=\s*""/,
         '"none" 分支必须把 backend 记为空串且不实例化 sink');
     const testCpp = readText(TEST_CPP);
     assert.match(testCpp, /TEST_F\s*\(\s*EngineRenderPolicy\s*,\s*NoneInstallsNoSink\s*\)/,
@@ -195,7 +200,9 @@ test('判据 8：平台后端 open() 失败 → 降级 + warn；验证方式：�
     assert.match(media, /missing_mode\s*=\s*pal::PluginFailureMode::Warn/,
         '"auto" 的 missing 模式也必须是 Warn');
     // 降级不是静默的：degrade_sink 的实现体里必须有一行 warn。
-    assert.match(media, /void NimRTCEngine::degrade_sink[\s\S]*?Logger::instance\(\)\.warn\(/,
+    // （degrade_sink 随 VideoPipeline 协作者一起搬到了 video_pipeline.cpp，
+    //  所以限定符是 VideoPipeline:: 而不是 NimRTCEngine::。）
+    assert.match(media, /void VideoPipeline::degrade_sink[\s\S]*?Logger::instance\(\)\.warn\(/,
         '降级必须 warn（判据 D2-1「never a silent drop」）');
     const testCpp = readText(TEST_CPP);
     assert.match(testCpp, /TEST_F\s*\(\s*EngineRenderPolicy\s*,\s*AutoBackendOpenFailureDegradesToHeadless\s*\)/,
@@ -220,9 +227,9 @@ test('判据 9：无平台后端 → 降级 "no-platform-backend"；验证方式
 
 test('判据 10："auto" 成功 → 报实际后端 id + 空原因；验证方式：静态检查 + 单测文件用例', () => {
     const media = readText(MEDIA_CPP);
-    assert.match(media, /video_sink_backend_\s*=\s*id;/,
+    assert.match(media, /sink_backend_\s*=\s*id;/,
         '解析成功必须把 backend 记为实际后端 id');
-    assert.match(media, /video_sink_backend_reason_\s*=\s*"";/,
+    assert.match(media, /sink_backend_reason_\s*=\s*"";/,
         '解析成功必须把 reason 清空');
     const testCpp = readText(TEST_CPP);
     assert.match(testCpp, /TEST_F\s*\(\s*EngineRenderPolicy\s*,\s*AutoResolvesToThePlatformBackend\s*\)/,
@@ -238,7 +245,7 @@ test('判据 10："auto" 成功 → 报实际后端 id + 空原因；验证方�
 // ---------------------------------------------------------------------------
 test('判据 11：显式 id 解析到自身、不降级；验证方式：静态检查 + 单测文件用例', () => {
     const media = readText(MEDIA_CPP);
-    assert.match(media, /video_sink_backend_\s*=\s*std::string\(configured\);/,
+    assert.match(media, /sink_backend_\s*=\s*std::string\(configured\);/,
         '显式 id 成功时必须把 backend 记为配置的 id（不降级）');
     const testCpp = readText(TEST_CPP);
     assert.match(testCpp, /TEST_F\s*\(\s*EngineRenderPolicy\s*,\s*StatsReportTheActualBackendId\s*\)/,
@@ -246,12 +253,15 @@ test('判据 11：显式 id 解析到自身、不降级；验证方式：静态�
 });
 
 test('判据 12：显式 id open 失败是硬错误；验证方式：静态检查 + 单测文件用例', () => {
-    const media = readText(MEDIA_CPP);
-    assert.match(media, /core::kVideoSinkOpenFailed/,
+    const pipeline = readText(MEDIA_CPP);
+    assert.match(pipeline, /core::kVideoSinkOpenFailed/,
         '显式 id 的 open 失败必须返回 kVideoSinkOpenFailed');
+    // last_open_rc 是 engine 的状态（session_state），归 engine_media.cpp 所有；
+    // 失败模式是 VideoPipeline 里的插件规格。
+    const media = readText(ENGINE_MEDIA_CPP);
     assert.match(media, /last_open_rc\s*=\s*rc;/,
         '硬错误必须记入 last_open_rc');
-    assert.match(media, /open_fail_mode\s*=\s*pal::PluginFailureMode::Error/,
+    assert.match(pipeline, /open_fail_mode\s*=\s*pal::PluginFailureMode::Error/,
         '显式 id 的 open 失败模式必须是 Error（硬承诺），与 auto 的 Warn 相反');
     const testCpp = readText(TEST_CPP);
     assert.match(testCpp, /TEST_F\s*\(\s*EngineRenderPolicy\s*,\s*ExplicitOpenFailureIsHardError\s*\)/,
@@ -336,24 +346,24 @@ test('判据 18：Stats::video_sink_backend 报实际后端；验证方式：静
     const engineHpp = readText(ENGINE_HPP);
     assert.match(engineHpp, /std::string\s+video_sink_backend\s*;/,
         '公开 Stats 必须加 video_sink_backend 字段');
-    const media = readText(MEDIA_CPP);
+    const media = readText(ENGINE_MEDIA_CPP);
     assert.match(media, /out\.video_sink_backend\s*=\s*video_sink_backend_/,
         'Stats 快照必须回填 video_sink_backend');
     const testCpp = readText(TEST_CPP);
     assert.match(testCpp, /StatsReportTheActualBackendId/,
         '单测文件必须钉死 stats 报实际后端 id');
 });
-
 test('判据 19：降级时 reason 非空；验证方式：静态检查 + 单测文件用例', () => {
     const engineHpp = readText(ENGINE_HPP);
     assert.match(engineHpp, /std::string\s+video_sink_backend_reason\s*;/,
         '公开 Stats 必须加 video_sink_backend_reason 字段');
-    const media = readText(MEDIA_CPP);
+    const media = readText(ENGINE_MEDIA_CPP);
     assert.match(media, /out\.video_sink_backend_reason\s*=\s*video_sink_backend_reason_/,
         'Stats 快照必须回填 video_sink_backend_reason');
-    assert.match(media, /video_sink_backend_reason_\s*=\s*std::string\(reason\);/,
+    const pipeline = readText(MEDIA_CPP);
+    assert.match(pipeline, /sink_backend_reason_\s*=\s*std::string\(reason\);/,
         '降级时必须把原因写进内部状态');
-    assert.match(media, /video_sink_backend_reason_\s*=\s*"";/,
+    assert.match(pipeline, /sink_backend_reason_\s*=\s*"";/,
         '未降级时必须把 reason 清空');
     const testCpp = readText(TEST_CPP);
     assert.match(testCpp, /"backend-open-failed"/,
@@ -431,6 +441,10 @@ test('写集边界：本片改动仅限写集范围；验证方式：改动清�
         'src/engine/src/engine_render_policy.hpp',
         'src/engine/src/engine_render_policy.cpp',
         'src/engine/src/engine_media.cpp',
+        // video sink 的解析/降级后来搬到了 VideoPipeline 协作者
+        // （src/engine/src/video_pipeline.cpp）—— 规格写的时候它还在
+        // engine_media.cpp，所以这里两个都留着。
+        'src/engine/src/video_pipeline.cpp',
         'src/engine/CMakeLists.txt',
         'src/modules/video_sink/src/d3d11_renderer.cpp',
         'src/modules/video_sink/src/metal_renderer.cpp',
@@ -452,6 +466,7 @@ test('写集边界：本片改动仅限写集范围；验证方式：改动清�
         'src/engine/src/engine_render_policy.hpp',
         'src/engine/src/engine_render_policy.cpp',
         'src/engine/src/engine_media.cpp',
+        'src/engine/src/video_pipeline.cpp',
         'src/engine/CMakeLists.txt',
         'src/engine/tests/test_engine_render_policy.cpp',
         // 渲染器：三个平台的自建窗口 / 可区分失败

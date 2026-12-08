@@ -88,3 +88,48 @@ if(NIMRTC_PLUGINS_DAV1D AND NIMRTC_VENDORED_DAV1D AND
             DISCOVERY_TIMEOUT 10)
     endif()
 endif()
+
+# -----------------------------------------------------------------------------
+# test_svt_av1_roundtrip — the SVT-AV1 -> dav1d software AV1 round-trip
+# (slice v2-svt-av1-roundtrip).
+#
+# The executable is *always* built so the default (option-OFF) build
+# still exercises the registry-absence half of the slice and reports an
+# explicit "option off" skip; the round-trip body is compiled in only
+# when both the vendored SVT-AV1 build and the vendored dav1d are
+# present.  `NIMRTC_PLUGINS_SVT_AV1_ON` is PUBLIC on nimrtc::av1 and
+# propagates automatically; `NIMRTC_PLUGINS_DAV1D_ON` is PRIVATE, so it
+# is added here under the same condition used for test_dav1d_software.
+# -----------------------------------------------------------------------------
+add_executable(test_svt_av1_roundtrip test_svt_av1_roundtrip.cpp)
+
+set_target_properties(test_svt_av1_roundtrip PROPERTIES
+    VS_LINK_LIBRARY_DEPENDENCIES TRUE)
+
+nimrtc_apply_options(test_svt_av1_roundtrip LENIENT)
+
+target_link_libraries(test_svt_av1_roundtrip PRIVATE
+    nimrtc::av1
+    nimrtc::video_frame
+    nimrtc::video_payload
+    nimrtc::core
+    nimrtc::plugins
+    GTest::gtest_main
+    GTest::gtest)
+
+if(NIMRTC_PLUGINS_DAV1D AND NIMRTC_VENDORED_DAV1D AND
+   EXISTS "${CMAKE_SOURCE_DIR}/src/third_party/dav1d/src/include/dav1d/dav1d.h")
+    target_compile_definitions(test_svt_av1_roundtrip PRIVATE
+        NIMRTC_PLUGINS_DAV1D_ON=1)
+endif()
+
+add_test(NAME modules_av1_tests_test_svt_av1_roundtrip
+         COMMAND test_svt_av1_roundtrip)
+set_tests_properties(modules_av1_tests_test_svt_av1_roundtrip
+    PROPERTIES TIMEOUT 120)
+
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_svt_av1_roundtrip
+        PROPERTIES TIMEOUT 120
+        DISCOVERY_TIMEOUT 10)
+endif()

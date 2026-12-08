@@ -168,6 +168,26 @@ def is_skipped(path: Path, root: Path) -> bool:
     return any(part in SKIP_PARTS or part.startswith("build") for part in parts)
 
 
+def is_readable_file(path: Path) -> bool:
+    """True when the path is a file this process can read.
+
+    `Path.is_file()` follows symlinks, and it **raises** rather than
+    answering False when the link cannot be resolved -- on Windows, a
+    directory symlink whose target is missing reports as an unreadable
+    entry, and `stat()` fails with "access denied".  The staged DTLS
+    cert directory is such a link (`certs/` -> `.certs-gen-<tag>`), so
+    a scan that asks `is_file()` before it asks whether the path is
+    skipped crashes on a build tree that holds one.
+
+    The order matters: the skip check has to come first, because a
+    path under `build/` is never scanned, whatever it is.
+    """
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _blank(match: "re.Match[str]") -> str:
     """Replace a match with spaces, keeping its newlines.
 
@@ -358,7 +378,7 @@ def main(argv: list[str]) -> int:
 
     sources = [
         p for p in sorted(root.rglob("*.cpp"))
-        if p.is_file() and not is_skipped(p, root)
+        if not is_skipped(p, root) and is_readable_file(p)
     ]
 
     corpus = {p: p.read_text(encoding="utf-8", errors="replace") for p in sources}
@@ -375,9 +395,9 @@ def main(argv: list[str]) -> int:
     header_extern: set[str] = set()
     headers = [
         p for p in sorted(root.rglob("*"))
-        if p.is_file()
+        if not is_skipped(p, root)
         and p.suffix in {".hpp", ".h", ".hh", ".hxx"}
-        and not is_skipped(p, root)
+        and is_readable_file(p)
     ]
     for path in headers:
         text = strip_noise(path.read_text(encoding="utf-8", errors="replace"))

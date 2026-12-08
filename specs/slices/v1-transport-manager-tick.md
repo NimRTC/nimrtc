@@ -153,4 +153,62 @@ int NimRTCEngine::tick() noexcept {
 
 ## 实施发现
 
-（实施结束时填写）
+`tick()` 的瘦身、守则与收尾都已落地。实测值取自本 tree。
+
+### 一、`tick()` 的起点与终点
+
+口径与验收脚本 `tests/acceptance/v1-transport-manager-tick/acceptance.test.cjs`
+的 `rawBodySpan()` 一致：**起点/终点记的是 `tick()` 函数体的物理行数**
+（从签名行的 `{` 到配对 `}` 的闭区间行数），不是文件里的行号。
+
+- **起点实测 408** —— A4b6 开工前（`2ffe249c`）的 `tick()` 体行数。
+- **终点实测 285** —— 本 tree 现在的 `tick()` 体行数。
+
+对照：起点那次的签名行在 230、闭合 `}` 在 637，即 230–637 = 408 行；
+终点这次签名行在 285、闭合 `}` 在 569，即 285–569 = 285 行。行号本身
+也一并前移了（A4b1–A4b5 六片把传输编排逐步下沉，`tick()` 上方的内容
+也变短了），所以「起点行号」和「起点行数」是两回事，别混。
+
+守则的硬上限是「显著低于起点」（408 行的 3/4 ≈ 306，验收脚本取 300）；
+实测 285 通过，且验收脚本会交叉验证「实测体 ≤ 规格记录的终点 + 5」
+（285 ≤ 290 ✓），所以这两个数字必须与代码一致，否则验收会红。
+
+### 二、拆出的委托方法清单
+
+`tick()` 里属于传输编排的步骤改成对 `impl_->transport_manager.xxx()` 的委托。
+委托方法的**owner** 是 `src/engine/src/transport_manager.cpp`：
+
+| 委托方法 | 归属 |
+|---|---|
+| `push_bwe_estimate_to_scheduler` | `transport_manager.cpp` |
+| `compute_video_stream_shares_from_bwe` | `transport_manager.cpp` |
+| `drain_scheduler` | `transport_manager.cpp` |
+
+另外两个 `tick()` 内部的转发桩同样落在 `transport_manager.cpp`：
+`update_ice_send_gate`（ICE 发送闸）与 `poll_ice_recovery`（掉线恢复状态机，
+在 A3「TransportManager 拆分」里从 `engine_transport.cpp` 搬过来）。
+
+媒体平面仍由引擎驱动，`tick()` 体里保留的是引擎级流程（媒体节拍、回调派发、
+以及把这些节拍喂给 `TransportManager` 的顺序），不是传输细节。
+
+### 三、守则的豁免写法
+
+`tools/check_engine_layering.py` 新增的 `TransportManager` 集中守则：
+
+- **符号级**，不是 include 级。具体后端类型名 `ice::IceTransport`、
+  `DtlsSessionWolfSSL`、`DtlsSession`、`SrtpContext` 只允许在
+  `src/engine/src/transport_manager.cpp` 一个 `.cpp` 里被命名。
+- **只扫 `.cpp`**（`path.suffix != ".cpp"` 即跳过）。这就是规格 §二要求的
+  「显式豁免 `.hpp` 的前置声明」的落地方式：`transport_manager.hpp` 里的
+  `class SrtpContext;` 形态的前置声明、以及 `engine_impl.hpp` 里
+  `std::unique_ptr<srtp::SrtpContext> srtp;` 成员，都因为不在 `.cpp` 里
+  而天然不在守则的射程内。规格允许的「只允许 `class X;` 形态」由「只扫
+  `.cpp`」这条更强的规则一并满足 —— 守则根本不去看 `.hpp`，所以 `.hpp`
+  里写什么形态都不构成违规。
+- **先剥注释与字符串**，所以文档注释里提到 `srtp::SrtpContext` 不是一次使用。
+- **词界匹配**（`\b`）：`IDtlsSession`（接口）、`FakeDtlsSession`（测试替身）
+  都不算具体后端类型。
+- **一处窄豁免**：`(engine_transport_stats.cpp, "DtlsSession")` —— 该文件为
+  状态名映射（`nimrtc::dtls::DtlsSession::state_name(...)`）需要命名一次
+  `DtlsSession`。这是搬移后唯一幸存的代码级使用；除此之外任何文件都不许命名。
+

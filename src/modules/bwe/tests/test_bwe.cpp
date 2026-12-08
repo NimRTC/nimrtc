@@ -131,6 +131,61 @@ TEST(BweTest, LossCausesMultiplicativeDecrease) {
     EXPECT_EQ(e.reason, Estimate::Reason::AIMDDecrease);
 }
 
+TEST(BweTest, TheDecreaseIsBoundedByTheChangeInterval) {
+    // `BweConfig::change_interval` is documented as "the minimum
+    // interval between two consecutive bitrate changes" — *any* change,
+    // not just the additive one.  The decrease path did not consult it.
+    //
+    // That matters because the loss event is edge-triggered on the loss
+    // *rate* crossing the 2 % threshold.  A link whose loss rate
+    // crosses the threshold and falls back — which is what a link with
+    // occasional losses looks like, and what a transport-cc window of
+    // 50 packets with one lost packet produces — retriggers the event
+    // on every crossing, and each crossing halved the rate:
+    //
+    //     t=  0ms  loss=2%  ->  halve  (1.00 Mbps -> 0.50 Mbps)
+    //     t=100ms  loss=0%  ->  -
+    //     t=200ms  loss=2%  ->  halve  (0.50 Mbps -> 0.25 Mbps)
+    //     t=300ms  loss=0%  ->  -
+    //     t=400ms  loss=2%  ->  halve  (0.25 Mbps -> 0.125 Mbps)
+    //     ...
+    //
+    // Five halvings per second: the estimate reached the floor in one
+    // second, and the "one decrease per loss event" rule did not bound
+    // it, because every crossing *was* a new event.
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    c.min_bitrate_bps = 30'000;
+    Bwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+    // A loss event, then a clean sample, then another loss event — the
+    // shape of a link with occasional losses.
+    bwe.on_feedback(with_loss(0.03, t));
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(no_loss(t));
+
+    // The second loss event arrives 200 ms after the first change — the
+    // interval has passed, so it fires.  This is the bound working: at
+    // most one change per `change_interval`.
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(with_loss(0.03, t));
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 250'000u);
+
+    // A third loss event 100 ms after the second change: the interval
+    // has not passed, so it is deferred, not applied.
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(no_loss(t));
+    t += std::chrono::milliseconds(50);
+    bwe.on_feedback(with_loss(0.03, t));
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 250'000u);
+}
+
 TEST(BweTest, DecreaseClampedToMinBitrate) {
     Config c;
     c.initial_bitrate_bps = 100'000;
@@ -710,14 +765,69 @@ TEST(BweTest, AReorderedPacketIsNotAQueue) {
     // A negative delta means the packet arrived *before* its predecessor:
     // reordering, not congestion.  This is exactly what transport-cc
     // survives and a fraction-lost counter does not.
+    //
+    // The series is physically constructible: a packet that overtakes
+    // its predecessor contributes a negative delta, and the packet that
+    // follows it carries the *compensating* positive delta (the two
+    // packets' arrival instants are unchanged, only their order is).
+    // A negative delta without a compensating positive one cannot occur
+    // on the wire, and a test that builds one measures nothing.
     std::vector<double> reordered = steady_series(10, 4.0);
-    reordered[5] = -2.0;
+    // p5 arrives 4 ms *before* p4: -4 ms instead of +4 ms.
+    // p6 then arrives 8 ms after p4 (it was 4 ms after p5, which is now
+    // 4 ms earlier): +8 ms instead of +4 ms.
+    reordered[5] = -4.0;
+    reordered[6] = 8.0;
     bwe.on_feedback(transport_cc(t0, std::move(reordered)));
 
     bwe.on_feedback(transport_cc(t0 + std::chrono::milliseconds(50),
                                  steady_series(10, 8.0)));
     EXPECT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
     EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::TransportCcDelay);
+}
+
+TEST(BweTest, AReorderedPairDoesNotInflateTheMeasuredSpacing) {
+    // The mean-of-positive-deltas statistic was not robust against
+    // reordering.  It counted only the *positive* deltas, so a
+    // reordered pair's negative delta was discarded and its
+    // compensating positive delta kept — which *inflated* the measured
+    // spacing instead of cancelling the swap.
+    //
+    // The gate needs a 1.25 *ratio* against the baseline, so the
+    // inflation has to be large enough to clear it.  A series of six
+    // spacings with two swapped pairs measures (4+4+8+4+4+8)/6 = 6.0 ms
+    // against a 4.0 ms baseline — a ratio of 1.5, over the 1.25 gate —
+    // so two reordered pairs halved the estimate:
+    //
+    //     steady:            +4  +4  +4  +4  +4  +4   -> 4.000 ms
+    //     two pairs swapped: +4  -4  +8  +4  -4  +8   -> 6.000 ms
+    //
+    // The cumulative statistic is bounded by the *actual* elapsed time
+    // and cannot be inflated by a swap: it reads 2.667 ms for the same
+    // series.  That is an under-report rather than an over-report — the
+    // error is in the safe direction, because an under-reported
+    // spacing can never trigger a spurious back-off.
+    Bwe bwe(delay_trend_config());
+    const auto t0 = core::SteadyClock::now();
+
+    // A steady 4 ms spacing establishes the baseline.
+    bwe.on_feedback(transport_cc(t0, steady_series(6, 4.0)));
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    // The same 4 ms spacing, but with two pairs arriving in the
+    // opposite order.  Each pair's arrival instants are unchanged —
+    // only their order is.
+    std::vector<double> reordered = steady_series(6, 4.0);
+    reordered[2] = -4.0;
+    reordered[3] = 8.0;
+    reordered[4] = -4.0;
+    reordered[5] = 8.0;
+    bwe.on_feedback(transport_cc(t0 + std::chrono::milliseconds(50),
+                                 std::move(reordered)));
+
+    // No back-off: reordered packets are not congestion.
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::Initial);
 }
 
 TEST(BweTest, OurOwnDecreaseDoesNotFeedTheDelayTrend) {
@@ -762,4 +872,359 @@ TEST(GoogCcBweTest, TheTransportCcDelayTrendBacksOffTheGoogCcEstimate) {
     // the loss factor.
     EXPECT_EQ(bwe.estimate().target_bitrate_bps, 850'000u);
     EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::TransportCcDelay);
+}
+
+TEST(GoogCcBweTest, AReorderedPacketKeepsTheArrivalSeriesDriving) {
+    // The mean-of-positive-deltas statistic counted only the *positive*
+    // deltas, so the reordered packets were not merely mis-valued —
+    // they were not counted at all.  Four spacings is the smallest
+    // series the estimator accepts, and one swapped pair left only
+    // three positive deltas, so the sample failed the minimum and was
+    // discarded: the reorder destroyed the observation window, not
+    // just the observation.
+    //
+    // In the Goog-CC front-end a discarded sample is not silent: the
+    // RTT gate takes over as the fallback.  Here the RTT is set high
+    // enough that the fallback would call it overuse, so the test can
+    // see which signal drove the decision:
+    //
+    //   - the arrival series drove it -> no back-off;
+    //   - the RTT gate took over      -> a back-off to 85 %.
+    GoogCcBwe bwe(delay_trend_config());
+    const auto t0 = core::SteadyClock::now();
+
+    // A steady 4 ms spacing establishes the baseline.  The RTT starts
+    // low, so the RTT gate is quiet too.
+    Feedback first = transport_cc(t0, steady_series(4, 4.0));
+    first.rtt = core::Milliseconds{8};
+    bwe.on_feedback(first);
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    // The same 4 ms spacing with one pair swapped, and an RTT that
+    // would trip the RTT gate (8 ms baseline -> 60 ms is overuse).
+    Feedback second = transport_cc(t0 + std::chrono::milliseconds(50),
+                                   steady_series(4, 4.0));
+    second.arrival_deltas_ms[2] = -4.0;
+    second.arrival_deltas_ms[3] = 8.0;
+    second.rtt = core::Milliseconds{60};
+    bwe.on_feedback(second);
+
+    // The arrival series drove the sample, so the RTT gate did not:
+    // no back-off.
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::Initial);
+}
+
+TEST(GoogCcBweTest, APathChangeDoesNotLockTheEstimateAtTheFloor) {
+    // The delay baseline was the smallest RTT of the *whole session* —
+    // a monotonic minimum with no window.  When the path changed under
+    // the stream (P2P -> TURN relay, say), the new path's RTT was
+    // structurally larger than the old one's, so every subsequent
+    // feedback read as overuse:
+    //
+    //     8 ms  ->  60 ms  (the path changed)
+    //
+    // Each feedback multiplied the estimate by the back-off factor
+    // until it reached the floor, and then the decrease became a no-op
+    // — but the feedback had already been consumed by the overuse
+    // branch, so the growth branch was never reached again.  The
+    // estimate was pinned at `min_bitrate_bps` for the rest of the
+    // session, with no recovery path but `reset()`.
+    //
+    // The baseline now has a window: when it expires the path's floor
+    // is re-established from the current RTT, and the estimator can
+    // probe upwards again.
+    Config cfg = delay_trend_config();
+    cfg.min_bitrate_bps = 30'000;   // the production floor
+    GoogCcBwe bwe(cfg);
+    const auto t0 = core::SteadyClock::now();
+
+    // A fast path: the baseline is 8 ms.
+    Feedback fast = no_loss(t0, 100, core::Milliseconds{8});
+    bwe.on_feedback(fast);
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    // The path changes: the relay adds 52 ms.  Every feedback now
+    // exceeds the stale baseline by far more than the gate's margins.
+    // The feedback interval is 50 ms, so 40 rounds reach t0 + 2 s.
+    for (int i = 1; i <= 40; ++i) {
+        Feedback slow = no_loss(t0 + std::chrono::milliseconds(i * 50),
+                                100, core::Milliseconds{60});
+        bwe.on_feedback(slow);
+    }
+
+    // The estimate walked down towards the floor: every feedback read
+    // as overuse, because the baseline still described the old path.
+    EXPECT_LT(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    // The baseline window (10 s) expires, and the path's new floor is
+    // re-established from the current RTT.  The estimator is no longer
+    // comparing the relay's RTT against the direct path's RTT, so the
+    // growth branch is reachable again.
+    //
+    // 10 s of feedback at 50 ms per round is 200 rounds; the loop runs
+    // to 300 so that the window is comfortably past.
+    for (int i = 41; i <= 300; ++i) {
+        Feedback slow = no_loss(t0 + std::chrono::milliseconds(i * 50),
+                                100, core::Milliseconds{60});
+        bwe.on_feedback(slow);
+    }
+
+    // The estimate has left the floor and is probing upwards again.
+    EXPECT_GT(bwe.estimate().target_bitrate_bps, 30'000u);
+}
+
+// -----------------------------------------------------------------------------
+// The per-report raise verdict (`BweEstimate::raised_target`)
+// -----------------------------------------------------------------------------
+//
+// `BweEstimate::reason` is **sticky**: it names the last *change*, so it
+// survives a report that changed nothing.  A report that found the link
+// congested and therefore *held* the target still therefore carries the
+// previous clean report's `AIMDIncrease` -- which reads as a raise that
+// never happened.
+//
+// The saturated-link benchmark decided its regression guard on that
+// sticky reason, and went red on a link that was behaving correctly:
+// the loss event had been *deferred* by the `change_interval` bound, so
+// the estimator had (correctly) not raised the target, while the reason
+// still said it had.
+//
+// `raised_target` is the per-report answer, and these tests pin it.
+
+TEST(BweTest, ADecreaseReportsNoRaise) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    bwe.on_feedback(with_loss(0.20, t0));
+
+    const auto e = bwe.estimate();
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDDecrease);
+    EXPECT_FALSE(e.raised_target);
+}
+
+TEST(BweTest, ACleanProbeReportsARaise) {
+    Config c;
+    c.initial_bitrate_bps = 500'000;
+    c.increase_bps = 50'000;
+    c.change_interval = core::Milliseconds{10};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    bwe.on_feedback(no_loss(t0));                    // seeds the probe clock
+    bwe.on_feedback(no_loss(t0 + std::chrono::seconds(2)));
+
+    const auto e = bwe.estimate();
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDIncrease);
+    EXPECT_TRUE(e.raised_target);
+}
+
+TEST(BweTest, ADeferredLossEventReportsNoRaise) {
+    // The shape that made the benchmark flake: a loss event that the
+    // `change_interval` bound **defers**.  The estimator must not raise
+    // the target on that report -- the link is congested -- and the
+    // per-report verdict must say so, even though the sticky reason
+    // still names the previous clean report's increase.
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+
+    // A clean probe raises the target and sets the change clock.
+    bwe.on_feedback(no_loss(t));
+    t += std::chrono::milliseconds(300);
+    bwe.on_feedback(no_loss(t));
+    ASSERT_TRUE(bwe.estimate().raised_target);
+    ASSERT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDIncrease);
+
+    // Now a lossy report arrives 100 ms after that change: the interval
+    // has not passed, so the decrease is deferred.  The target must not
+    // be raised on this report.
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(with_loss(0.20, t));
+
+    const auto e = bwe.estimate();
+    EXPECT_FALSE(e.raised_target)
+        << "a report that found the link congested must not report a raise";
+    // The sticky reason still names the last *change* -- that is what it
+    // is for, and it is why the guard cannot be decided on it.
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDIncrease);
+
+    // Once the interval has passed, the deferred decrease fires.
+    t += std::chrono::milliseconds(200);
+    bwe.on_feedback(with_loss(0.20, t));
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDDecrease);
+    EXPECT_FALSE(bwe.estimate().raised_target);
+}
+
+TEST(GoogCcBweTest, ADecreaseReportsNoRaise) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{50};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    bwe.on_feedback(with_loss(0.20, t0));
+
+    const auto e = bwe.estimate();
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDDecrease);
+    EXPECT_FALSE(e.raised_target);
+}
+
+// -----------------------------------------------------------------------------
+// The congested time is not credited to the probe.
+//
+// The additive increase measures its elapsed time against a clock.  The
+// question this test asks is *which* clock: one that advances only when
+// the target is raised, or one that advances with the wall clock.
+//
+// It must be the first.  The time the link spends congested is time the
+// estimator was *not* probing — the multiplicative decrease owns the
+// rate then, and the additive increase is (correctly) blocked.  Crediting
+// that time turns a congestion episode into a single large step: the
+// target sat still for 5.7 s while a quarter of the packets were
+// dropped, and the first clean report then computed 5.7 s of increase
+// in one go and jumped the target by 36 %, straight back into the wall
+// it had just been throttled away from.
+//
+// That is exactly what the saturated-link benchmark's
+// `estimate_did_not_climb_while_congested` invariant was built to catch,
+// and it is what the trace showed before this fix.
+// -----------------------------------------------------------------------------
+TEST(BweTest, TheCongestedTimeIsNotCreditedToTheProbe) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.increase_bps = 50'000;        // 50 kbps per second
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+
+    // A clean report seeds the probe clock.
+    bwe.on_feedback(no_loss(t));
+
+    // Ten seconds of congestion.  The target is halved on the first
+    // lossy report and then held: the additive increase is blocked
+    // while the link is still lossy.
+    for (int i = 0; i < 50; ++i) {
+        t += std::chrono::milliseconds(200);
+        bwe.on_feedback(with_loss(0.20, t));
+    }
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+
+    // The first clean report after the episode.  Ten seconds of
+    // congestion are over, and none of them may be credited to the
+    // probe: the increase may be at most the time the probe actually
+    // ran, which is the time since the last raise.
+    t += std::chrono::milliseconds(200);
+    bwe.on_feedback(no_loss(t));
+
+    const auto e = bwe.estimate();
+    // The probe clock was seeded at the first clean report, so the
+    // elapsed time is 10.4 s -- but the *congested* 10 s of it must not
+    // count.  The raise is therefore bounded by the additive share of
+    // the clean time alone, and it must be nowhere near the 500 kbps a
+    // full 10.4 s of credit would produce.
+    EXPECT_LT(e.target_bitrate_bps, 600'000u)
+        << "the probe was credited with the time the link spent congested";
+    EXPECT_GT(e.target_bitrate_bps, 500'000u)
+        << "the probe must still be able to raise the target on a clean link";
+    EXPECT_TRUE(e.raised_target);
+}
+
+TEST(GoogCcBweTest, ACleanProbeReportsARaise) {
+    Config c;
+    c.initial_bitrate_bps = 500'000;
+    c.increase_bps = 50'000;
+    c.change_interval = core::Milliseconds{10};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    bwe.on_feedback(no_loss(t0));
+    bwe.on_feedback(no_loss(t0 + std::chrono::seconds(2)));
+
+    const auto e = bwe.estimate();
+    EXPECT_EQ(e.reason, Estimate::Reason::AIMDIncrease);
+    EXPECT_TRUE(e.raised_target);
+}
+
+TEST(GoogCcBweTest, ADeferredLossEventReportsNoRaise) {
+    // The same shape as the AIMD front-end's case, and the same
+    // requirement: the two front-ends must agree on it.
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+
+    bwe.on_feedback(no_loss(t));
+    t += std::chrono::milliseconds(300);
+    bwe.on_feedback(no_loss(t));
+    ASSERT_TRUE(bwe.estimate().raised_target);
+
+    t += std::chrono::milliseconds(100);
+    bwe.on_feedback(with_loss(0.20, t));
+
+    EXPECT_FALSE(bwe.estimate().raised_target)
+        << "a report that found the link congested must not report a raise";
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDIncrease);
+}
+
+// -----------------------------------------------------------------------------
+// The congested time is not credited to the probe (Goog-CC front-end).
+//
+// The same rule as the AIMD front-end's case of the same name, and the
+// same requirement: the two front-ends must agree on it.
+// -----------------------------------------------------------------------------
+TEST(GoogCcBweTest, TheCongestedTimeIsNotCreditedToTheProbe) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.increase_bps = 50'000;        // 50 kbps per second
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    GoogCcBwe bwe(c);
+
+    auto t = core::SteadyClock::now();
+
+    // A clean report seeds the probe clock.
+    bwe.on_feedback(no_loss(t));
+
+    // Ten seconds of congestion: the target is halved on the first
+    // lossy report and then held.
+    for (int i = 0; i < 50; ++i) {
+        t += std::chrono::milliseconds(200);
+        bwe.on_feedback(with_loss(0.20, t));
+    }
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+
+    // The first clean report after the episode.  None of the ten
+    // congested seconds may be credited to the probe.
+    t += std::chrono::milliseconds(200);
+    bwe.on_feedback(no_loss(t));
+
+    const auto e = bwe.estimate();
+    EXPECT_LT(e.target_bitrate_bps, 600'000u)
+        << "the probe was credited with the time the link spent congested";
+    EXPECT_GT(e.target_bitrate_bps, 500'000u)
+        << "the probe must still be able to raise the target on a clean link";
+    EXPECT_TRUE(e.raised_target);
 }

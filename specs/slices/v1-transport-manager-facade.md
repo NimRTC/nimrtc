@@ -1,4 +1,4 @@
-# Slice: v1-transport-manager-state
+# Slice: v1-transport-manager-facade
 
 ## Summary
 
@@ -48,7 +48,7 @@ A4 拆分序列的第 1 片（A4a 骨架已合入 `version/v5` @ `6b88cbb7`）�
 - `src/engine/src/engine_impl.hpp`（改：include + 加 `TransportManager` 成员 + 构造时注入）
 - `src/engine/src/只读 `src/engine/src/engine.cpp`（改：若 `Impl` 的构造点在这里，需要注入参数 —— **见 §四**）
 - `tests/test_engine_transport_manager.cpp`（改：加访问器可用性断言）
-- `tests/acceptance/v1-transport-manager-state/acceptance.test.cjs`（新增）
+- `tests/acceptance/v1-transport-manager-facade/acceptance.test.cjs`（新增）
 - `CHANGELOG.md`
 - `specs/slices/v1-transport-manager-facade.md`
 
@@ -238,7 +238,7 @@ struct NimRTCEngine::Impl {
    - 用守则同款口径数 `engine_impl.hpp` 的换行符，确认 **≤ 400**。
    - 改 `tests/test_engine_transport_manager.cpp`：加「5 个访问器可调用、
      读写生效、不崩」的断言。
-   - 新建 `tests/acceptance/v1-transport-manager-state/acceptance.test.cjs`。
+   - 新建 `tests/acceptance/v1-transport-manager-facade/acceptance.test.cjs`。
    - 补 `CHANGELOG.md` 与 §实施发现。
    - 全绿 → commit `test(engine): cover TransportManager state accessors`。
 
@@ -301,4 +301,87 @@ struct NimRTCEngine::Impl {
 
 ## 实施发现
 
-（实施结束时填写）
+本片按 §设计 采用「**注入引用**」路线：状态留在 `Impl` 不动，`TransportManager`
+只做门面。
+
+### 一、5 个访问器的最终形态
+
+`src/engine/src/transport_manager.hpp` 的声明（全部返回**可写引用**）：
+
+```cpp
+std::weak_ptr<nimrtc::dtls::IDtlsSession>& dtls_session();
+std::unique_ptr<nimrtc::srtp::SrtpContext>& srtp_context();
+TransportSession& transport_session();
+detail::SecurityState& security_state();
+detail::FeedbackState& feedback_state();
+```
+
+`src/engine/src/transport_manager.cpp` 的实现 —— 每个都**返回注入进来的同一个
+对象**（引用成员，不是拷贝、不是新对象）：
+
+```cpp
+std::weak_ptr<nimrtc::dtls::IDtlsSession>& TransportManager::dtls_session() { return impl_->dtls; }
+std::unique_ptr<nimrtc::srtp::SrtpContext>& TransportManager::srtp_context() { return impl_->srtp; }
+nimrtc::TransportSession& TransportManager::transport_session() { return impl_->session; }
+detail::SecurityState& TransportManager::security_state() { return impl_->security; }
+detail::FeedbackState& TransportManager::feedback_state() { return impl_->feedback; }
+```
+
+`unique_ptr` 槽位给的是**引用**而不是拷贝：插件的 create / close / reset 在
+这里做的动作要写回引擎自己那份，不能只改门面里的副本。
+
+### 二、`engine_impl.hpp` 的最终行数
+
+**最终换行符数 389**（守则同款口径：`text.count("\n")`），上限 400，余量 11 行。
+
+规格撰写时该文件正好 400 个换行符（余量为零），本片要加 1 个 include +
+1 个成员声明 + 注释共约 3 行，所以必须同时腾出等量行数 —— 按 §三 的推荐
+顺序做的是**压缩成员上方的大段说明注释**（保留解释性内容，尤其「为什么是
+weak_ptr」这类 ADR-014 的追溯凭据，没有删）。
+
+### 三、`Impl` 的注入写法
+
+用的是 §四 三选一里的**成员默认值初始化**（不是显式构造，也不是 `bind()`）：
+
+```cpp
+// ---- Transport collaboration (A4b1) --------------------------------
+// Facade over the transport members above: references, no ownership.
+detail::TransportManager transport_manager{dtls, srtp, session, security, feedback};
+```
+
+要点：
+
+- `transport_manager` 声明为 `Impl` 的**最后一个成员**。成员按声明顺序初始化，
+  所以 `dtls` / `srtp` / `session` / `security` / `feedback` 在它之前已构造完毕，
+  取地址是安全的。
+- `Impl` 因此**不需要**显式构造函数 —— 用聚合初始化就够，`src/engine/src/engine.cpp`
+  的创建点**一行没改**（验收判据 9 成立）。
+- `TransportManager` 侧是注入式构造，5 个参数全是引用：
+
+  ```cpp
+  TransportManager(
+      std::weak_ptr<nimrtc::dtls::IDtlsSession>& dtls,
+      std::unique_ptr<nimrtc::srtp::SrtpContext>& srtp,
+      TransportSession& session,
+      detail::SecurityState& security,
+      detail::FeedbackState& feedback);
+  ```
+
+  `Impl` 内部用聚合初始化绑定引用成员（`Impl{dtls, srtp, session, security,
+  feedback}`）—— §一 允许的两种写法之一，没有引入第三种。
+
+### 四、header 纪律的落地
+
+§二 的前置声明 / include 判据按原样执行：
+
+- `nimrtc::dtls::IDtlsSession`（接口）与 `nimrtc::srtp::SrtpContext`（具体后端）
+  都用**前置声明**（`class IDtlsSession;` / `class SrtpContext;`）——
+  规格允许的前置声明路线，**没有**退到 `void*` + `static_cast` 的备选写法。
+- `TransportSession` 用 include `<nimrtc/transport/transport_stack.hpp>`
+  （按引用成员需要完整类型）。
+- `detail::SecurityState` / `detail::FeedbackState` 用 include 引擎自己的状态头。
+
+`transport_manager.hpp` **不 include** `engine_impl.hpp`、**不命名**
+`NimRTCEngine::Impl`、**不出现** `impl_->`，也不 include `<nimrtc/ice/` 或
+`<nimrtc/srtp/`。
+

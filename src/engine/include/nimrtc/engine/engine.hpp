@@ -77,6 +77,7 @@
 #ifndef NIMRTC_ENGINE_ENGINE_HPP
 #define NIMRTC_ENGINE_ENGINE_HPP
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -138,6 +139,29 @@
 #include <nimrtc/plugins/control_channel.hpp>
 #include <nimrtc/plugins/qoe_collector.hpp>      // plan J3 / J6 — QoE seam
 #include <nimrtc/plugins/xr_report.hpp>        // v1.2.0 (session plan X1) — RTCP XR seam
+
+// The per-feature configuration owner headers (v1.4x V5 — the
+// parallel-enablement slice).  Each holds the *grouped, read-only* view
+// of one feature's configuration keys.
+//
+// Why they are separate headers: before V5 every feature's keys lived
+// in `EngineConfig` right here, so `engine.hpp` was the one file that
+// **every** slice had to touch — the R1–R6 write sets all named it, and
+// slices the plan intended to run in parallel had to run serially.
+// Moving each feature's keys to an owner header lets a later slice
+// change that feature's configuration **without** naming `engine.hpp`
+// in its write set.
+//
+// The flat `EngineConfig` fields stay where callers write them (moving
+// them would be a breaking change — ADR-015); the grouped views below
+// are **derived** from those flat fields and are read-only.
+//
+// @see docs/plan/v1.4x-loss-layers-plan.md §2 V5, §3.2.1
+// @see specs/slices/v1-4x-parallel-enablement.md
+#include <nimrtc/engine/fec_config.hpp>          // v1.4 R2 — FEC protection
+#include <nimrtc/engine/redundancy_config.hpp>   // v1.4 R1 — RFC 2198 RED
+#include <nimrtc/engine/simulcast_config.hpp>    // v1.4 R4 — RFC 8853 simulcast
+#include <nimrtc/engine/svc_config.hpp>          // v1.4 R6 — VP9 SVC receive
 
 // Forward declarations of concrete module types — full definitions live
 // in module headers (e.g. <nimrtc/dtls/dtls.hpp>) and are pulled in by
@@ -318,7 +342,11 @@ struct NIMRTC_API_STABLE TurnCredentials {
 using NIMRTC_API_STABLE TurnCredentialsProvider = bool (*)(void* ctx,
                                                            TurnCredentials* out) noexcept;
 
-struct NIMRTC_API_STABLE EngineConfig {
+struct NIMRTC_API_STABLE EngineConfig
+    : public RedundancyConfigKeys,
+      public FecConfigKeys,
+      public SimulcastConfigKeys,
+      public SvcConfigKeys {
     // ---- Plugin selection (ADR-001: look up by string ID in PluginRegistry) ----
 
     /** ITransport plugin name. Default = "ice". */
@@ -1388,7 +1416,10 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  simulcast or restricted-id attributes (that is R4); `width` /
      *  `height` are the encoding's resolution; `target_share` is the
      *  encoding's relative share of the stream's bandwidth allocation
-     *  (0 = does not participate; R5 applies it). */
+     *  (0 = does not participate; R5 applies it); `encoding_resolution_floor`
+     *  is the lowest picture height the encoding's share keeps it above
+     *  (0 = no floor; R5's collapse rule guarantees at least one
+     *  encoding of a stream stays above its floor). */
     struct NIMRTC_API_STABLE VideoEncodingConfig {
         std::string stream_id;
         std::string encoding_id;
@@ -1396,6 +1427,7 @@ struct NIMRTC_API_STABLE EngineConfig {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::uint32_t target_share = 0;
+        std::uint32_t encoding_resolution_floor = 0;
     };
 
     /** The extra encodings of the session's streams (default: none).
@@ -1403,6 +1435,19 @@ struct NIMRTC_API_STABLE EngineConfig {
      *  Empty = today's behaviour: every stream is a single-encoding
      *  stream, and `VideoStreamStats::encodings` stays empty. */
     std::vector<VideoEncodingConfig> video_encodings;
+
+    /** Whether a multi-encoding stream's share is split among its
+     *  encodings by the second-level rule (R5 — the ladder split).
+     *
+     *  Default `false` = today's behaviour: each encoding keeps the
+     *  parameters the rate controller's level dictates, and the
+     *  per-encoding `allocated_bps` / `ladder_level` statistics stay at
+     *  their defaults.  When `true`, a stream's share is divided among
+     *  its encodings by the very same rule the session split uses
+     *  (`allocate_bandwidth`, one level down), the encoding's own share
+     *  caps its encoder's bitrate, and the statistics report what each
+     *  encoding was allocated and which rung that affords. */
+    bool encoding_split_enabled = false;
 
     // ---- Video colour description (remote-desktop plan C5) ---------------
     //
@@ -1993,8 +2038,17 @@ struct NIMRTC_API_STABLE EngineConfig {
     // no owned engine-side codec state.
     //
     // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 R1.
-    std::string redundancy_codec_name;  // empty = redundancy off
-    std::uint8_t redundancy_payload_type = 0;  // 0 = redundancy off
+    //
+    // The keys themselves (`redundancy_codec_name`,
+    // `redundancy_payload_type`) live in **`RedundancyConfigKeys`**
+    // (`nimrtc/engine/redundancy_config.hpp`) since v1.4x V5 — this
+    // struct inherits from it, so `cfg.redundancy_codec_name = ...` is
+    // unchanged for callers.  Only the *declaration* moved; that is what
+    // lets a slice touch redundancy's configuration without naming
+    // `engine.hpp` in its write set.
+    //
+    // @see `RedundancyConfigKeys`
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 
     // ---- FEC protection (v1.4 R2 — FEC slice) ------------------------------
     //
@@ -2018,10 +2072,17 @@ struct NIMRTC_API_STABLE EngineConfig {
     // The FEC payload type is derived deterministically from the session
     // (no config key, no SDP attribute — NimRTC↔NimRTC only), so there is
     // no `fec_payload_type` knob.
-    std::string fec_scheme_name;  // empty = FEC off
-    std::uint8_t fec_overhead_percent = 20;  // R2-2 fixed-overhead default
-    std::vector<std::string> fec_enabled_profiles = {"conference",
-                                                     "remote-desktop"};
+    //
+    // The keys themselves (`fec_scheme_name`, `fec_overhead_percent`,
+    // `fec_enabled_profiles`) live in **`FecConfigKeys`**
+    // (`nimrtc/engine/fec_config.hpp`) since v1.4x V5 — this struct
+    // inherits from it, so `cfg.fec_scheme_name = ...` is unchanged for
+    // callers.  Only the *declaration* moved; that is what lets a slice
+    // touch FEC's configuration without naming `engine.hpp` in its write
+    // set.
+    //
+    // @see `FecConfigKeys`
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 
     // ---- Simulcast negotiation (v1.4 R4 — simulcast slice) ---------------
     //
@@ -2034,21 +2095,40 @@ struct NIMRTC_API_STABLE EngineConfig {
     // BWE estimate drives which layer is decoded; the unselected layers
     // are still sent, at a reduced rate, so the receiver can switch
     // without waiting for a renegotiation.
-    /** Whether the session negotiates simulcast (RFC 8853).  Off by
-     *  default. */
-    bool simulcast_enabled = false;
+    //
+    // The keys themselves (`simulcast_enabled`, `simulcast_max_layer`,
+    // `simulcast_hysteresis_bps`) live in **`SimulcastConfigKeys`**
+    // (`nimrtc/engine/simulcast_config.hpp`) since v1.4x V5 — this
+    // struct inherits from it, so `cfg.simulcast_enabled = true` is
+    // unchanged for callers.  Only the *declaration* moved; that is what
+    // lets a slice touch simulcast's configuration without naming
+    // `engine.hpp` in its write set.
+    //
+    // @see `SimulcastConfigKeys`
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 
-    /** The rid the receiver starts on.  Empty (the default) means the
-     *  highest layer.  A rid that names no configured layer falls back
-     *  to the highest layer too. */
-    std::string simulcast_max_layer;
-
-    /** The hysteresis band, in bps, around each layer's bitrate band.
-     *
-     *  The receive-side decision ignores an estimate inside a band —
-     *  only a crossing by more than this band moves the selection.  The
-     *  default 0 keeps the crossing rule as the spec states it. */
-    std::uint32_t simulcast_hysteresis_bps = 0;
+    // ---- SVC receive (v1.4 R6 — VP9 SVC receive slice) ------------------
+    //
+    // The receive-side counterpart of the R4 selection: when a VP9
+    // spatial-layer stream (SS structure, RFC 9628 dependency
+    // descriptor) is received, decode only up to the requested layer —
+    // ancestors must decode (data dependency), higher layers must not
+    // (pure waste) — switch up/down without a reset, and report the
+    // actual decoded layer in the stats.
+    //
+    // Both off by default, so a host that never touches them sees exactly
+    // the today's behaviour: every spatial layer is decoded.
+    //
+    // The keys themselves (`svc_receive_enabled`, `svc_max_layer`) live in
+    // **`SvcConfigKeys`** (`nimrtc/engine/svc_config.hpp`) since v1.4x
+    // V5 — this struct inherits from it, so
+    // `cfg.svc_receive_enabled = true` is unchanged for callers.  Only
+    // the *declaration* moved; that is what lets a slice touch SVC
+    // receive's configuration without naming `engine.hpp` in its write
+    // set.
+    //
+    // @see `SvcConfigKeys`
+    // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 };
 // ---------------------------------------------------------------------------
 // Public callbacks
@@ -2218,6 +2298,19 @@ struct NIMRTC_API_STABLE VideoEncodingStats {
      *  a lower value for a layer the peer did not request (the reduced
      *  send rate of the spec's §发送端). */
     std::uint32_t send_rate_percent = 100;
+
+    /** The share of the stream's bandwidth allocation this encoding was
+     *  given by the second-level split (R5), in bits per second.
+     *
+     *  0 when the split is off (`encoding_split_enabled == false` —
+     *  today's behaviour), or when this encoding does not participate (a
+     *  zero `target_share` takes nothing). */
+    std::uint32_t allocated_bps = 0;
+
+    /** The rung of the ladder this encoding's share affords (R5):
+     *  0 = the top rung, larger = further down.  Filled by the same
+     *  split that fills `allocated_bps`. */
+    std::uint32_t ladder_level = 0;
 };
 
 /**
@@ -2309,6 +2402,21 @@ struct NIMRTC_API_STABLE VideoStreamStats {
     /** The encoding id of the layer this stream is receiving, matching
      *  `active_rid`.  Empty when `active_rid` is. */
     std::string active_encoding_id;
+
+    /** The spatial layer this stream actually decodes (R6 — SVC
+     *  receive), named like `active_rid`: "sp0", "sp1", ...
+     *
+     *  Empty ("" = no SVC receive) for every stream that does not run
+     *  the VP9 SVC receive path, and when `svc_receive_enabled` is off. */
+    std::string decoded_layer;
+
+    /** The decoded frames per spatial layer (R6 — SVC receive).
+     *
+     *  Index i counts the frames decoded at spatial layer i, so the
+     *  vector has one entry per spatial layer observed on the wire once
+     *  a frame with a layer-info octet was seen (0 .. highest SID).
+     *  Empty when SVC receive is off. */
+    std::vector<std::uint64_t> decoded_frames_per_spatial_layer;
 
     /** The per-encoding statistics of this stream (R3 — the layering
      *  model).
@@ -3391,9 +3499,17 @@ public:
      *  @return true when the hangup was performed. */
     NIMRTC_API_STABLE bool     hangup(std::string_view reason) noexcept;
 
-    /** True iff the engine is in the kOpen state. Cheap inline check;
-     *  usable from any thread (reads an atomic state_). */
-    NIMRTC_API_STABLE bool     is_open() const noexcept { return state_ == State::kOpen; }
+    /** True iff the engine is in the kOpen state.  Cheap inline check;
+     *  **usable from any thread** -- this is the one member that is
+     *  genuinely thread-safe: it reads an atomic flag, not the engine's
+     *  session state.
+     *
+     *  Note that "thread-safe" here is a statement about *this call*, not
+     *  a licence to drive the engine from another thread: the media plane
+     *  (`send_audio()`, `send_video()`, `start_video()`, …) is still
+     *  single-threaded, and the flag is only a cheap guard against
+     *  calling into a closed engine. */
+    NIMRTC_API_STABLE bool     is_open() const noexcept { return state_.load(std::memory_order_acquire) == State::kOpen; }
 
     /** Optional early setup: creates the ICE transport (and all other modules)
      *  WITHOUT starting ICE candidate gathering.  Callers can then call
@@ -4070,6 +4186,31 @@ public:
     NIMRTC_API_STABLE
     plugins::Status set_video_sink(std::string_view stream_id,
                                    std::string_view sink_name) noexcept;
+
+    /**
+     * @brief Set the highest VP9 spatial layer the receive side decodes
+     *        for a stream (R6 — SVC receive).
+     *
+     *  When SVC receive is enabled, the receiver decodes only the frames
+     *  whose spatial layer is at or below this number — plus the lower
+     *  layers they depend on (the dependency closure).  Raising or
+     *  lowering the request takes effect on the next inbound frame and
+     *  never resets the decoder (no keyframe request).  The actual layer
+     *  is reported in `VideoStreamStats::decoded_layer`.
+     *
+     *  Calling this also arms the receive gate when `svc_receive_enabled`
+     *  is on; it is the runtime knob the switch tests drive.
+     *
+     *  @param stream_id  The stream's stable id ("default" for the
+     *                    default stream).
+     *  @param max_layer  The highest spatial layer to decode; 0 = base
+     *                    only.
+     *  @return `kOk` on success; `kErrInvalidParam` when the stream is
+     *          unknown; `kErrNotReady` when the engine is closed.
+     */
+    NIMRTC_API_STABLE
+    plugins::Status set_video_receive_max_layer(std::string_view stream_id,
+                                                std::uint32_t max_layer) noexcept;
 
     // ---- Ref-frame timeline map (v1.1 T1/T2, UNSTABLE) -------------------
     //
@@ -5249,6 +5390,27 @@ public:
      *  budget.  When FEC is off, or no repair was taken in the window, it
      *  is 0. */
     NIMRTC_API_UNSTABLE std::uint64_t fec_overhead_bps() const noexcept;
+
+    /** The derived FEC payload type (v1.4 R2 — FEC slice).
+     *
+     *  0 when FEC is off or before the session's dynamic payload types
+     *  are known.  Otherwise the lowest free dynamic payload type in
+     *  [96, 127] that the session's own types do not use — the video
+     *  type, the RTX retransmission type, the audio type, the DTMF type
+     *  and **the RED payload type**.
+     *
+     *  There is **no config key** for it and no SDP attribute
+     *  (NimRTC↔NimRTC only): both ends derive it identically from the
+     *  same session types, which is why it must be derived rather than
+     *  negotiated.
+     *
+     *  It is exposed because it is **observable behaviour**: a host
+     *  that multiplexes its own payload types needs to know which one
+     *  the engine claimed, and the FEC / RED collision (the FEC demux
+     *  runs first, so a RED packet on a colliding type would be
+     *  swallowed as a repair packet) is only checkable from the
+     *  derived value. */
+    NIMRTC_API_UNSTABLE std::uint8_t fec_payload_type() const noexcept;
 
     // The deprecated compatibility shim, named from inside the library.
     // `plugins::IVideoCodec` is the deprecated shim of the split codec seam
@@ -6597,7 +6759,20 @@ private:
     std::string                        resolved_dc_factory_id_;
 
     enum class State { kConstructed, kOpen, kClosed };
-    State state_ = State::kConstructed;
+
+    // The engine's lifecycle state.
+    //
+    // It is **atomic** because `is_open()` is documented as usable from any
+    // thread: the media plane's guards (`send_audio()`, `send_video()`,
+    // `start_video()`, `create_data_channel()`) all read it, and a host
+    // that runs those on a worker thread while the main thread closes the
+    // engine must not read a torn / stale value.  The plain `State` this
+    // replaced was a data race on every such read.
+    //
+    // The rest of the engine is **not** thread-safe -- only this flag and
+    // the statistics counters are.  See the class-level note on
+    // `NimRTCEngine`'s thread model.
+    std::atomic<State> state_{State::kConstructed};
 
     // The count of inbound packets dropped because their RED framing was
     // corrupt (v1.4 R1 — redundancy slice).  Plain engine state: it lives
@@ -6638,8 +6813,16 @@ private:
     /** Stamp the repair RTP header (12 octets, by hand — the packet
      *  builder is a concentrated symbol) and send the repair packet.
      *  Takes the fields, not the seam value type, so the public header
-     *  stays free of the redundancy seam's header (Layout Invariant 4). */
+     *  stays free of the redundancy seam's header (Layout Invariant 4).
+     *
+     *  @param fec_seq  The repair's RTP sequence number.  It belongs to
+     *      the **media** stream's number space: the repair travels on
+     *      the media SSRC, so it shares the media stream's SRTP session
+     *      and therefore its packet-index space (RFC 3711 §3.1).  A
+     *      number of its own would collide with the media packets' and
+     *      be dropped by the peer as a replay. */
     void send_fec_repair(std::uint32_t ssrc, std::uint32_t timestamp,
+                         std::uint16_t fec_seq,
                          core::ByteSpan payload) noexcept;
     /** Whether `connectivity_profile` is one of `fec_enabled_profiles`
      *  (v1.4 R2 — profile gating). */

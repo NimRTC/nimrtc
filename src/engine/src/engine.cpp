@@ -507,6 +507,11 @@ void NimRTCEngine::close() noexcept {
     if (ice_t_) ice_t_->close();
     // v1.4 N8: the session is over — drop the path-change ledger with it.
     impl_->session_state.path_change.reset();
+    // The parked ICE block belongs to the session that just ended.  It
+    // must not survive into the next one: a later open() would install
+    // credentials from a peer that is no longer in the call, and the
+    // answerer would take the CONTROLLED role against the wrong peer.
+    impl_->session_state.pending_remote_ice.clear();
     if (audio3a_plugin_) audio3a_plugin_->close();
     if (codec_plugin_) codec_plugin_->close();
     shutdown_video_plugins();
@@ -985,6 +990,21 @@ bool NimRTCEngine::set_remote_ice(std::string_view ice_block) noexcept {
     // That ordering is what makes the answerer CONTROLLED (RFC 8445
     // §6.1.2).  Applying the block after gathering has begun is too
     // late: libjuice has already fixed the role.
+    //
+    // The block is **validated before it is parked**.  Parking an
+    // unvalidated block and answering `true` detached the error code
+    // from the cause: the caller was told the block was accepted, the
+    // failure only surfaced later as "the peer never connected", and by
+    // then the malformed input was long gone from the message.  A block
+    // that cannot describe a peer is rejected here, at the call that
+    // carried it.
+    if (!detail::ice_block_is_usable(ice_block)) {
+        core::log::Logger::instance().error(
+            "set_remote_ice: the ICE block is missing its credentials "
+            "(ice-ufrag / ice-pwd) or is empty");
+        return false;
+    }
+
     if (!ice_t_) {
         impl_->session_state.pending_remote_ice = std::string{ice_block};
         return true;

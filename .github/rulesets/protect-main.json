@@ -181,11 +181,14 @@
             "context": "docs / markdown links"
           },
           {
+            "context": "acceptance-gates / write-set suites"
+          },
+          {
             "context": "linux-turn / reference TURN server"
           }
         ],
         "_comment": [
-          "The fourteen checks the CI matrix produces on `main` and on",
+          "The fifteen checks the CI matrix produces on `main` and on",
           "every pull request into `main`.",
           "",
           "Strict mode is on: the pull request head has to be up to date",
@@ -196,6 +199,17 @@
           "`ci-fast.yml`, which does not run on `main`",
           "(`branches-ignore: [main, 'release/**']`), so requiring it",
           "would block every merge forever.",
+          "",
+          "`acceptance-gates / write-set suites` is the leg that runs",
+          "the write-set acceptance suites.  They assert that a slice",
+          "changed what it was allowed to change, by reading the slice's",
+          "**own commits** out of the history -- so the leg needs a full",
+          "clone (`fetch-depth: 0`).  A shallow clone makes",
+          "`collectSliceChanges()` return an empty set, and an empty set",
+          "satisfies every \"nothing changed\" criterion: the criteria go",
+          "green while measuring nothing.  That is why the full-history",
+          "clone lives here and not in the `docs` job, which does not",
+          "read history at all.",
           "",
           "`linux-apm / real 3A` is the one leg that builds the real",
           "WebRTC APM.  Every other leg configures with",

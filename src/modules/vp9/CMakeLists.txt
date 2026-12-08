@@ -35,6 +35,7 @@ add_library(nimrtc_vp9 STATIC
     src/codec_plugin.cpp
     src/hw_backends.cpp
     src/libvpx_vp9_codec.cpp
+    src/svc.cpp
     )
 
 nimrtc_apply_options(nimrtc_vp9)

@@ -1,0 +1,239 @@
+{
+  "id": "plan-1796184654851",
+  "designId": "dsg-1795166053036",
+  "title": "NimRTC 1.4.x 丢包与分层版本计划（Track R）",
+  "versions": [
+    {
+      "version": "v7",
+      "dependsOn": [],
+      "description": "1.4.x / Track R wave 1 — R1 RED + the redundancy seam (plugins::IRedundancyCodec + src/modules/redundancy/) and the associated-PT inbound demux; R3 the layering model (encodings inside a stream). Both are the foundations R2–R6 build on.",
+      "slices": [
+        {
+          "id": "r1-redundancy-seam",
+          "module": "冗余编解码层 (redundancy)",
+          "title": "R1：RED (RFC 2198) + plugins::IRedundancyCodec 冗余缝 + associated-PT 入站 demux",
+          "writes": [
+            "src/modules/redundancy/**",
+            "src/plugins/include/nimrtc/plugins/redundancy_codec.hpp",
+            "src/modules/sdp/**",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/CMakeLists.txt",
+            "tests/CMakeLists.txt",
+            "tests/acceptance/v1-4x-r1-redundancy/**"
+          ],
+          "specPath": "specs/slices/r1-redundancy-seam.md",
+          "state": "draft",
+          "note": "1.4.x Track R wave 1 (docs/plan/v1.4x-loss-layers-plan.md §2 R1). R2's FEC rides this seam. Authorized early start on current 1.4 code before the v1.4.0 tag (owner, 2026-12-02)."
+        },
+        {
+          "id": "r3-layering-model",
+          "module": "未指定模块",
+          "title": "r3-layering-model",
+          "writes": [
+            "src/engine/src/video_stream_set.hpp",
+            "src/engine/src/engine_video_streams.cpp",
+            "src/engine/src/engine_media.cpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/CMakeLists.txt",
+            "tests/CMakeLists.txt",
+            "tests/test_r3_layering_model.cpp",
+            "tests/test_r3_layering_identity.cpp",
+            "docs/api/public_headers.manifest",
+            "tests/test_api_classification.cpp",
+            "CHANGELOG.md",
+            "tests/acceptance/v1-4x-r3-layering/**"
+          ],
+          "specPath": "specs/slices/r3-layering-model.md",
+          "state": "draft"
+        },
+        {
+          "id": "r4-simulcast-negotiation",
+          "module": "未指定模块",
+          "title": "r4-simulcast-negotiation",
+          "writes": [
+            "src/modules/sdp/include/nimrtc/sdp/session_description.hpp",
+            "src/modules/sdp/src/parser.cpp",
+            "src/modules/sdp/src/munger.cpp",
+            "src/modules/sdp/tests/test_sdp.cpp",
+            "src/engine/src/video_simulcast_negotiation.hpp",
+            "src/engine/src/engine_video_streams.cpp",
+            "src/engine/src/engine_video_state.hpp",
+            "src/engine/src/engine_rtcp.cpp",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/CMakeLists.txt",
+            "tests/CMakeLists.txt",
+            "tests/test_r4_simulcast_negotiation.cpp",
+            "tests/test_r4_layer_selection.cpp",
+            "docs/api/public_headers.manifest",
+            "tests/test_api_classification.cpp",
+            "CHANGELOG.md",
+            "tests/acceptance/v1-4x-r4-simulcast/**"
+          ],
+          "specPath": "specs/slices/r4-simulcast-negotiation.md",
+          "state": "draft",
+          "note": "1.4.x Track R wave 3 (docs/plan/v1.4x-loss-layers-plan.md 2 R4). Builds on R3's encoding list (plan 3.1: R4 after R3). R4-1/R4-2 defaults: NimRTC-to-NimRTC dialect, BWE + hysteresis band."
+        },
+        {
+          "id": "r2-fec-ulpfec-flexfec",
+          "module": "未指定模块",
+          "title": "r2-fec-ulpfec-flexfec",
+          "writes": [
+            "src/plugins/include/nimrtc/plugins/redundancy_codec.hpp",
+            "src/modules/fec/include/nimrtc/fec/fec.hpp",
+            "src/modules/fec/src/ulpfec.cpp",
+            "src/modules/fec/src/flexfec.cpp",
+            "src/modules/fec/src/fec_codec.cpp",
+            "src/modules/fec/CMakeLists.txt",
+            "src/modules/fec/tests/CMakeLists.txt",
+            "src/modules/fec/tests/test_ulpfec.cpp",
+            "src/modules/fec/tests/test_flexfec.cpp",
+            "src/modules/fec/tests/test_fec_recovery.cpp",
+            "src/engine/src/engine_fec_state.hpp",
+            "src/engine/src/engine_transport.cpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/CMakeLists.txt",
+            "tests/CMakeLists.txt",
+            "tests/test_r2_fec_budget.cpp",
+            "docs/api/public_headers.manifest",
+            "tests/test_api_classification.cpp",
+            "CHANGELOG.md",
+            "tests/acceptance/v1-4x-r2-fec/**"
+          ],
+          "specPath": "specs/slices/r2-fec-ulpfec-flexfec.md",
+          "state": "draft",
+          "note": "1.4.x Track R wave 2 (docs/plan/v1.4x-loss-layers-plan.md 2 R2). Rides R1's plugins::IRedundancyCodec seam (plan 3.1: R2 after R1). R2-1/R2-2 defaults: one fec/ module with two scheme ids, 20% max overhead, on for conference/remote-desktop, ULPFEC before FlexFEC."
+        },
+        {
+          "id": "r5-ladder-split",
+          "module": "未指定模块",
+          "title": "r5-ladder-split",
+          "writes": [
+            "src/engine/src/bandwidth_allocation.hpp",
+            "src/engine/src/engine_video_streams.cpp",
+            "src/engine/src/engine_video_state.hpp",
+            "src/engine/src/video_stream_set.hpp",
+            "src/modules/video_bitrate_control/**",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/CMakeLists.txt",
+            "tests/CMakeLists.txt",
+            "tests/test_r5_ladder_split.cpp",
+            "docs/api/public_headers.manifest",
+            "tests/test_api_classification.cpp",
+            "CHANGELOG.md",
+            "tests/acceptance/v1-4x-r5-ladder/**"
+          ],
+          "specPath": "specs/slices/r5-ladder-split.md",
+          "state": "draft",
+          "note": "1.4.x Track R wave 4 (docs/plan/v1.4x-loss-layers-plan.md 2 R5). Builds on R3+R4. Reuses bandwidth_allocation.hpp's largest-remainder rule (one rule, two call levels), not a second algorithm."
+        },
+        {
+          "id": "r6-svc-receive-vp9",
+          "module": "未指定模块",
+          "title": "r6-svc-receive-vp9",
+          "writes": [
+            "src/modules/vp9/**",
+            "src/engine/src/engine_video_state.hpp",
+            "src/engine/src/engine_video_streams.cpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/CMakeLists.txt",
+            "tests/CMakeLists.txt",
+            "tests/test_r6_svc_receive.cpp",
+            "tests/test_r6_layer_switch.cpp",
+            "docs/api/public_headers.manifest",
+            "tests/test_api_classification.cpp",
+            "CHANGELOG.md",
+            "tests/acceptance/v1-4x-r6-svc/**"
+          ],
+          "specPath": "specs/slices/r6-svc-receive-vp9.md",
+          "state": "draft",
+          "note": "1.4.x Track R wave 4 (docs/plan/v1.4x-loss-layers-plan.md 2 R6). VP9 SVC receive only (R6-1); send half deferred. Proves R3's model is layer-generic, not simulcast-shaped."
+        },
+        {
+          "id": "r3r4-plan-status-flip",
+          "module": "未指定模块",
+          "title": "r3r4-plan-status-flip",
+          "writes": [
+            "docs/plan/v1.4x-loss-layers-plan.md",
+            "tools/check_v14x_plan_status.py"
+          ],
+          "specPath": "specs/slices/r3r4-plan-status-flip.md",
+          "state": "draft",
+          "note": "Track R housekeeping: flip the plan-status checker probes for the landed R1/R3/R4 items (plan section 10: a row flips when its item lands). Also fixes R3's probe pattern (encoding_list -> encodings), which was a false-ok."
+        },
+        {
+          "id": "r7-loss-measurement",
+          "module": "未指定模块",
+          "title": "r7-loss-measurement",
+          "writes": [
+            "docs/benchmarks/v1.4x-loss-layers.md",
+            "scripts/measure_loss_layers.py",
+            "scripts/test_measure_loss_layers.py",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "tests/CMakeLists.txt",
+            "tests/test_r7_measurement.py",
+            "docs/api/public_headers.manifest",
+            "tests/test_api_classification.cpp",
+            "CHANGELOG.md",
+            "tests/acceptance/v1-4x-r7-measurement/**"
+          ],
+          "specPath": "specs/slices/r7-loss-measurement.md",
+          "state": "draft",
+          "note": "1.4.x Track R wave 5 (docs/plan/v1.4x-loss-layers-plan.md 2 R7). The measurement; closes remote-desktop-plan B.4 M3's open item with the RTX-only baseline (R7-1). Depends on R2 and R4."
+        }
+      ],
+      "integrationTestDir": "tests/acceptance/v1-4x-r1-redundancy/",
+      "status": "delivered",
+      "baseCommit": "d95e44d15c497858401e97778dca6b96b544dfe0",
+      "tag": "plan-1796184654851/v7"
+    },
+    {
+      "version": "v8",
+      "dependsOn": [],
+      "description": "1.4.x Lane V wave - SVT-AV1 software encoder round-trip, dav1d default posture, production-readiness document.",
+      "slices": [
+        {
+          "id": "v4-production-readiness",
+          "module": "未指定模块",
+          "title": "v4-production-readiness",
+          "writes": [],
+          "specPath": "specs/slices/v4-production-readiness.md",
+          "state": "draft"
+        },
+        {
+          "id": "v3-dav1d-default-posture",
+          "module": "未指定模块",
+          "title": "v3-dav1d-default-posture",
+          "writes": [],
+          "specPath": "specs/slices/v3-dav1d-default-posture.md",
+          "state": "draft"
+        },
+        {
+          "id": "v2-svt-av1-roundtrip",
+          "module": "未指定模块",
+          "title": "v2-svt-av1-roundtrip",
+          "writes": [],
+          "specPath": "specs/slices/v2-svt-av1-roundtrip.md",
+          "state": "draft"
+        },
+        {
+          "id": "v1-4x-parallel-enablement",
+          "module": "未指定模块",
+          "title": "v1-4x-parallel-enablement",
+          "writes": [],
+          "specPath": "specs/slices/v1-4x-parallel-enablement.md",
+          "state": "draft",
+          "note": "1.4.x Lane V wave - the parallel-enablement slice: sinks the per-feature config keys (R1/R2/R4/R6) into their owner headers and leaves engine.hpp include-only. The slice ID used to be 'v1.4x-parallel-enablement'; the dot made it unregisterable through the CLI (the slice-ID pattern allows only letters, digits, underscore and hyphen), so the spec was renamed and the slice record was created and retro-acknowledged (ADR-148)."
+        }
+      ],
+      "integrationTestDir": "tests/version/v8",
+      "status": "delivered",
+      "baseCommit": "6fb91168398c47306c9732ba5e6b48f7a01580b9",
+      "tag": "plan-1796184654851/v8"
+    }
+  ],
+  "status": "confirmed",
+  "createdAt": "2026-12-02T04:10:54.851766Z",
+  "confirmedAt": "2026-12-02T04:10:54.851766Z"
+}

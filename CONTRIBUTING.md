@@ -75,6 +75,10 @@ find src -name '*.cpp' -o -name '*.hpp' | xargs clang-format -i
    Use a descriptive branch name: `feat/<module>/<short-description>`.
 2. **Implement** the change. Keep each PR focused — one feature or bug fix per PR.
 3. **Add tests** for any new public API or non-trivial logic.
+   - If the change replaces a protocol/specification criterion with an
+     approximation, the PR must name **the input under which the two differ**
+     and that input must be a test in the PR. See
+     [The one rule that catches the most defects](#the-one-rule-that-catches-the-most-defects).
 4. **Run locally** before pushing:
    ```bash
    cmake --build --preset asan
@@ -178,6 +182,56 @@ The existing documents under `docs/plan/` (`v0.11-preview.md`,
 as they are: they are cited by the plans and ADRs around them, which is
 the test above, and deleting them now would remove the citations.  The
 rule is forward-looking; it is not a retro-active sweep.
+
+## The one rule that catches the most defects
+
+> **出现「近似判据」，必须回答「它在什么输入下与规格不等价」，并把那个
+> 输入写成用例。**
+>
+> An approximate criterion must be answered with: *under what input is this
+> not equivalent to the specification?* — and that input must exist as a test.
+
+Read that again, because it is the whole rule: **an approximation is not a bug
+until you can name the input that breaks it.** Most approximations are fine.
+The ones that are not are invisible from the code, because the code is correct
+*for the inputs the tests happen to use*.
+
+The rule in practice:
+
+1. **Name the criterion the specification states**, in one sentence, without
+   naming any code. "The delay baseline is the minimum RTT over a recent
+   window." Not "we keep a `min_rtt_` field."
+2. **Find the approximation.** Usually a monotone version of a windowed
+   quantity, a mean over a filtered subset, a per-window ratio where the
+   specification says per-event, or a step bound that ignores its own target.
+3. **Write the input that makes them differ.** Not a scenario — an *input*.
+   "RTT jumps from 8ms to 60ms and stays there" is a scenario; "the second
+   sample's RTT is 7.5x the first, and the first sample's baseline has aged
+   past the window" is an input, and it can be a unit test.
+4. **Make that input a test that fails without the fix.** Then fix it.
+5. **Vary the input.** One test proves the case you thought of. A test that
+   also runs with the path changed, the loss rate oscillating, the ordering
+   perturbed, proves the *class*.
+
+Where this rule came from: this defect shape has now recurred across several
+subsystems in a row — a protocol-specified criterion replaced by an
+approximation that is equivalent on the normal path and wrong on the
+path-change path. All of them were found by asking one question, not by
+reading more code. The congestion-control round (2026-12-07: the RTT delay
+baseline, the arrival-spacing statistic, the ladder-step bound, and the
+multiplicative-decrease rate limit — four of them, all in
+`src/modules/bwe/` and `src/modules/video_bitrate_control/`) is the worked
+example; see the `CHANGELOG.md` `[Unreleased]` → `Fixed` entry for that round.
+
+Two corollaries worth keeping:
+
+- **A test whose input is physically impossible is worse than no test.** It
+  pins the bug in place. If a negative inter-arrival delta appears, a
+  compensating positive delta must appear too — that is what reordering is.
+- **Suites that only assert "input → output" cannot catch this class.** The
+  defects live where the *characteristics of the link change persistently*, so
+  at least one test per subsystem must survive a change of path, delay,
+  loss rate, or packet order.
 
 ## Commit message format
 

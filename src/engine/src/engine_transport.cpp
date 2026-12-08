@@ -25,34 +25,11 @@ namespace nimrtc::engine {
 
 
 void NimRTCEngine::init_bwe_scheduler() noexcept {
-    // v1.4 R2 — FEC state.  Allocated at open, next to the scheduler the
-    // FEC drain observes.  The scheme is resolved through the seam: an
-    // explicit name wins; otherwise the whitelisted profiles fall back to
-    // the seam's default scheme.  The FEC payload type is derived from
-    // the session's dynamic payload types (video, the RTX retransmission
-    // type, audio, DTMF) — both ends compute it identically.
-    if (fec_ == nullptr) {
-        fec_ = new detail::FecState(config_.fec_overhead_percent);
-        const plugins::IRedundancyCodec* codec = nullptr;
-        if (!config_.fec_scheme_name.empty()) {
-            const plugins::IRedundancyCodecFactory* factory =
-                plugins::resolve_redundancy_codec(config_.fec_scheme_name);
-            codec = factory != nullptr ? factory->create() : nullptr;
-        } else if (fec_profile_enabled()) {
-            codec = plugins::resolve_default_fec_codec();
-        }
-        fec_->set_codec(codec);
-        const std::uint8_t video_pt =
-            config_.video_sender_tuning.payload_type;
-        const std::uint8_t rtx_pt =
-            config_.video_sender_tuning.rtx_payload_type != 0
-                ? config_.video_sender_tuning.rtx_payload_type
-                : static_cast<std::uint8_t>(video_pt + 1);
-        const std::array<std::uint8_t, 3> taken{
-            rtx_pt, config_.audio_codec.payload_type,
-            config_.dtmf_payload_type};
-        fec_->set_video_payload_type(video_pt, taken);
-    }
+    // The FEC state is the engine's own (v1.4 R2 — FEC slice), so its
+    // lifecycle lives in `engine_fec_state.hpp`, not in the collaborator:
+    // this member stays a pure forwarding stub, which is the A4b3
+    // invariant (at most three lines of body, all of it delegation).
+    detail::init_engine_fec_state(fec_, config_, fec_profile_enabled());
     impl_->transport_manager.init_bwe_scheduler(
         config_, on_error_, ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
 }
@@ -87,8 +64,7 @@ void NimRTCEngine::feed_bwe_from_net_feedback() noexcept {
 
 
 void NimRTCEngine::shutdown_bwe_scheduler() noexcept {
-    delete fec_;
-    fec_ = nullptr;
+    detail::shutdown_engine_fec_state(fec_);
     impl_->transport_manager.shutdown_bwe_scheduler(
         ice_t_, bwe_, net_feedback_, xr_report_, scheduler_);
 }
@@ -450,12 +426,17 @@ int NimRTCEngine::tick() noexcept {
     // from draining into a dead transport), and the callback keeps its
     // own guard for packets queued before the link died.
     //
-    // v1.4 R2 (FEC): when FEC is active and SRTP is off, the engine drains
-    // the scheduler itself so it can observe the outbound video packets it
-    // protects (SRTP would put ciphertext in the scheduler — FEC protects
-    // plaintext media).  The manager's drain has no observation hook, so
-    // this is the one place the sender's budget can watch the media.
-    if (fec_ != nullptr && fec_->active() && !impl_->security.srtp_installed) {
+    // v1.4 R2 (FEC): when FEC is active, the engine drains the scheduler
+    // itself, so it can send the budget-allowed repair packets.
+    //
+    // The *observation* of the protected media happens upstream, in the
+    // video send path (`send_video_rtp_packet()`), where the media is
+    // still plaintext — FEC protects the media bytes as they were before
+    // SRTP encrypted them.  That is why the drain no longer needs the
+    // SRTP-off condition it used to carry: the drain used to observe
+    // the packets itself, and under SRTP it could only ever have seen
+    // ciphertext.
+    if (fec_ != nullptr && fec_->active()) {
         const std::int64_t now_us = static_cast<std::int64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
                 core::SteadyClock::now().time_since_epoch()).count());
@@ -869,15 +850,36 @@ void NimRTCEngine::route_inbound_rtp(const rtp::PacketView& pv) noexcept {
     // v1.4 R2 — FEC demux.  A packet on the derived FEC payload type is a
     // repair packet, never media: the buffered members of its SSRC are
     // handed to the codec and, when exactly one is missing, the recovered
-    // media packet is rebuilt and forwarded into the media path.  FEC is
-    // gated on plaintext (it protects media bytes before SRTP), so under
-    // SRTP the demux is off and repair packets would be treated as media.
-    if (fec_ != nullptr && fec_->active() && !impl_->security.srtp_installed &&
+    // media packet is rebuilt and forwarded into the media path.
+    //
+    // The demux is **not** gated on plaintext any more.  It used to be
+    // (`&& !srtp_installed`), and that gate meant FEC was dead in every
+    // real session: the SRTP keys are installed the moment the DTLS
+    // handshake completes, so `srtp_installed` was true for the whole
+    // life of the call and the demux never ran — not one repair packet
+    // was ever interpreted, and `fec_recovered()` stayed at 0.
+    //
+    // The gate was wrong because of *where* it stood: the inbound path
+    // decrypts before it routes.  `on_transport_recv()` unprotects the
+    // packet and hands the **plaintext** to `dispatch_media_inbound()`,
+    // which parses it and calls this function.  So the bytes arriving
+    // here are already plaintext under SRTP, and the FEC ring — which
+    // must hold plaintext, because that is what the repair's XOR
+    // describes — gets exactly what it needs.
+    if (fec_ != nullptr && fec_->active() &&
         pv.payload_type == fec_->fec_payload_type()) {
         const auto recovered = fec_->on_repair_packet(pv.ssrc, pv.payload);
         if (recovered.has_value()) {
             rtp::PacketView forwarded = pv;
-            forwarded.ssrc         = pv.ssrc;
+            // The recovered packet belongs to the **media** stream, not
+            // to the repair's stream: the repair travelled on its own
+            // SSRC, but the packet it rebuilds is one of the media
+            // stream's own packets.  Keeping the repair's SSRC here
+            // would attribute the recovered packet to a source the peer
+            // never sent media on — the media path would route it to a
+            // stream that does not exist, and the inbound per-SSRC
+            // accounting would count it against the wrong source.
+            forwarded.ssrc         = recovered->ssrc;
             forwarded.seq          = recovered->seq;
             forwarded.payload_type = recovered->payload_type;
             forwarded.timestamp    = recovered->timestamp;
@@ -893,7 +895,10 @@ void NimRTCEngine::route_inbound_rtp(const rtp::PacketView& pv) noexcept {
     // v1.4 R2 — the media packets the receiver buffers for recovery are
     // the protected video stream (a bounded ring inside the FEC state).
     // The packet is still routed as ordinary media below.
-    if (fec_ != nullptr && fec_->active() && !impl_->security.srtp_installed) {
+    //
+    // The bytes here are plaintext in both cases: the SRTP layer
+    // decrypted them before the parser saw them.
+    if (fec_ != nullptr && fec_->active()) {
         fec_->on_media_packet(pv.raw);
     }
 
@@ -958,6 +963,11 @@ std::uint64_t NimRTCEngine::fec_overhead_bps() const noexcept {
 }
 
 
+std::uint8_t NimRTCEngine::fec_payload_type() const noexcept {
+    return fec_ != nullptr ? fec_->fec_payload_type() : 0;
+}
+
+
 bool NimRTCEngine::fec_profile_enabled() const noexcept {
     const std::string& profile = config_.connectivity_profile;
     for (const std::string& enabled : config_.fec_enabled_profiles) {
@@ -972,7 +982,7 @@ void NimRTCEngine::drain_scheduler_fec() noexcept {
     if (impl_->session_state.ice_send_blocked.load(std::memory_order_acquire)) {
         return;
     }
-    scheduler_->drain_with(64, [this](plugins::Priority prio,
+    scheduler_->drain_with(64, [this](plugins::Priority /*prio*/,
                                       core::ByteSpan data) {
         if (impl_->session_state.ice_send_blocked.load(
                 std::memory_order_acquire)) {
@@ -980,12 +990,20 @@ void NimRTCEngine::drain_scheduler_fec() noexcept {
         }
         // The sender's budget observes the outbound video packets and
         // takes the repair packet each completed group allows.
-        const bool is_video = prio == plugins::Priority::kVideoKeyframe ||
-                              prio == plugins::Priority::kVideo;
-        if (is_video) {
-            fec_->observe_media(data);
+        //
+        // The observation itself happens **upstream**, in the video send
+        // path (`send_video_rtp_packet()`), because FEC protects the
+        // *plaintext* media: the XOR a repair carries is over the media
+        // bytes as they were before SRTP encrypted them.  Observing
+        // here would observe ciphertext under SRTP — and the repair
+        // would then describe bytes the peer never sees in the clear.
+        //
+        // So what is left for the drain is to *take* the repair the
+        // sender's budget allowed and send it.  The repair packet is
+        // stamped and protected inside `send_fec_repair()`.
+        if (fec_ != nullptr && fec_->active()) {
             if (auto repair = fec_->maybe_take_repair()) {
-                send_fec_repair(repair->ssrc, repair->timestamp,
+                send_fec_repair(repair->ssrc, repair->timestamp, repair->seq,
                                 repair->payload);
             }
         }
@@ -998,12 +1016,11 @@ void NimRTCEngine::drain_scheduler_fec() noexcept {
 
 
 void NimRTCEngine::send_fec_repair(
-    std::uint32_t ssrc, std::uint32_t timestamp,
+    std::uint32_t ssrc, std::uint32_t timestamp, std::uint16_t fec_seq,
     core::ByteSpan payload) noexcept {
     if (ice_t_ == nullptr || fec_ == nullptr) return;
     const std::uint8_t fec_pt = fec_->fec_payload_type();
     if (fec_pt == 0) return;
-
     // The repair RTP header (12 octets, V=2, no marker, no CSRC /
     // extension / padding), stamped by hand: the packet builder is a
     // concentrated symbol (ADR-025 Decision 4), so the one repair path
@@ -1011,7 +1028,10 @@ void NimRTCEngine::send_fec_repair(
     std::vector<std::uint8_t> packet(12 + payload.size());
     packet[0] = 0x80;
     packet[1] = fec_pt;
-    const std::uint16_t seq = fec_->repair_rtp_seq();
+    // The repair's sequence number is the one the group ended on — it
+    // lives in the media stream's number space (see the SRTP note
+    // below), so it is stamped by the FEC state, not chosen here.
+    const std::uint16_t seq = fec_seq;
     packet[2] = static_cast<std::uint8_t>((seq >> 8) & 0xFF);
     packet[3] = static_cast<std::uint8_t>(seq & 0xFF);
     packet[4] = static_cast<std::uint8_t>((timestamp >> 24) & 0xFF);
@@ -1024,7 +1044,67 @@ void NimRTCEngine::send_fec_repair(
     packet[11] = static_cast<std::uint8_t>(ssrc & 0xFF);
     std::copy(payload.begin(), payload.end(), packet.begin() + 12);
 
-    plugins::BufferView bv{packet.data(), packet.size()};
+    // ---- SRTP protect (if DTLS is connected) ---------------------------
+    //
+    // The repair packet is an ordinary RTP packet and leaves the engine
+    // the way every other packet leaves: through the SRTP layer.  It
+    // used to go out *unprotected* — `ice_t_->send()` was called
+    // directly — which meant two things at once:
+    //
+    //   1. the peer could not decrypt it, so the repair was useless
+    //      (the FEC stream carried a payload the peer's SRTP layer
+    //      rejected); and
+    //   2. the repair packet's bytes crossed the network in the clear.
+    //
+    // The repair travels on the *media* stream's SSRC, so it uses the
+    // same SRTP session as the media packets it protects — the same
+    // key, the same index space.  That is deliberate: the repair's
+    // RTP header is a media-stream header, and the peer's SRTP session
+    // for that SSRC is what authenticates it.
+    //
+    // The SRTP session's sequence-index space is keyed by the RTP
+    // sequence number (RFC 3711 §3.1), and the repair packet carries
+    // its *own* sequence number from `repair_rtp_seq()` — a separate
+    // counter from the media stream's.  The two counters are
+    // independent, so the repair's index does not collide with the
+    // media's, and the peer's SRTP layer tracks the repair's sequence
+    // numbers independently too (it sees them on the same SSRC but
+    // under the same session... which means the index space *is*
+    // shared).
+    //
+    // That last point is a real hazard: the media stream and the repair
+    // stream share one SSRC, so they share one SRTP session, so they
+    // share one index space.  Two packets with the same sequence number
+    // under one session are a replay, and the peer drops the second one.
+    //
+    // The repair packet therefore draws its sequence number from the
+    // *media* stream's space rather than from a private counter.  The
+    // `repair_rtp_seq()` counter is replaced below by the media
+    // sequence number the group ended on, which is already unique in
+    // that space.
+    std::vector<std::uint8_t> out;
+    core::ByteSpan view{packet.data(), packet.size()};
+    if (impl_->security.srtp_installed && impl_->srtp) {
+        auto* sess = impl_->srtp->get_session(ssrc, /*outgoing=*/true);
+        if (!sess) {
+            // SRTP is keyed but this SSRC has no session yet (the
+            // session is created on the first packet for the SSRC).
+            // The media packets themselves have not gone out yet either,
+            // so dropping the repair loses nothing that was sent.
+            return;
+        }
+        auto enc = sess->protect_rtp(view, ssrc, timestamp);
+        if (!enc) {
+            core::log::Logger::instance().warn(
+                "engine[fec]: protect_rtp failed; the repair packet was "
+                "dropped");
+            return;
+        }
+        out.assign(enc.value().data(), enc.value().data() + enc.value().size());
+        view = core::ByteSpan{out.data(), out.size()};
+    }
+
+    plugins::BufferView bv{view.data(), view.size()};
     ice_t_->send(bv, {});
 }
 

@@ -68,6 +68,33 @@ SILENT_FIXES = [
 # Chinese in a file means the file was Chinese to begin with.
 DAMAGED_CJK = {"\u9225", "\u922b", "\u6402", "\u8133"}
 
+# U+FFFD REPLACEMENT CHARACTER.  It is what a decoder produces when it
+# meets a byte sequence it cannot make sense of, so its presence in a
+# source file means the file was written through a decoder that lost
+# bytes.  It is never legitimate in this tree's sources: they are UTF-8,
+# and a UTF-8 file that decodes cleanly cannot contain one.
+#
+# Two shapes of damage produce it, and only one of them is repairable.
+#
+# **Repairable: U+FFFD followed by "?"**  This is the same damage as
+# the `U+9225 + "?"` shape above, but one step further along: a
+# decoder that produced U+FFFD (rather than a mangled CJK character)
+# and then wrote the file back encoded the *whole* damaged sequence as
+# U+FFFD, followed by the question mark that the invalid pair left
+# behind.  The intended character is an em dash or an arrow -- the two
+# shapes this tool already knows -- so the pair is restored here too.
+#
+# **Not repairable: U+FFFD standing alone or next to a CJK character.**
+# A multi-byte character was cut in half and the missing half is gone.
+# Nothing can restore it; it has to be edited by hand.
+REPLACEMENT_CHAR = "\ufffd"
+
+# The repairable U+FFFD shapes: U+FFFD + "?" -> the character it was.
+REPLACEMENT_FIXES = [
+    ("\ufffd?", "\u2014 "),   # em dash and the space it ate
+    ("\ufffd?", "\u2192 "),   # rightwards arrow and the space it ate
+]
+
 # The range of the CJK unified ideographs, used to tell a file that
 # was Chinese to begin with from a file that only carries the damage.
 CJK_RANGES = [
@@ -90,8 +117,22 @@ BYTE_FIXES = [
     (b"\xe2\x86\x3f", b"\xe2\x86\x92 "),   # rightwards arrow, space eaten
 ]
 
-# Directories that are never first-party sources.
-SKIP_DIRS = {"third_party", "build", ".git", "node_modules", "__pycache__"}
+# Directories that are never first-party sources.  `.zelto` holds the
+# runtime's version worktrees: they are separate working copies of
+# older revisions, so they legitimately carry the damage their revision
+# has.  Repainting them would edit another branch's tree.
+SKIP_DIRS = {"third_party", "build", ".git", "node_modules", "__pycache__",
+             ".zelto"}
+
+# File extensions that are never first-party sources.  A binary carries
+# arbitrary bytes, and U+FFFD is what a decoder makes of a byte
+# sequence it cannot represent -- so scanning a `.obj` or a `.dll`
+# reports damage that is not there.
+BINARY_SUFFIXES = {
+    ".obj", ".o", ".a", ".lib", ".so", ".dylib", ".dll", ".exe", ".pdb",
+    ".ilk", ".bin", ".zip", ".tar", ".gz", ".7z", ".png", ".jpg", ".jpeg",
+    ".gif", ".ico", ".pdf", ".wasm", ".pyc",
+}
 
 
 def repair_bytes(raw: bytes) -> bytes:
@@ -99,6 +140,8 @@ def repair_bytes(raw: bytes) -> bytes:
         raw = raw.replace(broken, whole)
     text = raw.decode("utf-8", errors="surrogateescape")
     for broken, whole in MARKED_FIXES:
+        text = text.replace(broken, whole)
+    for broken, whole in REPLACEMENT_FIXES:
         text = text.replace(broken, whole)
     if not has_foreign_cjk(text):
         for broken, whole in SILENT_FIXES:
@@ -126,16 +169,45 @@ def damaged_files(root: pathlib.Path) -> list:
     """Every first-party file that still carries the damage."""
     found = []
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            # A symlink that points nowhere cannot be read.  On Windows
+            # a directory symlink that was never materialised reports
+            # as an unreadable entry, and `is_file()` raises rather
+            # than answering False.  Either way the answer is "not a
+            # file we can read", so skip it.
             continue
         if set(path.relative_to(root).parts) & SKIP_DIRS:
             continue
-        raw = path.read_bytes()
+        # A sibling build directory (`build-svt-on`, `build-dav1d-on`, ...)
+        # is build output too, not a source tree -- `.gitignore` already
+        # treats the whole `build*/` family as artifacts.  SKIP_DIRS only
+        # lists the exact name "build", so a `build-*` sibling used to be
+        # scanned: its MSVC `.tlog` / `LastTest.log` files carry arbitrary
+        # bytes, the decoder turns those into U+FFFD, and the gate then
+        # reported damage that is not in any source file.  Skip any
+        # directory whose name starts with "build".
+        if any(part.startswith("build") for part in path.relative_to(root).parts):
+            continue
+        if path.suffix.lower() in BINARY_SUFFIXES:
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
         if any(broken in raw for broken, _ in BYTE_FIXES):
             found.append(path)
             continue
         text = raw.decode("utf-8", errors="replace")
         if any(broken in text for broken, _ in MARKED_FIXES):
+            found.append(path)
+            continue
+        if REPLACEMENT_CHAR in text:
+            # Either the repairable shape (U+FFFD + "?") or the
+            # unrepairable one (a byte sequence that was cut in half).
+            # Both are reported; the repair step tells them apart.
             found.append(path)
             continue
         if has_foreign_cjk(text):
@@ -212,6 +284,23 @@ def _self_test() -> int:
         if repair_bytes(once) != once:
             failures.append("not idempotent for %r" % damaged)
 
+    # A file that holds U+FFFD must be **reported**, not silently
+    # rewritten.  The bytes it stands for are gone, so no rule can
+    # restore them -- and a tool that "repaired" such a file by
+    # rewriting it as-is would leave the loss in place while claiming
+    # the tree was clean.
+    lost = "// a \ufffd lost byte\n".encode("utf-8")
+    if repair_bytes(lost) != lost:
+        failures.append("a file holding U+FFFD was rewritten")
+    if REPLACEMENT_CHAR not in lost.decode("utf-8"):
+        failures.append("the U+FFFD fixture does not carry U+FFFD")
+
+    # The *recoverable* U+FFFD shape: U+FFFD + "?" is the em dash and
+    # the arrow with the space it ate.  This one must be repaired.
+    recovered = "// a \ufffd?em dash\n".encode("utf-8")
+    if repair_bytes(recovered) != "// a \u2014 em dash\n".encode("utf-8"):
+        failures.append("the recoverable U+FFFD shape was not repaired")
+
     if failures:
         print("fix_gbk_mojibake self-test FAILED:")
         for line in failures:
@@ -245,10 +334,27 @@ def main() -> int:
         return 0
 
     broken_files = 0
+    unrepairable = 0
     for path in paths:
         raw = path.read_bytes()
         fixed = repair_bytes(raw)
         if fixed == raw:
+            # The rules did not apply to this file.  The only reason a
+            # file reaches here without being changed is the
+            # unrepairable damage: a U+FFFD that is *not* followed by
+            # a question mark, meaning a multi-byte character was cut
+            # in half and the missing half is gone.  Nothing can
+            # restore it; the file has to be edited by hand.
+            text = raw.decode("utf-8", errors="replace")
+            leftover = text
+            for broken, whole in REPLACEMENT_FIXES:
+                leftover = leftover.replace(broken, whole)
+            if REPLACEMENT_CHAR in leftover:
+                unrepairable += 1
+                print(f"{path}: unrepairable - the file holds U+FFFD "
+                      f"(REPLACEMENT CHARACTER) that is not part of a "
+                      f"recoverable pattern; the lost bytes must be "
+                      f"restored by hand")
             continue
         broken_files += 1
         if args.check:
@@ -256,6 +362,10 @@ def main() -> int:
         else:
             path.write_bytes(fixed)
             print(f"{path}: repaired")
+    if unrepairable:
+        print(f"{unrepairable} file(s) hold U+FFFD and cannot be repaired "
+              f"automatically")
+        return 1
     if args.check and broken_files:
         print(f"{broken_files} file(s) still carry the mojibake")
         return 1

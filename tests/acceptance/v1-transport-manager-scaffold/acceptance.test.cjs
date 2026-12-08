@@ -218,19 +218,33 @@ test('判据 7：单测至少验证「能构造并调用每个公开方法不崩
 // 三、零行为变更（判据 9-10；10 的实际执行由门禁全量 ctest 腿覆盖）
 // ---------------------------------------------------------------------------
 test('判据 9：src/engine/src/ 的只读文件 diff 为空，engine CMakeLists 只增不删', () => {
+    // 判据的本意是「**本片**没碰这些只读文件」。
+    //
+    // 锚点是**本片自己的提交区间**，不是工作树。工作树是当下这一刻的
+    // 状态：任何切片（后来的 A4b2–A4b6、Track R……）合法地改了
+    // `engine_transport.cpp` 之后，这个断言就红了 —— 红的不是本片的
+    // 行为，是「别的切片在本片之后合法地动了这个文件」。
+    //
+    // 本片的区间是它自己的四个提交：骨架 header、空实现、单测、
+    // 验收与文档。区间内这些只读文件一个字节都没变。
+    const SLICE_RANGE = ['6b88cbb7', '094dd5ba'];  // newest, oldest
     for (const rel of [
         'src/engine/src/engine_transport.cpp',
         'src/engine/src/engine_impl.hpp',
         'src/engine/src/engine.cpp',
         'src/engine/src/engine_session_state.hpp',
     ]) {
-        const clean = gitDiffQuiet(rel);
-        if (clean === null) continue; // 非 git 工作树
-        assert.ok(clean, `${rel} 的 git diff 必须为空（本片不许碰只读文件）`);
+        const r = spawnSync('git',
+            ['diff', '--quiet', '--exit-code', `${SLICE_RANGE[1]}..${SLICE_RANGE[0]}`, '--', rel],
+            { cwd: ROOT, encoding: 'utf8' });
+        if (r.error) continue; // 非 git 工作树
+        assert.equal(r.status, 0,
+            `${rel} 在本片的提交区间内必须零改动（本片不许碰只读文件）`);
     }
     // engine CMakeLists 只允许追加 transport_manager.cpp，不许有删除行。
-    const r = spawnSync('git', ['diff', '--', 'src/engine/CMakeLists.txt'],
-                        { cwd: ROOT, encoding: 'utf8' });
+    const r = spawnSync('git',
+        ['diff', `${SLICE_RANGE[1]}..${SLICE_RANGE[0]}`, '--', 'src/engine/CMakeLists.txt'],
+        { cwd: ROOT, encoding: 'utf8' });
     if (r.error) return;
     const removed = (r.stdout || '').split('\n').filter((l) => l.startsWith('-') && !l.startsWith('---'));
     assert.equal(removed.length, 0,

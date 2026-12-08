@@ -256,7 +256,7 @@ struct VideoReceiver::Impl {
     // ---- AV1 reassembly state -------------------------------------------
     //
     // The AV1 depacketizer undoes the aggregation header and the
-    // fragmentation (Z / Y), and re-emits the OBUs in Annex-B framing 鈥?    // the form the AV1 decoder expects.
+    // fragmentation (Z / Y), and re-emits the OBUs in Annex-B framing —     // the form the AV1 decoder expects.
     video_payload::av1::ObuReassembler av1_reassembler;
 
     explicit Impl(ReceiverConfig c) : cfg(std::move(c)) {
@@ -468,7 +468,7 @@ struct VideoReceiver::Impl {
 
     /// Flush the completed FU-A reassembly as one Annex-B NAL unit.
     ///
-    /// Only the reassembled NAL unit is emitted 鈥?the picture's other
+    /// Only the reassembled NAL unit is emitted — the picture's other
     /// NAL units were emitted by their own packets and the jitter buffer
     /// concatenates them behind this one in sequence order.
     void flush_fua(std::uint8_t  nri,
@@ -488,7 +488,7 @@ struct VideoReceiver::Impl {
         rx_annex_b_scratch.insert(rx_annex_b_scratch.end(), kAnnexBStartCode,
                                   kAnnexBStartCode + sizeof(kAnnexBStartCode));
         // The FU header replaces the original NAL header (RFC 6184
-        // 搂5.8): synthesise it from the start fragment's NRI and the
+        // §5.8): synthesise it from the start fragment's NRI and the
         // FU header's inner type.
         rx_annex_b_scratch.push_back(static_cast<std::uint8_t>(
             ((nri & 0x03) << 5) | (nalu_type & kNaluTypeMask)));
@@ -2106,7 +2106,7 @@ core::Result<int> apply_feedback_rtcp(VideoSender& sender,
             }
             // The key-frame storm limiter (plan B14) arbitrates: a burst
             // of PLIs produces ONE key frame, not N.  The request is
-            // still counted as an action 鈥?the feedback *was* handled 鈥?            // but only a granted request arms the encoder.
+            // still counted as an action — the feedback *was* handled —             // but only a granted request arms the encoder.
             (void)sender.request_keyframe(KeyframeReason::kPli, now_us);
             ++actions;
         } else if (pt == fb::kPsfbPt && fmt == fb::kFmtFir) {
@@ -2125,9 +2125,9 @@ core::Result<int> apply_feedback_rtcp(VideoSender& sender,
         } else if (pt == fb::kAppPt && fb::is_region_refresh(packet)) {
             // A region-refresh message (plan B9) travels from the sender
             // to the peer, so the *receiving* side is what acts on it.
-            // The video pipeline's sender has nothing to do with it 鈥?            // but it must not be mistaken for a protocol error.
+            // The video pipeline's sender has nothing to do with it —             // but it must not be mistaken for a protocol error.
         }
-        // Other feedback kinds (REMB, transport-cc, 鈥? are ignored on
+        // Other feedback kinds (REMB, transport-cc, —  are ignored on
         // purpose —the video pipeline has no use for them.  The same
         // holds for the non-feedback RTCP packets (SR / RR / SDES) that
         // share a compound datagram with a NACK: they are skipped, not

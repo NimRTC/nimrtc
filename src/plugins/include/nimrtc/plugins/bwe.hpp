@@ -181,6 +181,28 @@ struct NIMRTC_API_STABLE BweEstimate {
         TransportCcDelay,
     };
     Reason reason = Reason::Initial;
+
+    // ---------------------------------------------------------------------
+    // v1.4.x — additive field: what *this* estimate's report did.
+    // ---------------------------------------------------------------------
+
+    /** True when the target was **raised** by the report that produced
+     *  this estimate.
+     *
+     *  `reason` above answers "why is the target what it is", and it is
+     *  **sticky**: it names the last *change*, so it survives a report
+     *  that changed nothing.  A caller that wants to know whether a
+     *  particular report raised the target cannot get that answer from
+     *  `reason` — a report that found the link congested and therefore
+     *  held the target still carries the previous clean report's
+     *  `AIMDIncrease`, which reads as a raise that never happened.
+     *
+     *  This field is that answer, and it is exact: it is set only when
+     *  the target actually moved up during the report.
+     *
+     *  False on every other report — including one that *held* the
+     *  target on a congested link, which is the case that matters. */
+    bool raised_target = false;
 };
 
 // ---------------------------------------------------------------------------

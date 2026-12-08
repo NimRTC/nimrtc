@@ -207,4 +207,65 @@ private:
 
 ## 实施发现
 
-（实施结束时填写）
+骨架已按 §设计 落地：`transport_manager.hpp` / `.cpp` / `test_engine_transport_manager.cpp`
+三个新文件 + 两处 CMake 追加注册，行为面为零。
+
+### 一、header 纪律的实际写法
+
+顶部注释照 §设计的草案落地，含「no concrete backend type」这句：
+
+```cpp
+ * Contains **no** concrete backend type (no `ice::IceTransport`, no
+ * `DtlsSessionWolfSSL`, no libsrtp type) — it speaks the `plugins::`
+ * interfaces only. It never includes the engine impl header and never names
+ * `NimRTCEngine::Impl`.
+```
+
+代码（去掉注释与字符串后）里不含 `ice::IceTransport` / `DtlsSessionWolfSSL` /
+`libsrtp` 任何一个具体后端类型名，也不出现 `impl_->`、不命名
+`NimRTCEngine::Impl`、不 include `engine_impl.hpp`。
+
+**后续片对这份 header 的扩宽**（记录在此，供追溯）：A4b5
+（`v1-transport-manager-ice`）之后，协作类自己持有 DTLS 会话与 SRTP 上下文，
+于是 header 前置声明了 `nimrtc::dtls::IDtlsSession`、`nimrtc::srtp::SrtpContext`
+与 `nimrtc::rtp::PacketView`。这三者是**接口 / 接缝类型**，不是具体后端 ——
+前置声明一个接口正是这份 header 说话的方式，所以不违反 §验收 一·2。
+
+### 二、方法签名与草案的差异
+
+§设计 的「方法清单是本片的**契约面**，A4b 会照此签名搬实现」这条成立：
+11 个契约方法一个都没改名，验收脚本的 `PUBLIC_METHODS` 至今全部命中。
+
+但**参数**在搬实现时必须扩 —— 规格 §设计 已经预告了这一点（「若搬实现时发现
+某签名无法承接原逻辑（需要多一个参数），在 A4b 的 §实施发现记录并改签名」）。
+实际情况是**几乎每个方法都加了参数**，因为协作类**不拥有**引擎状态，
+原先在方法体里直接摸的 `config_` / `on_error_` / `ice_t_` / `bwe_` /
+`net_feedback_` / `xr_report_` / `scheduler_` 只能由 `engine_transport.cpp` 的
+转发桩**以参数传入**（A4b2 的「参数传入」模式）。举例：
+
+| 方法 | 现在的参数 |
+|---|---|
+| `init_bwe_scheduler` | `config`, `on_error`, `ice`, `bwe`, `net_feedback`, `xr_report`, `scheduler` |
+| `feed_bwe_from_net_feedback` | `net_feedback`, `bwe` |
+| `shutdown_bwe_scheduler` | `ice`, `bwe`, `net_feedback`, `xr_report`, `scheduler` |
+| `update_ice_send_gate` | `state`, `ice` |
+| `poll_ice_recovery` | `state`, `ice`, `on_restart`（回调） |
+| `maybe_install_srtp_keys` | `state`, `video_codec`, `is_open_state` |
+| `on_transport_recv` | `state`, `ice`, `pkt`, `on_media`（回调） |
+
+`srtp_context` / `transport_session` / `security_state` / `feedback_state` 这类
+需要**写回**引擎成员的槽位，给的是**引用**（`unique_ptr` 槽位是引用，
+这样插件的 create / close / reset 才写得回引擎自己那份）。
+只读的那些（`ice`）给的是**值指针**。
+
+`unique_ptr` 槽位、回调参数这些都不是本片能定的 —— 它们是 A4b2 起的搬移片
+逐步加上的；本片交付的是**类声明 + 纪律 + 空实现 + 单测**四件套，
+方法名与参数在搬移过程中演进是预期内的。
+
+### 三、单测覆盖
+
+`tests/test_engine_transport_manager.cpp` 在 `tests/CMakeLists.txt` 注册。
+它验证的是**「能构造并调用每个公开方法不崩」**（§目标 3 的第一项），
+外加 header 文本的纪律断言（`§目标 3` 的第二项，标注为可选的那条也写了）。
+后续每片搬移都往同一个测试文件里加覆盖，方法数从 11 长到今天的规模。
+

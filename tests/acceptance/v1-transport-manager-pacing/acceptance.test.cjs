@@ -98,6 +98,26 @@ function gitShow(rev, rel) {
     return r.stdout || '';
 }
 
+/**
+ * 找出「引入某段文本」的**最早**提交（`git log --reverse -S`）。
+ *
+ * 判据 9 的基准必须锚在**本片自己的提交**上，不能用 `HEAD~2`：历史一
+ * 推进，`HEAD~2` 就指向别的提交，基准随之漂移 —— 判据会从「证明本片只
+ * 换了函数体」退化成「证明某个不相干的提交只换了函数体」，然后在下一
+ * 个提交落地时变红。
+ *
+ * 锚点是**引入转发桩的那个提交**（`f29bb9b9`）：它的父提交正是「搬移
+ * 之前、本片还没碰过 `engine_transport.cpp`」的 tree。
+ */
+function gitLogOldestMatch(needle, rel) {
+    const r = spawnSync('git',
+        ['log', '--reverse', '-S', needle, '--format=%H', '--', rel],
+        { cwd: ROOT, encoding: 'utf8' });
+    if (r.error || r.status !== 0) return null;
+    const first = (r.stdout || '').split(/\r?\n/).filter(Boolean)[0];
+    return first || null;
+}
+
 /** 把多行字符串按行规整（容忍 CRLF / LF），返回行数组。 */
 function linesOf(text) {
     return text.replace(/\r\n/g, '\n').split('\n');
@@ -361,10 +381,25 @@ test('判据 8：单测以新签名调用 3 个方法并断言 pacing 行为；C
 });
 
 test('判据 9：engine_transport.cpp 只替换这 3 个函数体，无其它改动', () => {
-    // 搬移前（本片首个 commit 的 tree，未碰该文件）作为基准。
-    const base = gitShow('HEAD~2', 'src/engine/src/engine_transport.cpp');
-    if (base === null) return; // 非 git 工作树 / 提交数不足 —— 跳过历史比对
-    const cur = readText('src/engine/src/engine_transport.cpp');
+    // 基准与对侧都锚在**本片自己的提交**上，而不是 `HEAD~2`：
+    //
+    //   base = 引入转发桩那个提交（`f29bb9b9`）的父提交 —— 搬移前的 tree
+    //   cur  = 同一个提交里的文件 —— 搬移后的 tree
+    //
+    // 两个锚都不能用 `HEAD~2`：历史一推进，`HEAD~2` 就指向别的提交，
+    // 基准随之漂移；而拿「今天的 tree」当对侧也不对 —— 本片之后落地的
+    // A4b5 / A4b6 等切片**合法地**改过同一个文件（ICE 搬移、tick 瘦身、
+    // R2 FEC 状态），拿今天的 tree 去比，判据会从「证明本片只换了函数体」
+    // 退化成「证明本片 + 后面所有切片只换了函数体」，然后在某天变红。
+    //
+    // 锚点用「引入转发桩的那段文本」定位，而不是写死 commit hash —— 那样
+    // 这条判据就锚在**本片的边界上**，后续切片落地不会影响它。
+    const REL = 'src/engine/src/engine_transport.cpp';
+    const introduced = gitLogOldestMatch('impl_->transport_manager.update_pacing_rates(', REL);
+    if (introduced === null) return; // 非 git 工作树 / 找不到锚点 —— 跳过历史比对
+    const base = gitShow(`${introduced}^`, REL);
+    const cur = gitShow(introduced, REL);
+    if (base === null || cur === null) return; // 基准不可得 —— 跳过历史比对
 
     // 先把两边的行尾都归一到 LF（`git show` 输出 LF，工作树在 Windows
     // autocrlf 下可能是 CRLF），后续替换与逐行比较都在 LF 文本上进行。

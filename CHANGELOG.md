@@ -5,6 +5,29 @@ All notable changes to NimRTC are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## The two numbering schemes
+
+This file uses **one** numbering scheme: the release line
+(`v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.3.1`, `v1.4.0`).  A
+`## [x.y.z]` heading is a **release**.
+
+The tree also carries a **second** numbering scheme, and mixing the two
+up is a source of confusion, so the mapping is written down here:
+
+| Scheme | Where it appears | What it is |
+|---|---|---|
+| **Release** — `v1.0.0` … `v1.4.0` | this file's `## [x.y.z]` headings, the git tags `v1.0.0` … `v1.3.1`, `CMakeLists.txt`'s `PROJECT_VERSION` | what a user installs.  SemVer.  The `v1.4.0` tag is **held** (owner decision, 2026-11-26) — see `docs/plan/release-status-v1.4.md` |
+| **Plan version** — `v1` … `v6` | the zelto plan `plan-1795166129234` (`versions/plan-1795166129234.json`), the branches `version/v1` … `version/v6`, the version addresses `plan-1795166129234/v3` … `/v6`, and the slice ids' `v1-`/`v2-`… prefixes | the **waves** one release line is cut from.  `version/v1` is *not* release `v1.0.0`, and `v6` is *not* release `v6.0.0` — there is no release `v2` and there never will be |
+
+**The rule.**  A number in this file's headings is always a release.  A
+number in a *slice id* (`v1-audio-p2`, `v2-ice`, `v5-writeset-acceptance`)
+or in a `version/vN` branch name is always a plan version.  The two
+never meet: the whole `v1`…`v6` plan range lands in the **one**
+`v1.4.0` release, and the `v1.4.0` release contains *all* of it.
+
+`docs/plan/release-status-v1.4.md` is the record of the current line's
+progress; `docs/plan/v1.4-plan.md` is the plan itself.
+
 ## [Unreleased]
 
 > Work that lands after `v1.3.1`.  The next release is **`v1.4.0`**
@@ -21,6 +44,157 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **丢包率改在**观测窗口**上测量，并做指数平滑（v1-bwe-loss-window）。**
+  `plugins::NetFeedbackConfig` 新增两个字段：`loss_observation_window`
+  （默认 500 ms = RFC 8698 §5.1.2 的 `LOGWIN`）与 `loss_smoothing_alpha`
+  （默认 0.1 = `ALPHA`）；`plugins::NetFeedbackSnapshot` 新增
+  `tc_loss_ratio` 与 `has_tc_loss_ratio`；`plugins::BweFeedback` 新增
+  `windowed_loss_rate` 与 `has_windowed_loss_rate`。**公共面纯 additive**
+  （ADR-015）：不新增公共头，manifest 与分类基线（209）不变，不产窗口化
+  比率的调用方（自定义 `INetFeedback`、既有单测）行为逐字不变。
+
+- **V3 — dav1d 的默认姿态已决定：保持 OFF，作为文档化的 opt-in variant**
+  （v3-dav1d-default-posture）。
+  `NIMRTC_PLUGINS_DAV1D` 的默认值**保持 OFF**（决策本身不改），并把这个
+  姿态写进 `README.md` 的选项表（该行现在明写 `**OFF** (default)`），
+  同时在计划 §10 加一行 V3 探针守住它。
+  **两个理由**：① **binary size** 是已发布的卖点 —— dav1d 是纯软件解码器，
+  编进默认构建会实打实地撑大产物，而默认路径并不需要它；
+  ② **CI 已经证明软件路径可用** —— 软件 AV1 解码在 CI 上跑得通，所以
+  「默认 OFF」不等于「不测软件路径」，不需要用默认开关来换取覆盖率。
+  开启后得到的是**真实的软件 AV1 解码**（vendored
+  `src/third_party/dav1d/`）；注意 dav1d 只有**解码器** —— 仓库里**没有**
+  捆绑任何 AV1 软件**编码器**，AV1 的软件**编码**路径仍是合成 stub。
+
+- **V5 — the per-feature configuration owner headers（`1.4.x` Lane V，
+  公共表面 additive，行为零改变）**
+  （v1-4x-parallel-enablement）。
+  新增四个**归属头**，把各特性的配置键从 `engine.hpp` 搬出去：
+  `src/engine/include/nimrtc/engine/redundancy_config.hpp`、
+  `fec_config.hpp`、`simulcast_config.hpp`、`svc_config.hpp`。
+
+  **动机**：Track R（R1–R7）是**串行**跑完的，但计划从未禁止并行 ——
+  计划的写集表（§4）第一行就是 `engine.hpp → R1–R6`，七片的实际写集
+  也全部列了它，于是**每片都在同一个头文件上相遇**。切片规格自己写着
+  「*计划没有规定 R2 与 R4 的先后 —— 但它们在两个文件上重叠，所以
+  必须串行*」—— 那是**工程事实**，不是计划约束。
+
+  **做法**：`EngineConfig` **继承**四个归属头的 keys 结构
+  （`RedundancyConfigKeys` / `FecConfigKeys` / `SimulcastConfigKeys` /
+  `SvcConfigKeys`），因此 `cfg.fec_scheme_name = ...`、
+  `cfg.simulcast_enabled = true` 等写法**逐字节不变** —— 字段名、类型、
+  默认值、顺序全部保持。变的只是**声明在哪个头文件里**，而这正是让
+  后续切片的写集**可以不相交**的关键：改 FEC 配置的切片改
+  `fec_config.hpp`，**不必**再写 `engine.hpp`。
+
+  **公共表面 additive**（ADR-015）：字段名一个没改、一个没删，**不升
+  API 版本**；公共头计数 205 → 209（四个新归属头），
+  `docs/api/public_headers.manifest` 与
+  `tests/test_api_classification.cpp` 的基线同步更新。
+
+  **行为零改变**：扁平键仍是**唯一可写副本**（`FecConfig` 等分组视图是
+  **派生只读**视图）—— 两个真源会漂移，那正是本次重构要消除的失效
+  模式。`tools/dump_stats_fields.py` 派生的统计字段表（179 个字段）
+  **一字未变**：本片**不下沉统计字段**（那要动 CI 门禁的花括号配对
+  逻辑，且 `VideoEncodingStats` 是 R3 建 / R4、R5 扩，按片拆会**重新
+  制造**写集冲突 —— 那是独立的后续项）。
+
+- **V5 的验收基线清空：Track R 的七个引擎测试现在**全绿**。**
+  V5 落地时，那七个引擎级测试**本来就是红的** —— 引擎自身的接线是坏的
+  （测试体里抛 SEH 异常，二进制**崩溃**到来不及报告）。所以验收判据起初
+  写成「**本片没有让它们变得更糟**」，基线记录的是**失败的用例名**（不
+  是退出码 —— 退出码不稳定：pristine tree 崩溃 3，在途改动落地后变成断言
+  失败 1，是**同一个缺陷的不同报法**）。
+
+  引擎的接线随后修好（`4cff5be1`），七个二进制**现在全绿**，基线因此
+  **清空**。判据随之升级为**两道闸**：回归检测（不在基线里的失败 = 本片
+  引入的回归）+ 全绿断言（基线为空，于是「没有回归」就等于「全绿」）。
+
+  **基线机制没有因为清空就删掉** —— 空的基线不等于没有基线：留着它，
+  将来任何一例失败都是**回归**（fail closed），而不是被默默当作「早就
+  坏了」放过去。删掉基线等于把这条判据当初要堵的洞重新打开。
+
+- **Track R (R1–R7) is delivered into `main` (`version/v7`, tag
+  `plan-1796184654851/v7`, 2026-12-03).**  The eight Track R slices —
+  R1 redundancy seam, R2 ULPFEC/FlexFEC, R3 layering model, R4 simulcast,
+  R5 ladder split, R6 VP9 SVC receive, R7 loss measurement, and the
+  R3/R4 and R2/R5/R6/R7 plan-status flips — were merged into the trunk
+  (commits `85c68eb0` and `6fb91168`) and then shipped with zelto
+  (`version status` now reports `v7: delivered`).  The ship's merge was a
+  no-op because the artifacts were already on `main`; the annotated
+  version address `plan-1796184654851/v7` points at the `version/v7` tip
+  `75ea719f`.  This does **not** affect the held `v1.4.0` release tag —
+  see `docs/plan/release-status-v1.4.md`.
+
+- **Lane V (V2–V4) is delivered into `main` (`version/v8`, tag
+  `plan-1796184654851/v8`, 2026-12-04).**  The three Lane V slices —
+  V4 production-readiness document, V3 dav1d default posture, V2 SVT-AV1
+  software AV1 round trip — were gated, signed and merged into
+  `version/v8`, and the ship merged that branch into the trunk (merge
+  commit `82d7bc44`); `version status` now reports `v8: delivered` and the
+  annotated version address `plan-1796184654851/v8` points at the
+  `version/v8` tip `42fd1a2e`.  The post-ship acceptance on `main` was
+  green on both legs (build exit 0, ctest exit 0).
+  **V2 also fixed a real defect** the round trip exposed: the dav1d
+  plugin turned Annex-B into a low-overhead OBU stream by dropping the
+  start codes only, so the OBUs reached dav1d **without the `obu_size`
+  field** it needs to find their boundaries — dav1d answered `EAGAIN`
+  forever and no picture ever came out.  The fix
+  (`annex_b_to_low_overhead`, `src/modules/av1/src/dav1d_decoder.cpp`)
+  handles both Annex-B dialects (size field present → pass through;
+  absent → write it back) and does not regress `test_dav1d_software`.
+  This does **not** affect the held `v1.4.0` release tag — see
+  `docs/plan/release-status-v1.4.md`.
+
+- **The `v1.4.0` release window (Gate C) is satisfied** (re-checked
+  2026-12-05).  The collector is the authority:
+  `python tools/run_soak.py --summary --require --expect-ref= \
+  --expect-ancestor-of HEAD --max-window-age-days 30` exits **0** with
+  `window satisfied: 7 consecutive green days on windows, linux-x86_64`.
+  `bash scripts/check-release-freeze.sh` exits **0** with
+  `OK: 8 check(s) passed, 1 skipped`.
+
+  The **creditability** question was checked, not assumed.  The plan's
+  operational rule 2 says an unpushed `main` makes every day measured on
+  it un-creditable, because the release gate checks ancestry against the
+  *tagged* tree — and `main` was 61 commits ahead of `origin/main`.  Every
+  commit the green days were measured on was verified to be an **ancestor
+  of `origin/main`**, so the window stands.
+
+  The one **SKIP** is `hardware`: its newest PASS record is on
+  `081e1956f501` (2026-11-25), not the tree being checked.  That is an
+  honest skip under the check's own rule, and it is **not** a false pass
+  — under `--final-tag` a stale or missing hardware record is a **FAIL**, so
+  the tag cut will need a hardware run on the tagged commit.
+
+  **What is still open is not the window**: the `v1.4.0` **tag** (held by
+  owner decision), Gate B's one remaining item (the archived two-machine
+  run, which needs a second physical host), and that hardware record.
+  See `docs/plan/release-status-v1.4.md`.
+
+- **SVT-AV1 软件 AV1 编码器落地，软件 AV1 往返可复现**（v2-svt-av1-roundtrip，V2）。
+  计划 §2.4.2 的 B11（软件 AV1 编码）不再是「只有 stub」：vendored
+  **SVT-AV1**（v4.3.0，`src/third_party/svt-av1/`）在 `NIMRTC_VENDORED_SVT_AV1=ON`
+  时编入 `nimrtc_av1`，AV1 注册表出现 `svt_av1` 编码行（backend id
+  `"svt-av1"`，**默认 OFF**——二进制体积与 x86 快速路径需要 NASM 两个理由）。
+  **往返证据**：`test_svt_av1_roundtrip` 用 SVT-AV1 编码一幅 I420 测试图案，
+  再用 dav1d 解码出非零像素（Annex-B 首 AU 必为 keyframe）。选项 OFF 的默认
+  构建仍配置成功，`svt_av1` 行**缺席**注册表（B11 验收：plug-in 是缺席，
+  不是「在但不可用」），用例以显式「option off」skip 记录。
+  `README.md` 删除「没有 bundled AV1 software encoder」的旧断言，功能行 /
+  选项表 / vendored 表补上 SVT-AV1（默认 OFF）；`docs/plan/v1.4x-loss-layers-plan.md`
+  §10 增加 V2 行并标 CLOSED；`tools/check_v14x_plan_status.py` 增加 V2 探针 ——
+  `make_svt_av1_encoder` 与 `svt_av1_encoder.cpp` **同时存在**才绿。
+- **dav1d 默认姿态收口：默认 OFF，文档化 variant**（v3-dav1d-default-posture，V3）。
+  计划 §6 V3-1 的决策（**保持 OFF**，不翻转成 ON）落地为文档事实，两个理由
+  写进记录：**binary size 是已发布的卖点**（默认构建产物不付 vendored dav1d
+  的体积），且 **CI 已证明软件解码路径**（`NIMRTC_PLUGINS_DAV1D=ON` 启用
+  vendored dav1d 的真实软件 AV1 解码）。
+  `README.md` 的功能表 / 选项表与计划文档对齐 —— dav1d 行明确 **默认 OFF**
+  与软件解码语义；`docs/plan/v1.4x-loss-layers-plan.md` §10 增加 V3 行并标
+  CLOSED；`tools/check_v14x_plan_status.py` 增加 V3 探针 —— README 的默认
+  OFF 表述与 CMake 的 `option(NIMRTC_PLUGINS_DAV1D … OFF)` **同时成立**，
+  任何一方漂移，检查器都会报红。
 - **音频编排行为收口到 `detail::AudioPipeline`（行为等价，无功能变更）**
   （v1-audio-pipeline-collaborator，A2）。
   音频平面的**编排行为**从 `engine_media.cpp` 搬进引擎私有的协作者
@@ -289,7 +463,595 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   引擎自身的 offer/answer 路径本片不动（signalling 平面不在写集），
   `a=rid` / `a=simulcast` 的写读由 SDP 模块承担。
 
+- **多编码阶梯拆分（r5-ladder-split，R5）。** 在 R3 的 encoding 列表之上，
+  把流的带宽份额（`bandwidth_share_bps`）按权重用**最大余数法**拆给每个
+  encoding —— 复用既有 `allocate_bandwidth()` 这条规则（「一条规则不是
+  两条」），各档份额之和**恒等于**流的份额，不丢比特。弹性需求的
+  `weight = target_share`（0 = 不参与，不稀释别人）。阶梯档位
+  `ladder_level` 由「份额 ÷ 档位名义码率」推导（名义码率用 R4 的
+  `simulcast_nominal_bps` = 0.1 bpp 模型，每降一档要求折半，最高 4 档），
+  带宽变紧时**最高档先降，依次向下**；**分辨率下限规则**保证至少一个
+  encoding 守在其 `resolution_floor` 之上（塌陷时给存活档补足份额，资金
+  从最大分配者处回收，确定有序）。拆分默认**关闭**（`encoding_split_enabled
+  = false`，今天的行为不变），开启时第二层调用发生在发送路径与统计路径
+  （`engine_video_streams.cpp`）。公共表面全部 additive（ADR-015）：
+  `EngineConfig::encoding_split_enabled`（默认关）、
+  `VideoEncodingConfig::encoding_resolution_floor`（默认 0 = 不设下限）、
+  `VideoEncodingStats::allocated_bps` / `ladder_level`。**不新增公共头**
+  （新符号落在 `engine.hpp`，私有状态落在 `video_stream_set.hpp` /
+  `engine_video_state.hpp`，manifest 与分类基线计数 204 不变）。
+
+- **VP9 SVC 接收（r6-svc-receive-vp9，R6）。** 接收端能按请求层解码 VP9
+  空间层流（RFC 9559 payload descriptor + SS 结构）：`set_video_receive_max_layer`
+  在下一帧生效，**只解到请求层** —— 依赖闭包（VP9 SS 是链：层 i 依赖 i-1）
+  保证祖先层必解、更高层在解码前被丢弃，切换上下**不冻结**（不解码器重置、
+  不请求关键帧，PLI / FIR 保持零）。VP9 空间层的权威 wire 解析落在模块公共头
+  `vp9/svc.hpp`（`parse_payload_descriptor` / `parse_scalability_structure` /
+  `select_spatial_layer_mask`），引擎接收闸用引擎私有头的内联 SID 解析
+  （ADR-025：引擎不 include vp9 模块头）。公共表面全部 additive
+  （ADR-015）：`EngineConfig::svc_receive_enabled`（默认关 = 今天的行为）/
+  `svc_max_layer`（默认 0 = 只解 base），`VideoStreamStats::decoded_layer`
+  （`"sp<n>"`，与 R4 的 `active_rid` 同一形状；空 = 无 SVC 接收）/
+  `decoded_frames_per_spatial_layer`，运行时旋钮
+  `set_video_receive_max_layer(stream_id, max_layer)`。**新增一个公共头**
+  （ADR-015 增量，204 → 205）：`modules/vp9/include/nimrtc/vp9/svc.hpp`。
+  无 layer-info 的单层流按 base 处理（今天的行为，SVC 统计保持空）。
+- **生产就绪判据文档（v4-production-readiness，V4；`version/v8` 归属）。
+  新增 `docs/plan/production-readiness.md`** —— 一份跨发布的
+  「done for production」定义：聚合每个版本各自的 DoD，给可复核的判定
+  门槛，并点名**树内不可达**的项（外部安全审计、AMF AV1 编码器本体
+  —— AMD VCN 硬件、国密 SRTP 的端到端证据 —— 需要说 SM4-GCM 的对端、
+  双机归档运行 —— 需要第二台物理主机、OHOS 构建验证 —— 需要宿主
+  OHOS SDK）。每条「就绪」断言都指向具体的证据路径（`docs/plan/
+  production-readiness.md` 的「证据索引」逐条核对存在）。纯文档片：
+  零代码 / 零构建改动，不改写任何既有计划的 DoD。
+
+- **生产就绪判据文档（v4-production-readiness，V4；`version/v8` 归属）**
+  新增 `docs/plan/production-readiness.md`** — 一份跨发布的
+  「done for production」定义：聚合每个版本各自的 DoD，给可复核的判定
+  门槛，并点名**树内不可达**的项（外部安全审计、AMF AV1 编码器本体
+  — 需 AMD VCN 硬件、国密 SRTP 的端到端证据 — 需要说 SM4-GCM 的对端、
+  双机归档运行 — 需要第二台物理主机、OHOS 构建验证 — 需要宿主
+  OHOS SDK）。每条「就绪」断言都指向具体的证据路径（`docs/plan/
+  production-readiness.md` 的「证据索引」逐条核对存在）。纯文档片：
+  零代码 / 零构建改动，不改写任何既有计划的 DoD。
+
 ### Fixed
+
+- **The saturated-link benchmark's congestion guard was measuring the wrong
+  thing, and it went red on a link that was behaving correctly.**
+  The benchmark's `estimate_did_not_climb_while_congested` invariant is
+  the regression guard for the AIMD defect the benchmark itself
+  uncovered: the estimator must never raise its target on a report that
+  said the link was congested.  It decided that on the estimator's
+  **`reason`** field — and `reason` is **sticky**: it names the last
+  *change*, so it survives a report that changed nothing.
+
+  The shape that broke it is the normal shape of a congested link.  A
+  loss event arrives and the estimator's `change_interval` bound
+  **defers** the multiplicative decrease (the target moved too recently).
+  The estimator then correctly does **not** resume its additive increase
+  — the link is congested, and the guard it carries says so — but
+  `reason` still names the previous clean report's `aimd_increase`.
+  The benchmark read that as a raise that never happened and failed the
+  run.  Measured on the Windows leg of PR #216: the flagged report's
+  target had **not** moved up, and the very next report carried the
+  multiplicative decrease (a 741 kbps cut) that proves the congestion
+  signal was honoured.  The Linux leg of the same run was green, so the
+  failure was a function of the loss pattern's timing.
+
+  Two other candidate signals were wrong for the same kind of reason:
+  the reported estimate is an **exponentially smoothed** value, so it
+  drifts upwards by a few bits after a decrease without the estimator
+  having raised anything; and the before/after pair therefore cannot say
+  whether the target was raised either.
+
+  The verdict now comes from the estimator itself.
+  `plugins::BweEstimate` gains an additive `raised_target` field, set
+  only on the reports where the target actually moved up, and both
+  front-ends (AIMD and Goog-CC) report it.  The guard is decided on
+  that field, which is exact by construction.
+
+  A report that carries **no** `raised_target` field is now a **hard
+  error** rather than a report that raised nothing: the absence means
+  the artifact came from a binary that predates the field, and treating
+  that as "no raise" would turn the guard into a no-op that always
+  passes.  A gate that quietly degrades into doing nothing is worse
+  than no gate at all.
+
+- **Nothing in CI could have caught a vendored archive going missing
+  from the staged bundle.**
+  The vendored closure is load-bearing: a consumer that pulls the av1
+  member needs `dav1d_open` / `dav1d_default_settings` /
+  `dav1d_data_create` / `dav1d_data_unref` / `dav1d_picture_unref`, so
+  deleting `nimrtc_vendor_dav1d.lib` from the staged tree produces
+  LNK2019 — measured, on a consumer that selects the av1 codec.
+  But CI's downstream proof does **not** pull that member: its `main()`
+  only calls the engine's API, so `ld` pulls no av1 member and the
+  missing archive is invisible — the same consumer linked **successfully**
+  with the archive deleted (`find_library()` misses it and skips it
+  silently, so the line loses an archive nobody references).
+  And no tool looks at the staged tree: `check_install_tree_module_closure.py`,
+  `check_install_tree_vendor_closure.py` and
+  `check_install_tree_link_order.py` are all **source-only**; only
+  `check_install_tree_video_deps.py` takes `--root`.  The assertion
+  "the archive is in the staged tree's `lib/`" lives in an acceptance
+  criterion that does not run in CI and fails on a default config.
+  So all three layers miss it at once: the tools cannot see it, the
+  acceptance that can see it is ungated, and CI's downstream proof
+  cannot pull the member that would make it visible.
+
+
+- **The install tree's vendored-closure acceptance was asserting a
+  property of the *configuration*, not of the code.**
+  The tree-side criterion asserts that three vendored archives are in
+  the staged bundle's `lib/`.  Each of them is gated behind an option
+  that defaults **OFF**: `NIMRTC_PLUGINS_DAV1D`,
+  `NIMRTC_VENDORED_LIBSAMPLERATE`, `NIMRTC_VENDORED_LIBYUV`.  With an
+  option off, the wrapper declares an empty **INTERFACE** stub — the
+  archive is never *built*, so it is never installed, so the criterion
+  **must** fail.
+  Measured: with all three options off, the rebuilt and restaged tree
+  has **none** of `nimrtc_vendor_dav1d.lib` /
+  `nimrtc_vendor_libsamplerate.lib` / `yuv.lib`, and the criterion
+  reports `nimrtc_vendor_dav1d.lib 必须在暂存安装树的 lib/ 里`.
+  The CI platform legs do pass `-DNIMRTC_PLUGINS_DAV1D=ON`, but **the
+  three install-tree acceptance suites do not run in CI at all** — CI
+  wires up the slice's *tool* (`--self-test` and the report), not the
+  acceptance file.  So the criterion's actual state is: *whoever
+  happened to turn the options on is the one who sees green.*
+  **Not fixed here, and deliberately so.**  Fixing it means either
+  building the three archives unconditionally — changing the default
+  build's size and dependency surface, which is out of this slice's
+  write set — or restating the criterion as "assert the archive is in
+  the tree **when the option is on**", which admits that it measures
+  the configuration.  Both change the acceptance file's *meaning*, so
+  the call belongs to the owner.
+
+
+- **一次丢包不再等于一次乘性下降 —— 判据从「逐次 feedback 的瞬时比率」换成
+  「窗口化 + 平滑后的比率」（v1-bwe-loss-window）。**
+  改前 `transport_manager.cpp` 每次 feedback 算一次
+  `tc_packets_lost / (tc_packets_received + tc_packets_lost)` 并直接喂给
+  BWE 的 2% 阈值：**一条只带两个包的 feedback 丢一个就是 50%**，阈值被跨过
+  → 一次减半。而 2% 阈值低于它自己的分辨率 —— 20 包/窗丢 1 个是 5%（阈值的
+  2.5 倍），丢 20% 也是同一档。
+  改后：丢包率在**时间窗口**（500 ms）上测量、**指数平滑**（`ALPHA = 0.1`）
+  —— 这是 RFC 8698 §5.1.2（NADA）的原文判据；**重叠的 `base_seq` 区间只算
+  一次**（transport-wide-cc 草案 §3.1：base seq 可回退，重叠部分必须标成
+  “not received”，重复计入会把每个乱序包算成一次丢包）；**窗口未满不算数**
+  （`has_tc_loss_ratio` 为假，BWE 不判定）。BWE 的边沿触发比的是**窗口化**
+  比率，没有它才回落到逐次比率。
+  用例：`src/modules/net_feedback/tests/test_net_feedback.cpp`（窗口未满 /
+  够包才测 / 平滑 / 重叠不重复 / 窗口滚动 / 非正窗口禁用）与
+  `src/modules/bwe/tests/test_bwe.cpp`（单包丢失不降 / 持续丢失仍降 /
+  判定用窗口化比率 / 无窗口化比率时回落）。验收套件：
+  `tests/acceptance/v1-bwe-loss-window/acceptance.test.cjs`。
+  **同时修掉一处误引**：代码里那句「RFC 8698 §5.1：一次丢包事件一次减半，
+  2% 阈值」在 RFC 8698 里**不存在** —— RFC 8698 是 NADA，§5.1 是接收端
+  小节，它**没有 2% 阈值也没有「减半」**；「一次丢包事件一次减半」出自
+  TFRC（**RFC 5348 §5.2**），而 2% 阈值是**本仓库自己的调参**（在 50 包的
+  窗口上 1 个包 ≈ 2%，是可判定的最小粒度），现已如实标注。
+
+- **Goog-CC 的 REMB 覆写不再在持续丢包期间抬高估计。**
+  该分支原只查 `loss_event_pending_`（边沿触发的闩锁），而闩锁在减半施加
+  之后**立刻清空**、持续丢包期间不会重新置位 —— 于是 `!loss_event_pending_`
+  恒真：丢包还在继续，REMB 就把速率抬回去。结果是**减半有界、抬升无界**，
+  100 ms 级振荡。改后该分支同时查 `is_lossy`：**只有「对端报告没有丢包」的
+  样本才采纳 REMB**；链路仍然有损时，乘性下降拥有速率的决定权。AIMD 前端
+  （`bwe.cpp`）带同一条规则 —— 两个前端必须一致，否则换个前端就换了行为。
+  用例：`GoogCcBweTest.SustainedLossDoesNotLetTheRembOverrideTheEstimate` /
+  `GoogCcBweTest.ACleanSampleStillTakesTheRembOverride`（两条都做过变异
+  验证：去掉 `!is_lossy` 时前者变红）。
+
+- **`net_feedback` 的序号记账从 O(n²) 改成 O(1)。**
+  改前 collector 对每条 feedback 的每个包**线性扫描**已记账的序号集合 ——
+  反馈里的包数是接收端在途包数（高码率下几百个），10-20 次/秒的
+  transport-cc 节奏意味着每秒几百万次比较，而这条路径本该是引擎最便宜的
+  一条。改后用**按序号直接索引的滑动窗口位图**（`kSeqWindow = 4096`，槽位
+  带 tag 以识别回收）：反馈之间的重叠区间只算一次，测试是 O(1)。
+
+- **GMSSL 后端做控制通道时现在会得到一个显式错误，而不是一个挂死的通道。**
+  `control_transport()` 原来只判 `dtls.lock()` 非空 —— 而 GMSSL 后端**没有**
+  app-data 能力，于是控制通道挂在那里，既不报错也不工作。改后 DTLS seam
+  多一个 `supports_app_data()`（`IDtlsSession` 上的 virtual，默认 false），
+  引擎用它判能力：后端扛不住 app data 时**明确报错**。用例：
+  `tests/test_engine_control_channel.cpp`
+  `EngineControlChannel.ADtlsBackendThatCannotCarryAppDataIsAHardError`
+  （变异验证：判据换回裸 `dtls.lock()` 时变红）。
+
+- **The vendored-closure checker could not see two of the three ways a
+  module reaches a vendored archive — and a fourth archive was missing
+  from the bundle because of it.**
+  `tools/check_install_tree_vendor_closure.py` only scanned
+  `nimrtc_link_*` **helper calls**.  A module that reaches a vendored
+  archive **directly** —
+  `target_link_libraries(nimrtc_ice PRIVATE nimrtc_vendor_libjuice)` —
+  therefore contributed nothing to the closure: a synthetic tree with
+  such a link and no listing reported *"vendored archives pulled in by
+  modules: 0"* and exited **0**.  Green, while a downstream host would
+  have hit LNK2019.
+  Separately, a helper absent from the tool's table was dropped
+  **silently**: the code comment claimed *"it is reported"*, but the code
+  only did `used.setdefault(target, set())` — an empty set, which
+  contributes nothing to the flattened closure and prints no line at
+  all.  `nimrtc_link_libvpx` was exactly such a helper.
+  The gap that survived both blind spots was `nimrtc_vendor_libvpx`:
+  the libvpx wrapper compiles upstream's sources directly (upstream
+  ships a hand-rolled `configure` script, not CMake), so it has no
+  upstream `install()` rules — the same shape as GmSSL — and it was in
+  neither `cmake/NimRTCInstall.cmake`'s vendor list nor
+  `cmake/NimRTCConfig.cmake.in`'s chained vendor list.  The vp9 module
+  links it `PRIVATE`, so with `NIMRTC_VENDORED_LIBVPX=ON` the installed
+  `nimrtc_vp9.lib` carries the `vpx_*` references with nothing behind
+  them.  The option is **OFF by default**, which is why the default
+  build never noticed.
+  **Fixed** on three fronts: `nimrtc_vendor_libvpx` joins the install
+  list and the chained vendor list (the install guard
+  `if(TARGET ...)` + the `STATIC_LIBRARY` check makes it a no-op when
+  the option is off, so the default bundle is unchanged); the checker
+  now resolves an unknown helper from its own definition and scans the
+  direct links; and it keeps three cases apart — a **resolved** helper
+  (its archive *is* checked), a helper that links only the **vendor
+  SDK** (NVENC / AMF / oneVPL / VA-API / DirectX MF — the host already
+  has those, so there is no archive to install or chain), and a
+  **genuinely unresolved** helper, which is a failure.
+  The closure the checker computes grows from **9** archives to **14**,
+  the self-test grows from **5** cases to **9**, and the checker is now
+  red on a tree with the libvpx entry removed and red on a synthetic
+  direct-link tree.
+
+
+- **The `docs` CI job's `actionlint` step never linted anything: it died
+  on a literal glob before it started.**
+  The step was `uses: docker://rhysd/actionlint:1.7.7` with
+  `args: .github/workflows/*.yml`.  The Docker action's ENTRYPOINT is the
+  `actionlint` executable and `args:` are handed to it as literal argv
+  entries — there is no shell between the action and the executable, so
+  the glob arrives as the 20-byte string `.github/workflows/*.yml` and
+  the tool exits 3 with
+  `could not read ".github/workflows/*.yml": no such file or directory`
+  (run `47794313697`, job `146544116100`, 2026-12-07).
+
+  The step now runs with no arguments: actionlint finds the nearest
+  `.github/workflows` directory itself, which is the same set of files
+  the glob was reaching for.
+
+  **Fixing the glob exposed three latent defects that the dead step had
+  been hiding** — the lint never ran, so nothing in the workflows had
+  been checked:
+
+  1. **`hardware.yml` names a runner label actionlint does not know.**
+     The hardware leg runs on `runs-on: [self-hosted, windows,
+     gpu-nvenc]`; the `gpu-nvenc` label is a custom one, so actionlint
+     reported it as an unknown runner label.  It is declared now in a new
+     `.github/actionlint.yaml` under `self-hosted-runner.labels`.  The
+     label *is* the contract — a hosted runner never picks the job up,
+     so a green check that means "nothing ran" cannot happen — and
+     declaring it keeps actionlint's verdict honest.
+
+  2. **Six `apt` retry loops had the shape
+     `for i in 1 2 3 4 5; do <cmd> && break || <fallback>; done`.**
+     shellcheck reported `SC2034` (`i` appears unused — it is: nothing
+     reads it) and `SC2015` (`A && B || C` is not if-then-else; `C` may
+     run when `A` is true — and it does, on every failed attempt).  The
+     loops are rewritten as an explicit `if`, which is what the code
+     meant: retry up to five times, sleep 15 s between attempts.
+
+  3. **`ci-retry.yml` expanded `${FORCE_FLAG}` unquoted.**
+     `FORCE_FLAG` is `--force` on the manual-dispatch path and empty on
+     the automatic one.  An empty expansion must disappear from the argv
+     entirely — argparse rejects an empty argument — and an unquoted
+     expansion is word-split.  It is now an argv array
+     (`retry_args+=(--force)`), which expands to nothing when empty under
+     bash 4.4+.
+
+- **The pre-1.0 "unsigned release" footer in `release.yml` silently lost
+  two of its lines.**
+  The footer is built with `echo "> ..."` — double quotes — and two of
+  its lines contained **unescaped backticks**:
+  `the \`GPG_PRIVATE_KEY\` / \`GPG_FINGERPRINT\`` and
+  `the per-platform \`.sha256\` files only.`  Inside double quotes bash
+  performs command substitution on backticks, so the shell ran the
+  commands `GPG_PRIVATE_KEY`, `GPG_FINGERPRINT` and `.sha256`, printed
+  `command not found` to stderr, and put the **empty** strings into the
+  release body.  The published body therefore said
+  `> signatures because the  / ` and
+  `> Verify integrity using the per-platform  files only.`
+
+  The backticks are now escaped.  The same file already had the rule
+  written down for the ```bash``` block below it ("these lines are
+  single-quoted on purpose… observed on the v1.0.2 draft"), but the two
+  lines here did not follow it.
+
+- **The `docs` CI job's version-address check could not pass, because the
+  job checked out too little of the repository to run it.**
+  `tools/check_version_addresses.py` proves two things about every address
+  the plan files record (ADR-110): that `refs/tags/plan-<id>/v<n>` **exists**
+  as an annotated tag, and that the commit the tag names is **reachable from
+  the trunk** (`git merge-base --is-ancestor <commit> HEAD`).  The `docs` job
+  checked out with `fetch-depth: 1` and the default `fetch-tags: false`, so
+  the clone carried neither the tags nor the history — and in a shallow clone
+  the reachability question has no answer at all: the ancestor is simply not
+  in the object store, so git answers "no" and **every** address is reported
+  as broken (run `47823638332`, job `146644417853`, 2026-12-07).
+
+  The job now checks out with `fetch-depth: 0` and `fetch-tags: true`.
+
+  The tags `plan-1796184654851/v7` and `plan-1796184654851/v8` were also
+  **never pushed to origin** — they existed only in the local repository, so
+  the plan recorded two addresses the remote did not carry.  They are pushed
+  now.
+
+- **`test_svt_av1_roundtrip.cpp` did not compile with GCC's
+  `-Werror=unused-variable`.**
+  The file declares `constexpr std::uint8_t kStartCode[4]` and then
+  compares the start code **byte by byte against literals**, so the
+  constant is never read.  MSVC does not warn about it; GCC does, and
+  the five Linux CI legs (`linux-gcc / x86_64`, `linux-gcc / aarch64`,
+  `linux-sanitizers / asan-ubsan`, `linux-sanitizers / tsan.clang`,
+  `linux-fuzz / clang`) all build with `-Werror`, so all five failed
+  (run `47794313697`, 2026-12-07).  The constant is now what the
+  comparison uses — `std::equal(std::begin(kStartCode),
+  std::end(kStartCode), data)` — which is both the fix and clearer.
+
+- **拥塞控制纵向（`bwe` / `net_feedback` / `video_bitrate_control` /
+  `pacing`）有四条缺陷，全部是同一个形状：把协议规定的判据换成了
+  在正常路径上等价的近似式。**
+  四条里没有一条是缺功能、缺线程安全、缺 RAII —— 它们都是在
+  **链路特征发生持久变化**时失效，而测试套件里几乎全是
+  「输入→输出」的用例，恰好覆盖不到那里。
+
+  1. **`GoogCcBwe` 的 RTT 基线是全会话单调最小值，路径一变就永久锁死
+     在 `min_bitrate`。**
+     `min_rtt_` 没有窗口、没有老化：P2P 掉到 TURN 中继（RTT 8ms→60ms，
+     这正是本仓库 `selected_path_is_relayed()` 承认的预期路径）之后，
+     此后每个 feedback 都判 overuse，一路降到 30 kbps；到下限后
+     `apply_decrease` 内部的 `next != current_bps_` 不再成立，但 overuse
+     分支**已经吞掉了这次 feedback**，增长分支永远进不去。歌声停了，
+     没有恢复路径，只有 `reset()`。
+     基线现在有 **10 秒窗口**（`kRttBaselineWindow`），窗口过期后路径的
+     新底噪可以重新确立，路径变化不再锁死估计。
+
+  2. **延迟趋势把「一个乱序包对」算成拥塞，直接砍半。**
+     `ArrivalTrend` 的统计量是「丢掉负 delta、对剩余取均值」，而真实换位
+     `p5/p6` 互换产生的序列是 `+2s, −s, +s`：丢掉 `−s` 之后保留的均值
+     是 `1.5s`，虚高 50%，超过 `kOveruseRatio 1.25` → `overuse` →
+     `×0.5`。公网 1–2% 乱序率下就是「掉一半、爬回、再掉一半」的锯齿。
+     统计量现在改成**累计到达偏移**（`Σdelta / n`）—— 换位在里面完全抵消，
+     而且乱序包不再被踢出样本计数（此前短序列会跌破采样下限被整条丢弃）。
+     附带修正了 `test_bwe.cpp` 里一条物理上不可能构造的用例
+     （把中间项改成 `−2.0` 而左右仍是 `4.0`）—— 负 delta 必配一个
+     补偿性正 delta，原用例恰好把错误钉成了「通过」。
+
+  3. **`BitrateController::choose_level()` 下调方向无视目标档位。**
+     `wanted = level_index_ - max_step` 永远降满 `max_step`，无视配置里的
+     目标档位。预算只够降 1 档而 `max_steps_per_interval=2` 时会降 2 档，
+     且随后的 keyframe 预算在为这个**被越过**的档位做决策。上行方向写对了
+     （`min(wanted, level+max_step)`），下行漏了 `max(wanted, ...)`。
+     现在下行被 `max(wanted, floor_step)` 夹住。
+
+  4. **乘性下降不受 `change_interval` 约束，可达每秒多次。**
+     配置把 `change_interval` 记为「两次连续码率变化之间的最小间隔」，
+     但丢包路径没有查它；丢包事件是**边沿触发**（丢包率跨过阈值的时刻），
+     所以一条丢包率在阈值附近震荡的链路**每次跨越都重新触发** —— 每秒
+     5 次减半，一秒内触底。下降路径现在受 `may_change()` 闸门约束；
+     延迟趋势的 overuse 下降仍然立即生效（延迟上升是新的拥塞信号）。
+
+  每条修复都配了一条在修复前会失败的用例，并且逐条做过**变异验证**
+  （把修复前的代码放回去，确认对应用例确实失败）。四条合计新增 5 条用例：
+
+  - `GoogCcBweTest.APathChangeDoesNotLockTheEstimateAtTheFloor`
+  - `GoogCcBweTest.AReorderedPacketKeepsTheArrivalSeriesDriving`
+  - `BweTest.AReorderedPairDoesNotInflateTheMeasuredSpacing`
+  - `BweTest.TheDecreaseIsBoundedByTheChangeInterval`
+  - `ControllerTest.TheMaxStepDoesNotOvershootTheTargetLevel`
+
+- **运行手册和发布状态页给的 soak 命令，在 Windows 的 PowerShell 上
+  直接跑不起来。**
+  这两处把命令写成 `--expect-ref ""` —— 为的是让 `--expect-ref` 这个
+  值**为空**，也就是**关掉**「分支名规则」，只留「祖先规则」
+  （`--expect-ancestor-of`）。
+
+  但 bash 和 PowerShell 对「空字符串参数」的处理不一样：bash 的
+  `--expect-ref ""` 传进去的就是一个空参数，**PowerShell 会把这个
+  空参数直接丢掉**，于是 argparse 报
+  *argument --expect-ref: expected one argument*，命令**根本跑不起来**。
+
+  等号写法 `--expect-ref=` 在**两个 shell 里都是空的**，所以文档现在
+  统一写等号形式，并在旁边写清楚为什么。这和
+  `RELEASING.md` §3.2 step 9 的 `--pre-release=` 是**同一个坑** ——
+  两处都在讲「tag 日之前必须把某个可选值置空」，而两处都踩了同一个
+  shell 差异。
+
+  `tools/run_soak.py` 的等号形式已经实测：与 `--expect-ref ""`
+  解析出的是**同一个**空值（`''`），门禁照样给出
+  `window satisfied: 7 consecutive green days on windows, linux-x86_64`
+  并退出 0。
+
+  CI 里的调用**不受影响** —— `release.yml` 和 `soak.yml` 都跑在
+  `shell: bash` 下，`--expect-ref ""` 在那里是对的，所以那两处没有改。
+
+- **`RELEASING.md` 的 CHANGELOG 步骤只说「把条目挪过去」，没有点名那个
+  专门用来做这件事的工具。**
+  工具是有的 —— `tools/release_changelog.py` —— 而且它**本来就是被认可的
+  那条路**：`v1.2.0` 的发布说明就是用它生成的，计划里也明确记着
+  「重排是脚本化的，不是手改的：脚本断言条目多重集不变，所以发布这一步
+  不可能悄悄丢掉或改写某一条」。但 §3.2 step 7 只写了「把 `## [Unreleased]`
+  里的条目挪到新的 `## [X.Y.Z]` 标题下」，读起来就是手改。
+
+  step 7 现在点名工具、给出命令，并说明多行的 `### Status` 段落应该走
+  `--status-file` 而不是 `--status`（长参数穿过 shell 很别扭，
+  `--status-file` 把这个问题消掉）。空参数的坑也在三处（soak 门禁、
+  版本提升、这里）交叉引用，免得同一件事在三个文件里写成三种样子。
+
+  命令已实测：`--check` 报告当前的 `[Unreleased]` 队列**可以重排**
+  （103 条、10 个分组 → 3 个规范分组），也就是说 CHANGELOG 这一步在
+  tag 的时候是**可以直接跑**的。
+
+- **tag 签名这条路，从没拿**真的**那把钥匙试过。**
+  `tools/verify_tag_signature.py` 的自检是 10/10，但用的是**合成**钥匙 ——
+  它证明的是**工具**能用，不是**这台机器**切得出一个签名 tag。
+
+  2026-12-07 实测：发布经理自己那把 SSH 签名钥匙（`gpg.format = ssh`，
+  `user.signingkey = C:/Users/Administrator/.ssh/nimrtc_signing_ed25519.pub`）
+  **端到端**可用 —— 一个临时 annotated tag 用 `git tag -s -a` 签出来，
+  `python tools/verify_tag_signature.py --tag <tag>` 判为
+  `signature verified`，principal `realdesktop@163.com`，钥匙
+  `ED25519 SHA256:3z9Lz53tKDBFwsXxiJMvFHhPm/jLdnJUrVaw/QVSxkA` ——
+  与 `RELEASING.md` §3.3 早就写着的指纹一致。临时 tag 已删除，**没有**
+  切任何发布 tag。
+
+  顺带把**历史**发布 tag 也读了一遍，每一次失败都是**那个 tag 本身的
+  事实**，而不是工具的毛病：`v1.0.0` 是 lightweight tag；`v1.0.1` 和
+  `v1.0.2` 是 annotated 但**没有签名**；`v1.3.0` 的 tag 对象把自己写成
+  `v1.3.0-staged`，而 ref 叫 `v1.3.0` —— 正是 `release.yml` 那个 shape
+  检查要抓的命名缺陷。`v1.1.0` / `v1.2.0` / `v1.3.1` **密码学验证通过**，
+  shape 检查也接受 `v1.3.1`。
+
+- **`tools/measure_hardware_on_commit.py` 把「本地 store 是 partial clone」
+  报成了「FAILED to pin」，看起来像是测量工具坏了。**
+  这个工具不联网，而是把每个 submodule 从主仓库的本地 object store
+  （`.git/modules/...`）clone 出来 —— 十三个 submodule 走网络只为记
+  一条测量记录既慢又脆（没有 ssh key 的机器上干脆做不成）。
+
+  但这个办法**只对完整的 store 成立**。本仓库里 `openh264` 和
+  `svt-av1` 两个 submodule 的本地 store 是 **partial clone**
+  （`remote.origin.promisor=true`，`filter=blob:none`）：它有 commit、
+  没有 blob，缺的时候向 promisor remote 现取。从这样的 store clone
+  会反过来向它要它没有的 blob，它再去联网取，于是 clone 以
+  *possible repository corruption on the remote side* 收场。
+
+  工具把这个**预期内**的状态报成了 `FAILED to pin <path>` ——
+  一句看起来像是「测量跑在了错误的树上」的话，而实际上它既不是失败，
+  也不影响这次测量：`hw-e2e` 的构建本来就
+  `-DNIMRTC_PLUGINS_OPENH264=OFF -DNIMRTC_PLUGINS_DAV1D=OFF`，
+  这两个 plugin 在测量里是关着的。
+
+  工具现在把三件事**分开**报：`pinned`（钉好了）、`skipped`（本地
+  store 是 partial clone，说明原因）、`FAILED to pin`（真的钉不上，
+  仍然保留为失败）。判定不靠猜 `HEAD` 文件在不在 —— submodule 的
+  git dir 就是 store 本身，而普通 checkout 的 git dir 是
+  `<store>/.git`，所以改成问 git 自己（`rev-parse --git-dir`）。
+
+  「被跳过的 plugin 在这次测量里是关着的」这件事，现在由**同一份**
+  CMake flags 列表同时喂给构建和自检：构建用的
+  `HW_E2E_CMAKE_FLAGS` 里写着 `-DNIMRTC_PLUGINS_OPENH264=OFF`、
+  `-DNIMRTC_PLUGINS_DAV1D=OFF`、`-DNIMRTC_VENDORED_SVT_AV1=OFF`
+  （SVT-AV1 软件编码器是 `NIMRTC_VENDORED_SVT_AV1` 门控的，**不是**
+  plugin 开关），自检则断言这份列表与
+  `PLUGIN_DISABLED_SUBMODULES` 逐项对得上 —— 两份分开维护的清单
+  迟早会漂，而这里漂了意味着「被跳过」的 submodule 它的 plugin
+  其实编进来了。
+
+  自检用例把这个判定**双向**钉住（promisor flag 加上就是、
+  去掉就不是），并且断言**这个仓库里每一个 partial clone 的
+  submodule 都在 `hw-e2e` 构建所禁用的那批里** —— 也就是说「跳过」
+  不可能改变这次测量所测的东西。
+
+- **`RELEASING.md` 的版本提升步骤指向了一个不存在的文件，并且漏掉了
+  `--final-tag` 唯一会卡住的那件事。**
+  §3.2 step 9 写着「在 `CMakeLists.txt`、
+  `src/core/include/nimrtc/core/version.hpp`、以及 `Doxyfile`/`docs/api/`
+  的版本横幅里提升版本」—— 但 **`version.hpp` 根本不存在**
+  （`src/core/include/nimrtc/core/` 下只有 `api_version.hpp`），而这个
+  仓库**也没有** `Doxyfile`。于是照着文档做的人会去改一个不存在的
+  文件，并且**完全不会**去动真正承载版本的那三处。
+
+  更要命的是，文档从头到尾**没有提到 `--pre-release ""`**。而
+  `NIMRTC_API_VERSION_PRE_RELEASE` 恰恰是
+  `scripts/check-release-freeze.sh --final-tag` 唯一会硬 FAIL 的版本项：
+  在最终 tag 上，标签还留在 `"dev"`，`version` 这一项就 FAIL，
+  tag 根本切不下去。真正的用法是
+
+      python tools/bump_version.py --set X.Y.Z --pre-release ""
+
+  它把标签清空，并且**同时**重写三个站点（`api_version.hpp`、
+  `CMakeLists.txt` 的 `project(nimrtc VERSION ...)`、
+  `tests/api_version_expectations.hpp`），所以三处不会漂移 ——
+  `v1.1.0` → `v1.1.1` 那次手改（`059cc29`）就是这么漂的，
+  而漂移只以四个平台构建里一个 `static_assert` 失败的形式出现，
+  报不出真正的原因。
+
+  这一步现在改用工具，并且把三个**实测出来的坑**写进了文档：
+
+  1. **工具改的是「它自己所在的那个仓库」。** `bump_version.py` 的
+     `REPO_ROOT` 是 `Path(__file__).resolve().parent.parent`，**不是**
+     当前工作目录 —— 所以在别的目录里运行它，**并不会**把那个目录
+     当成目标，它改的仍然是本仓库。想在别处演练，就必须把工具连同
+     目录一起复制过去。
+  2. **行尾被改过就会匹配失败。** 工具用锚定在 `\n` 上的正则去匹配
+     `NIMRTC_API_VERSION_PRE_RELEASE` 上方那段文档注释，所以一份
+     CRLF 的工作副本匹配不上，bump 会带着「could not locate the
+     NIMRTC_API_VERSION_PRE_RELEASE doc comment」中止。
+     `.gitattributes` 把 `*.hpp` 钉死在 `eol=lf`，正常 checkout 不会
+     触发；只有文件行尾事先被弄坏才会。
+  3. **在 PowerShell 里必须用等号写法 `--pre-release=`。**
+     PowerShell 会把**空字符串参数丢掉**，于是
+     `--pre-release ""` 在 PowerShell 下直接被 argparse 拒绝：
+     *argument --pre-release: expected one argument*；而在 bash 下
+     同一条命令是好的。等号写法在**两个 shell 里都成立**，所以文档
+     现在统一写 `--pre-release=`。
+
+  同时补上了冻结检查清单的**两张漏掉的行**：脚本跑的是**八**项
+  （`sfu` / `api` / `api-symbols` / `vendor` / `version` / `submodules` /
+  `root` / `hardware`），而文档的表格只列了六项 —— 少掉的 `vendor`
+  和 `hardware` 恰好是最后才加上的两项，也正是 tag 日最要紧的两项。
+
+- **`tools/run_hardware_e2e.py` 把「按设计就该是脏的」GmSSL submodule
+  读成了「树是脏的」，于是硬件记录永远不可能通过发布冻结检查。**
+  ADR-082 把 GmSSL 的 `use_srtp` 改动以**版本化补丁**的形式存放在
+  `src/third_party/gmssl/patches/`，由 `tools/apply_gmssl_patches.py`
+  在**构建时**施加 —— 所以这个 submodule **按设计**就是脏的，而
+  `git status --porcelain` 一定会报它。
+
+  `run_hardware_e2e.py` 用这个朴素读数填它的 `git_dirty` 标志，于是
+  任何构建过 GmSSL backend 的树，其硬件记录都被标成脏 —— 而
+  `scripts/check-release-freeze.sh` 明确拒绝脏记录：
+
+      elif [ "$hw_dirty" = "yes" ]; then
+          notes="the newest PASS hardware record is on a DIRTY tree ..."
+
+  于是 `hardware` 这一项**永远过不去**，在 `--final-tag` 下还会直接
+  FAIL。这就是冻结检查一直报 `[SKIP] hardware` 的原因：最新的 PASS
+  记录在较旧的提交上，而本来能匹配的那条是脏的。
+
+  修法是**复用** `run_soak.tree_is_dirty_beyond_patches()`，而不是另写
+  一份较弱的：那份代码已经用严谨的方式回答了同一个问题 ——
+  豁免**只**在 submodule 的 diff **恰好等于**补丁集时成立（做法是
+  在一份 scratch 拷贝里反向施加补丁再比对），所以 submodule 里的
+  一行随手改动**仍然**算脏。**被抄走的规则就是会漂移的规则**，所以
+  这里调用它而不是重写它。
+
+  自检用例把这条机制**双向**钉住，而且钉的是**增量**而不是绝对值
+  —— 否则一个手头有活儿的开发者就拿不到绿的自检。
+
+  **效果**（2026-12-07）：在被 tag 的提交（**当次被 tag 的那个 tip**）的
+  干净 checkout 上补跑了一次真实硬件 e2e（`--require-hardware`，**PASS**，
+  `encoder=nvenc hw=True`，RTX 3060 / driver 616.92，
+  `mae=0.001 r=1.0`），`check-release-freeze.sh` 现在报
+  **`[PASS] hardware`** 且 **`OK: 8 check(s) passed`（0 跳过）**。
+
+  **注意**：硬件记录是**按提交**的 —— 它必须是在**真正被 tag 的那个
+  提交**上测出来的。tip 一动，记录就要在新 tip 上重测。
+
+- **`tools/check_v14x_plan_status.py` 的探针只看已跟踪的文件，看不见一片
+  切片自己新建的文件。**
+  探针用 `git grep` 搜索，而 `git grep` **只搜索已跟踪的文件** —— 一片
+  切片的新文件在提交之前都是 untracked 的。于是「这个东西落地了吗」
+  这一问，在**整片生命周期里**都答「没有」：V5 的探针行直到提交之后
+  才会变绿。
+
+  也就是说，探针报告的是**提交**，不是**工作** —— 而它本该在切片
+  **进行中**就给出真答案，好让切片知道自己有没有做完。
+
+  探针现在**同时扫描 untracked 文件**（`git ls-files --others
+  --exclude-standard`），并按与 `git grep` 相同的 scope 规则过滤，
+  正则与匹配逻辑完全一致。
+
+  这条修复本身是被 **V5 的落地逼出来的**：V5 新增四个归属头，探针的
+  `present` 行因此一直报 STALE —— 直到有人注意到「文件确实在那里，
+  只是还没被跟踪」。
 
 - **On Windows the cert pair was published through a window in which it
   did not exist (2026-12-02).**
@@ -509,6 +1271,123 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   vacuously green on a clean checkout.  They now read the same
   three-source change set and each has a self-test proving an
   out-of-bounds path turns it red.
+- **The last vacuously-green write-set gate: `v1-gm-srtp-backend`'s
+  criterion 4.**  It read `git diff --name-only HEAD -- <seam header>`
+  and returned early when the result was empty — which is *always* the
+  case on a clean CI checkout.  The criterion therefore never looked at
+  what the slice did, and it declared "the virtual signatures did not
+  change" without having checked.  It now reads the same three-source
+  change set, asserts that the set really contains the seam header (an
+  empty set is a failure, not a pass), and compares the virtual-function
+  signature set against the tree as it was before the slice's first
+  commit.  The self-test proves the check can go red: a added virtual
+  declaration and a removed line must both be caught.
+  > The slice **does** add `kSm4Gcm` to that header — an enum member,
+  > which is non-breaking on an `UNSTABLE` seam.  The criterion is
+  > therefore about the *virtual signatures*, not about the file being
+  > untouched; the previous form could not tell the two apart.
+- **Seventy source files carried GBK mojibake, and nothing noticed.**
+  A tool opened the UTF-8 sources with a Chinese code page (GBK) and
+  saved them back.  The damage is silent: an em dash became `— `, a
+  section sign became a CJK ideograph, and the file still **compiles**.
+  70 instances sat across six files — `src/engine/src/video_pipeline.cpp`,
+  `src/modules/video_pipeline/src/video_pipeline.cpp`,
+  `src/modules/video_sink/src/d3d11_renderer.cpp`,
+  `tests/test_engine_capture_device.cpp`,
+  `tests/test_engine_video_rate_control_wiring.cpp`,
+  `docs/plan/v1.3-plan.md` and `CHANGELOG.md`.
+
+  All of them are repaired.  `tools/fix_gbk_mojibake.py` does the work
+  and is now also the **detector**: CI runs it with `--check`, so the
+  next occurrence is caught on the pull request rather than found by
+  someone reading a comment.  The tool also reports U+FFFD (REPLACEMENT
+  CHARACTER) — the marker of bytes a decoder could not represent — and
+  says so plainly instead of pretending to repair it, because the lost
+  bytes cannot come back.
+
+  > A **second** damage shape turned up while the detector was being
+  > wired up: characters whose bytes were lost **outright** — a
+  > multi-byte character cut in half, leaving only U+FFFD.  21
+  > instances across 7 files, none of them recoverable from the git
+  > history (the damage is original to the commits that introduced
+  > those files).  These are repaired by
+  > `tools/fix_lost_characters.py`, whose repair table is written out
+  > by hand — one entry per lost character, each with the sentence it
+  > belongs to as the justification — and which **refuses** to touch a
+  > file that does not hold the exact damaged text it was written for.
+  > The tool works on bytes rather than on decoded text, because one
+  > of the damaged files (`tests/test_engine_video_params.cpp`) was not
+  > valid UTF-8 at all: its section sign had lost its leading byte.
+- **The audio accumulator's drain no longer reads past the end of the
+  buffer on a burst — and the bug has a regression test.**
+  The drain loop advanced its cursor by `frame_samples * channels`
+  floats while the accumulator holds `channels` floats per frame, so
+  the **second** frame of a burst was read from an offset past the end
+  of the buffer.  This is what crashed the device machine with an
+  access violation the moment the hardware microphone was pumped
+  (2026-12-01, Gate B item 1).
+
+  Every existing test fed the pipeline **one** frame at a time, and
+  with a single frame the offset is 0 — so the arithmetic was right by
+  accident and the bug survived the suite.  The regression test now
+  feeds **one call carrying several whole frames** (four frames, each
+  filled with a distinct value) and asserts on the **samples each
+  frame was encoded from**, not on the packet count: the old code
+  produced the right count too.  A second case covers a burst with a
+  trailing partial frame.  Both fail against the old offset formula
+  and pass against the new one.
+- **The CI matrix's `docs` job was running the write-set acceptance
+  suites, and the merge gate could not see them.**
+  The `docs` job ran six acceptance suites and needed the **full git
+  history** to find the slice commits the write-set criteria read
+  (`findSliceCommits()`) — under a job named `docs / markdown links`
+  with a 15-minute timeout.  The suites now have their own
+  `acceptance-gates / write-set suites` job, which keeps
+  `fetch-depth: 0`; `docs` keeps a shallow clone and pays for the
+  history only where it is needed.  The merge-gate mirror
+  (`.github/rulesets/protect-main.json`) lists the new check, and
+  `tools/check_ci_ruleset.py` compares the two.
+
+  > The full clone is **not** being reduced.  A shallow clone makes
+  > `collectSliceChanges()` return an empty set, and an empty set
+  > satisfies every "nothing changed" criterion — the criteria would go
+  > green while measuring nothing.
+- **The workflow files are linted.**
+  `actionlint` (pinned to 1.7.7) now checks every workflow in
+  `.github/workflows/`.  On 2026-12-02 a commit removed the `runs-on:`
+  line from the `docs` job; the file still parsed as YAML, so GitHub
+  accepted the workflow and every dispatch returned **HTTP 422** with
+  zero jobs.  The next commit restored the line, but nothing local
+  would have failed — that is what the linter is for.
+- **All three of the plan's version addresses were declared but never cut.**
+  `versions/plan-1795166129234.json` recorded a `"tag"` as soon as a
+  branch was marked `delivered`, but no such ref existed — so the
+  records pointed at tags that were not there.  All three are now cut,
+  annotated and SSH-signed, at the branch tip that was shipped, which
+  is what a **version address** (ADR-110) means: it records *which
+  commit was shipped*, not a release tag.
+
+  | address | points at | shipped by |
+  |---|---|---|
+  | `plan-1795166129234/v3` | `a2bb408c` | `3365b29b`, 2026-11-25 |
+  | `plan-1795166129234/v5` | `598c46e9` | `9eb1b72c`, 2026-11-28 |
+  | `plan-1795166129234/v6` | `a672607a` | `26d4f933`, 2026-12-01 |
+
+  The v5 address carried a second defect: the release-status page named
+  `331f10b4` for it, which is the target of the bare `v5` **release** tag
+  and sits on a divergent line — it is not reachable from `main`.  The
+  address has the same shape as the v3 and v6 ones (the merge's second
+  parent, i.e. the branch tip that was actually shipped), which for v5
+  is `598c46e9`.
+- **The CHANGELOG's two numbering schemes are now written down.**
+  The file's `## [x.y.z]` headings are **releases**; the `v1`…`v6`
+  numbers in `version/vN` branch names and in slice ids are **plan
+  versions** — the waves one release line is cut from.  The two never
+  meet: the whole `v1`…`v6` range lands in the one `v1.4.0` release,
+  and there is no release `v2` and there never will be.  The mapping
+  is now a table at the top of the file, with the rule stated: a
+  number in a heading is a release, a number in a slice id or a branch
+  name is a plan version.
 - **DTLS certificate pair publication is atomic for readers.**  The
   staging helper used to rename the two files of the pair separately,
   so a reader could observe a new certificate with the old key.  It
@@ -771,6 +1650,43 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no server-reflexive candidate and N4's `ice_failure_reason` says so.
 
 ### Changed
+
+- **The staged DTLS cert directory is now a symlink on POSIX (a
+  behaviour change for anything that walks the tree).**
+  `cmake/NimRTCStageCerts.cmake` publishes the wolfssl cert/key pair by
+  staging it into a fresh generation directory and replacing **one**
+  relative symlink in a single atomic rename — that is what makes the
+  pair visible to a concurrent reader as a whole rather than as two
+  files that may not match.
+
+  The visible consequence: on POSIX, the path `certs/` is a **symlink
+  to a directory**, not a real directory, and the real directory it
+  points at is named `.certs-gen-<tag>` next to it.
+
+  > **If your tooling depends on `certs/` being a real directory, it
+  > needs to resolve the link first.**  A recursive copy that does not
+  > follow symlinks (`cp -r` without `-L`, `tar` without `-h`) will
+  > either skip the pair or copy the link instead of the files.
+  > Windows keeps a real directory — the symlink path is not used
+  > there (see the per-file limitation below).
+
+- **Known limitation, Windows only: the cert pair can be seen torn.**
+  Windows cannot rename one directory symlink over another, so the
+  helper publishes the pair **one file at a time**, each rename atomic,
+  into a stable real directory.  A concurrent reader therefore never
+  sees a *missing* or *half-written* file — it sees the old file or the
+  new one — but if the **source** rotates while the staging is in
+  flight, a reader can observe a **mixed** pair (the new certificate
+  with the old key, or the other way round).
+
+  This is a deliberate trade: the alternative — removing the old link
+  and linking again — leaves the destination *absent* for a moment,
+  which is the defect the helper exists to prevent.  POSIX does not
+  have this limitation: one rename publishes the whole pair.
+
+  The helper warns when it takes the per-file path, so a build log
+  shows it.  This is a limitation, not a bug — do not "fix" it by
+  reintroducing the missing-file window.
 
 - **The RTCP plane now has one named owner (v1.4 plan A3, ADR-025
   Decision 4).**
@@ -2779,7 +3695,7 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An H.265 mid-stream parameter-set change is asserted on the hardware
   decoder (v1.3 plan item `Q1b`).**
   Q1 proved the H.264 mechanism on the software decoder.  Q1b is the
-  H.265 counterpart, and it is asserted where H.265 actually runs here 鈥?  on **NVDEC**, against a stream produced by **NVENC**:
+  H.265 counterpart, and it is asserted where H.265 actually runs here —   on **NVDEC**, against a stream produced by **NVENC**:
 
   - `src/modules/nvcodec/src/hevc_pts.{hpp,cpp}` is a new private helper
     that parses `profile_tier_level` and the SPS geometry fields
@@ -2797,9 +3713,9 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     and asserts the **first** decode call after the switch returns `kOk`
     with a 640脳480 picture, the decoder's SPS hash equal to the
     encoder's, and the receiver's key-frame-request counter still at
-    zero 鈥?i.e. no PLI on the wire.
+    zero — i.e. no PLI on the wire.
   -   `HwPtsSwitch.ParameterSetChangeAtTheSameGeometryIsNoticed` covers
-  MAIN 鈫?MAIN10 at the same size, the case a width/height comparison
+  MAIN → MAIN10 at the same size, the case a width/height comparison
   cannot see.
 
   The private parser reads `general_reserved_zero_44bits` (a 44-bit
@@ -3505,7 +4421,7 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   receiver's declared framing, not re-framed unconditionally.**
   `ReceiverConfig::h264_annex_b` now decides the single-NAL path: with
   the flag **off** (the default) the packet is handed to the decoder
-  byte for byte, which is the RFC 6184 搂5.1 shape 鈥?a bare NAL unit
+  byte for byte, which is the RFC 6184 搂5.1 shape — a bare NAL unit
   arrives as `NaluFormat::kRaw`.  With the flag **on**, a bare unit gets
   an Annex-B start code and a unit that already carries one is forwarded
   as-is, so a frame assembled from a bare SPS + PPS + slice is still a

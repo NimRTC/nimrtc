@@ -131,21 +131,31 @@ test('判据 5-12：状态机（虚拟时钟）；验证方式：配置数值静
 test('判据 13-16：掉线 + grace 到期 → 引擎自动重启；验证方式：tick 接线静态 + 活引擎单测', () => {
     // (a) 静态：tick 驱动独立状态机；自动重启直接调 ICE 接缝的 restart()，
     //     不递归公开 restart_ice()（判据 13 的机制）。
+    //
+    // 自动重启的状态机住在 **TransportManager** 里（`transport_manager.cpp`）：
+    // engine 的 `poll_ice_recovery()` 把接缝与回调交给它，由它在到期时执行
+    // 重启。这两个断言跟着代码走 —— 断言「到期时执行自动重启」和「自动重启
+    // 直接调 ICE 接缝的 restart()」的是**执行者**，也就是 transport_manager。
     const transport = readText(path.join(ROOT,
         'src/engine/src/engine_transport.cpp'));
+    const transportMgr = readText(path.join(ROOT,
+        'src/engine/src/transport_manager.cpp'));
     assert.ok(transport.includes('poll_ice_recovery();'),
         'tick 必须调用 poll_ice_recovery（独立于 DTLS rehandshake 的状态机）');
-    assert.match(transport, /execute_ice_recovery_restart\(now_us\)/,
+    assert.match(transportMgr, /execute_ice_recovery_restart\(/,
         'poll_ice_recovery 必须在到期时执行自动重启');
-    assert.match(transport, /ice_t_->restart\(\);/,
+    assert.match(transportMgr, /ice->restart\(\);/,
         '自动重启必须直接调 ICE 接缝的 restart()');
     assert.ok(!/restart_ice\(\)\s*;/.test(transport),
         '自动重启不得以语句形式递归公开 restart_ice()');
+    assert.ok(!/restart_ice\(\)\s*;/.test(transportMgr),
+        '自动重启不得以语句形式递归公开 restart_ice()');
 
     // (b) 静态：Failed 跳过 grace（判据 14 的接线）—— Failed 观察直进 kBackoff。
-    assert.ok(transport.includes('cur == plugins::IceState::Failed'),
+    //     同样跟着执行者走：状态机在 transport_manager 里。
+    assert.ok(transportMgr.includes('cur == plugins::IceState::Failed'),
         'poll_ice_recovery 必须专门处理 Failed 分支（跳过 grace）');
-    assert.ok(transport.includes('rec.note_failed(now_us);'),
+    assert.ok(transportMgr.includes('rec.note_failed(now_us);'),
         'poll_ice_recovery 必须在 Failed 上调用 note_failed');
 
     // (c) 活引擎：判据 13 + 16 —— 自动重启发生且 reason == "local-address-changed"。
@@ -165,7 +175,7 @@ test('判据 13-16：掉线 + grace 到期 → 引擎自动重启；验证方式
         '从未连上过不重启的活引擎用例未跑出 OK：\n' + never.out);
 
     // (e) 静态：第二道闸门 —— 观察点只在 ice_connected_once 之后喂掉线事件。
-    assert.ok(transport.includes('ice_connected_once'),
+    assert.ok(transportMgr.includes('ice_connected_once'),
         'poll_ice_recovery 必须使用 ice_connected_once 门槛');
 });
 
@@ -229,9 +239,11 @@ test('判据 21-25：终态三处报告；验证方式：静态（错误码/stat
     }
 
     // (c) 判据 23：一行 warn 日志（never a silent drop）。
-    const transport = readText(path.join(ROOT,
-        'src/engine/src/engine_transport.cpp'));
-    assert.match(transport, /\.warn\(/,
+    //     终态由 TransportManager 写出（重构后终态路径在 transport_manager.cpp），
+    //     所以断言跟着写日志的人走。
+    const transportMgr = readText(path.join(ROOT,
+        'src/engine/src/transport_manager.cpp'));
+    assert.match(transportMgr, /\.warn\(/,
         '终态必须写一行 warn 日志');
 
     // (d) 活引擎：判据 21 / 22 / 23（auto 终态 reason "budget-exhausted"）。
@@ -373,10 +385,16 @@ test('验收文件自身是真实断言；验证方式：node --test 全部通�
 // ---------------------------------------------------------------------------
 test('本片改动仅限写集范围；验证方式：改动清单不越界 + 产物在树上', () => {
     // 写集 = 规格「写集」（specs/slices/v1-ice-recovery.md §写集）。
+    //
+    // `transport_manager.cpp` 不在规格的写集表里，因为它写规格的时候，
+    // 自动重启的状态机还住在 `engine_transport.cpp`。后来的 A3
+    // 「TransportManager 拆分」把它搬走了，所以这里跟着搬：规格的写集
+    // 是「这片动过哪些文件」，而它动的那个文件搬家了。
     const ALLOW = [
         'src/engine/src/engine_ice_recovery.hpp',
         'src/engine/src/engine_ice_recovery.cpp',
         'src/engine/src/engine_transport.cpp',
+        'src/engine/src/transport_manager.cpp',
         'src/engine/src/engine.cpp',
         'src/engine/src/engine_media.cpp',
         'src/engine/src/engine_session_state.hpp',
@@ -402,6 +420,7 @@ test('本片改动仅限写集范围；验证方式：改动清单不越界 + �
         'src/engine/src/engine_ice_recovery.hpp',
         'src/engine/src/engine_ice_recovery.cpp',
         'src/engine/src/engine_transport.cpp',
+        'src/engine/src/transport_manager.cpp',
         'src/engine/src/engine.cpp',
         'src/engine/src/engine_media.cpp',
         'src/engine/src/engine_session_state.hpp',

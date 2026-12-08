@@ -262,14 +262,30 @@ cooldown expired even while the link was *still* lossy, so the estimate
 walked back up to (and past) the rate that had just been throttled. The
 Goog-CC front-end already carried that guard; the AIMD one did not.
 
-The guard is decided on the estimator's own **per-report reason**
-(`aimd_increase` / `remb_override` on a report whose loss rate is at or
-above the estimator's 2% congestion threshold), not on the before/after
-estimate pair: the reported estimate is an exponentially smoothed value,
-so it can drift upwards by a few bits after a decrease without the
-estimator having raised anything. The artifact's `reports` array
-carries the raw evidence, and a failure itemises the offending reports
-rather than only reporting a count.
+The guard is decided on the estimator's own **per-report verdict**
+(`BweEstimate::raised_target`: true only on the reports where the
+target actually moved up), on a report whose loss rate is at or above
+the estimator's 2% congestion threshold.
+
+Two other signals were tried, and both are wrong. The reported estimate
+is an **exponentially smoothed** value, so it drifts upwards by a few
+bits after a decrease without the estimator having raised anything —
+the before/after pair therefore does not say whether the target was
+raised. And the estimator's `reason` is **sticky**: it names the last
+*change*, so it survives a report that changed nothing. A report that
+found the link congested and therefore *held* the target still carries
+the previous clean report's `aimd_increase` — which reads as a raise
+that never happened. That is not a corner case: it is what happens
+whenever a loss event is *deferred* by the estimator's `change_interval`
+bound, which is the normal shape of a congested link.
+
+A report that carries no `raised_target` field is a **hard error**, not
+a report that raised nothing: the absence means the artifact came from a
+binary that predates the field, and treating that as "no raise" would
+turn the guard into a no-op that always passes.
+
+The artifact's `reports` array carries the raw evidence, and a failure
+itemises the offending reports rather than only reporting a count.
 
 ### The busy host
 

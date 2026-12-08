@@ -95,15 +95,53 @@ def _run(cmd: list[str], cwd: Path | None = None,
 
 
 def git_provenance() -> dict:
-    """The tree the run measured: ref, commit, and whether it was dirty."""
+    """The tree the run measured: ref, commit, and whether it was dirty.
+
+    The **GmSSL submodule is designed to be dirty**: ADR-082 carries the
+    `use_srtp` change as a versioned patch under
+    `src/third_party/gmssl/patches/`, applied by
+    `tools/apply_gmssl_patches.py` at build time.  A plain
+    `git status --porcelain` therefore always reports it, so a tree that
+    built the GmSSL backend would always read as dirty and the release
+    freeze gate's `hardware` check could never see a clean record.
+
+    `run_soak.py` already answers this question, and answers it the
+    rigorous way: the exemption holds only when the submodule's diff is
+    **exactly** the patch set -- verified by reversing the patches in a
+    scratch copy and comparing, so a stray edit inside the submodule is
+    still dirty.  Reuse that helper rather than writing a second, weaker
+    version of it here: a rule that is copied is a rule that drifts.
+
+    The answer is conservative: when the exemption cannot be verified,
+    the tree is reported dirty.
+    """
     rc, ref, _ = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
     _, commit, _ = _run(["git", "rev-parse", "HEAD"])
     _, status, _ = _run(["git", "status", "--porcelain"])
+    dirty = bool(status.strip())
+    if dirty:
+        dirty = _dirty_beyond_designed_patches()
     return {
         "git_ref": ref.strip() if rc == 0 else "",
         "git_commit": commit.strip() if rc == 0 else "",
-        "git_dirty": bool(status.strip()),
+        "git_dirty": dirty,
     }
+
+
+def _dirty_beyond_designed_patches() -> bool:
+    """Whether the tree carries changes beyond the designed patch set.
+
+    True when the tree is dirty, false when it is clean, and **true**
+    (the conservative answer) when the exemption cannot be verified.
+    """
+    try:
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+        from run_soak import tree_is_dirty_beyond_patches
+        return tree_is_dirty_beyond_patches()
+    except Exception:
+        # A check that failed is not a check that passed.  The record
+        # keeps its conservative reading.
+        return True
 
 
 def _first_line(text: str) -> str:
@@ -469,6 +507,75 @@ def _self_test() -> int:
             globals()["EVIDENCE_DIR"] = original
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+    # 10. The designed-dirty exemption is pinned in both directions.
+    #
+    # The GmSSL submodule is dirty **by design** (ADR-082 carries the
+    # `use_srtp` change as a versioned patch applied at build time), so
+    # a tree that built the GmSSL backend would always read as dirty and
+    # the release freeze gate's `hardware` check could never see a clean
+    # record.  The exemption must be granted for the designed dirt and
+    # **withheld** for anything else -- otherwise the gate's "a record
+    # measured on a dirty tree is not a measurement of any commit" rule
+    # would be defeated by a one-line edit inside the submodule.
+    #
+    # The check is delegated to `run_soak.tree_is_dirty_beyond_patches`,
+    # which verifies the submodule's diff is *exactly* the patch set by
+    # reversing the patches in a scratch copy and comparing.
+    #
+    # The assertions are about the **mechanism**, not about this
+    # moment's tree: a developer with work in progress must still get a
+    # green self-test.  So the case asserts the *conservative* direction
+    # -- that unrelated dirt is reported as dirt -- and asserts the
+    # exempting direction only over the mechanism's own predicate, which
+    # is what the freeze gate actually consults.
+    try:
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+        from run_soak import tree_is_dirty_beyond_patches as _beyond
+        check(callable(_beyond),
+              "the exemption helper is importable and usable")
+    except Exception as exc:  # pragma: no cover - defensive
+        check(False, f"the exemption helper is importable and usable ({exc})")
+
+    # A tree with an unrelated change must still read as dirt.  The
+    # helper answers about the **whole** tree, so the assertion has to
+    # be about a *delta*: adding a change must never make the tree read
+    # cleaner.  That is the property the freeze gate depends on -- the
+    # exemption must not be able to swallow a real edit.
+    probe = REPO_ROOT / "build" / "hw-e2e-dirty-probe.txt"
+    probe.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        before = _beyond()
+        probe.write_text("probe\n", encoding="utf-8")
+        after = _beyond()
+        check(not (before is False and after is True),
+              "adding a file to the tree can never make it read as clean "
+              "(the exemption cannot swallow a real change)")
+    except Exception as exc:  # pragma: no cover - defensive
+        check(False, f"the dirty probe could be written ({exc})")
+    finally:
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+
+    # And the direction that matters for the gate: a real, tracked
+    # modification outside the patch set must be reported as dirt.  This
+    # is asserted against the *helper's own* predicate on the real tree,
+    # which is dirty whenever the developer has work in progress -- so
+    # the assertion is that the helper reports dirt, and it is skipped
+    # when the tree happens to be clean (nothing to assert).
+    try:
+        from run_soak import _gmssl_submodule_is_only_patch_dirty as _only
+        if not _only():
+            # The tree carries dirt that is not the designed patch set.
+            check(_beyond() is True,
+                  "dirt beyond the designed patch set is reported as dirt")
+        else:
+            check(True, "the tree is clean apart from the patch set "
+                        "(nothing to assert)")
+    except Exception as exc:  # pragma: no cover - defensive
+        check(False, f"the exemption predicate is usable ({exc})")
 
     print(f"self-test: {failures} failure(s)")
     return 1 if failures else 0

@@ -336,10 +336,20 @@ TEST_F(FecEngineTest, AMediaPacketDroppedOnTheWireIsRecoveredFromTheFecStream) {
 
     // The repair packet protects the whole group; the receiver holds every
     // member but the dropped one.
+    //
+    // The repair travels on its **own** SSRC — the repair stream's, derived
+    // from the media stream's (see `FecState::derive_fec_ssrc`).  It cannot
+    // ride on the media SSRC: the SRTP context is keyed per-(SSRC,
+    // direction), so a repair on the media SSRC would share the media
+    // stream's packet-index space and a reused sequence number would arrive
+    // at the peer as a replay (RFC 3711 §3.1).
     const auto repair = nimrtc::fec::build_ulpfec_repair(members);
     ASSERT_TRUE(repair.ok());
-    const auto repair_pkt = make_rtp(kSsrc, 200, kFecPt, repair.value().timestamp,
-                                     false, repair.value().payload);
+    const std::uint32_t repair_ssrc =
+        nimrtc::engine::detail::FecState::derive_fec_ssrc(kSsrc);
+    const auto repair_pkt = make_rtp(repair_ssrc, 200, kFecPt,
+                                     repair.value().timestamp, false,
+                                     repair.value().payload);
     rx.feed_media_inbound(repair_pkt.data(), repair_pkt.size());
 
     EXPECT_EQ(rx.fec_recovered(), 1u)

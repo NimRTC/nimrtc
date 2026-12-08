@@ -199,7 +199,7 @@ function collectSliceChanges({ root, sliceId, baseCommit = null, headRef = 'HEAD
 - 只读 `docs/plan/v1.4-plan.md` —— 那个误伤本片的**事务性**计划文档提交，本片只读它的历史、不改它
 - 只读 `examples/sdk-sample/sdk-sample.cpp` —— N6 真正改过的文件之一，用作「过滤没把本片工作也滤掉」的证据
 
-## 需���
+## 需求
 
 1. 共享判据能算出「本片的签收边界」。
 2. 边界 = 合并提交 / 签收提交 / 最早的 `feat(<id>): ...` 提交，按此阶梯 fallback。

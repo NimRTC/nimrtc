@@ -59,6 +59,24 @@ OPENH264_ORDER = [
     "nimrtc_vendor_openh264_common",
 ]
 
+# ── 输出编码：必须显式钉死 UTF-8 ───────────────────────────────────────
+#
+# 病灶（与 check_install_tree_module_closure.py 同一个）：
+#   Python 的 `sys.stdout.encoding` 跟随系统 locale（中文 Windows 上是
+#   gbk/cp936），于是 `OK — ...` 里的 em-dash 被写成 GBK 字节；
+#   Node 消费者按 UTF-8 解码 → 变成替换字符 → 消费方的正则匹配不上 →
+#   验收报「工具必须输出最终 OK」，而人看到的工具输出**完全正常**。
+#
+# 所以：**输出字节流不能依赖系统 locale**。
+# `errors='replace'` 兜底 —— 万一还有别的非 ASCII 字符，
+# 宁可替换也不让整个工具因为编码错误崩掉（崩掉 = 门禁红，且原因更难查）。
+#
+# 注意：这只改**编码**，不改输出内容 —— 判定逻辑一个字没动。
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 # ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------

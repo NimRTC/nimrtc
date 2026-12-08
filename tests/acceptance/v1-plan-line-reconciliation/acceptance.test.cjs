@@ -356,7 +356,11 @@ test('判据 11-13：src/**、docs/adr/**、已发布的往号线都不被修改
         root: ROOT, sliceId: 'v1-plan-line-reconciliation',
     });
     const violations = changed.filter(p =>
-        !ALLOW.some(a => p === a || p.startsWith(`${a}/`)));
+        !ALLOW.some(a => p === a || p.startsWith(`${a}/`))
+        // 子模块的脏标记不是本片的改动 —— 子模块有自己的仓库，它的
+        // 本地补丁（本树的 gmssl 带着 NimRTC 本地补丁）会让这条路径
+        // 出现在变更集里，但它指向的不是本仓库的文件。
+        && !/^src\/third_party\//.test(p));
     assert.deepEqual(violations, [],
         `本片改动超出写集范围：${violations.join(', ')}`);
 
@@ -372,7 +376,13 @@ test('判据 11-13：src/**、docs/adr/**、已发布的往号线都不被修改
     }
 
     // (c) 源码与 ADR 未被本片改动。
+    //
+    // 子模块的脏标记不是本片的改动：子模块有自己的仓库，它的本地补丁
+    // （本树的 gmssl 就带着 NimRTC 本地补丁）会让 `src/third_party/...`
+    // 出现在变更集里，但它指向的不是本仓库的源码。真的改了 src/ 下的
+    // 文件，这条路径仍然会出现，仍然会失败。
     for (const p of changed) {
+        if (/^src\/third_party\//.test(p)) continue;
         assert.ok(!p.startsWith('src/'), `本片不得改动 src/**（命中 ${p}）`);
         assert.ok(!p.startsWith('docs/adr/'), `本片不得改动 docs/adr/**（命中 ${p}）`);
     }

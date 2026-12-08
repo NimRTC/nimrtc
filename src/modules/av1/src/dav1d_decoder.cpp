@@ -59,6 +59,89 @@ namespace nimrtc::av1 {
 #if defined(NIMRTC_PLUGINS_DAV1D_ON)
 
 // ---------------------------------------------------------------------------
+// Annex-B -> low-overhead OBU conversion.
+//
+// dav1d parses a *low-overhead* OBU stream: every OBU carries its length
+// in an `obu_size` leb128 field.  NimRTC carries AV1 in *Annex-B* framing,
+// where the OBU header has `obu_has_size_field == 0` and the length is
+// implied by the next start code.
+//
+// Stripping the start codes alone is therefore not enough: the OBUs handed
+// to dav1d would carry no length, so dav1d could not find the OBU
+// boundaries and would never emit a picture (it answers `EAGAIN`
+// forever).  This helper re-inserts the `obu_size` field, turning the
+// Annex-B OBUs back into the low-overhead form dav1d expects.
+//
+// The OBU header is one byte plus an optional extension byte; the header
+// layout is the one `video_payload::av1` (the module that owns the
+// Annex-B side of the seam) parses.
+// ---------------------------------------------------------------------------
+
+/** The size of the OBU header at @p header: 1 byte, or 2 when the
+ *  `obu_extension_flag` (0x04) is set. */
+inline std::size_t obu_header_bytes(std::uint8_t header) noexcept {
+    return (header & 0x04u) ? 2u : 1u;
+}
+
+/** Append @p value as an leb128 to @p out (the AV1 `obu_size` encoding). */
+inline void append_leb128(std::size_t value, std::vector<std::uint8_t>& out) {
+    do {
+        std::uint8_t byte = static_cast<std::uint8_t>(value & 0x7Fu);
+        value >>= 7;
+        if (value) byte |= 0x80u;
+        out.push_back(byte);
+    } while (value);
+}
+
+/** Convert the Annex-B OBUs in @p obus into a low-overhead OBU stream.
+ *
+ *  dav1d needs every OBU to carry its length in an `obu_size` leb128
+ *  field.  Two Annex-B dialects exist in this tree:
+ *
+ *    - the OBU header has `obu_has_size_field == 0` (the AV1 spec
+ *      requires that in Annex-B; this is what SVT-AV1's Annex-B
+ *      conversion produces) — the length is the rest of the OBU and has
+ *      to be written back here;
+ *    - the OBU header has `obu_has_size_field == 1` (the size field is
+ *      still present behind the start code) — the OBU is already in the
+ *      form dav1d wants and is passed through unchanged.
+ *
+ *  @return the low-overhead stream, or an empty vector when an OBU is
+ *          malformed (the caller then feeds the payload unchanged and
+ *          lets dav1d report the error). */
+inline std::vector<std::uint8_t> annex_b_to_low_overhead(
+    const std::vector<video_payload::av1::Obu>& obus) noexcept {
+    std::vector<std::uint8_t> out;
+    std::size_t total = 0;
+    for (const auto& o : obus) total += o.data.size() + 10u;
+    out.reserve(total);
+
+    for (const auto& o : obus) {
+        if (o.data.empty()) continue;
+        const std::uint8_t header = o.data[0];
+        const std::size_t header_size = obu_header_bytes(header);
+        if (o.data.size() < header_size) return {};
+
+        if (header & 0x02u) {
+            // The OBU already carries its size — nothing to do.
+            out.insert(out.end(), o.data.begin(), o.data.end());
+            continue;
+        }
+
+        // No size field: the payload is the rest of the OBU, and the
+        // length has to be written back for dav1d.
+        const std::size_t payload_size = o.data.size() - header_size;
+        out.push_back(static_cast<std::uint8_t>(header | 0x02u));
+        if (header_size == 2) out.push_back(o.data[1]);
+        append_leb128(payload_size, out);
+        out.insert(out.end(),
+                   o.data.begin() + static_cast<std::ptrdiff_t>(header_size),
+                   o.data.end());
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // Dav1dCodec — the real software AV1 decoder.
 //
 // dav1d is decode-only, so this codec reports `can_encode() == false`.
@@ -142,10 +225,13 @@ public:
         // NimRTC carries AV1 OBUs in Annex-B framing (`00 00 00 01`
         // before each OBU — see `video_payload::av1::parse_annex_b_obus`),
         // while dav1d expects a low-overhead OBU stream (raw OBUs
-        // concatenated, no start codes).  Strip the start codes here so
-        // both framings decode: if the payload has no start code it is
-        // already low-overhead and is fed as-is (this is also what the
-        // unit test's embedded fixture uses).
+        // concatenated, no start codes, *with* the `obu_size` field).
+        //
+        // So the conversion is not just "drop the start codes": the OBU
+        // length has to be written back, otherwise dav1d cannot find the
+        // OBU boundaries and never emits a picture.  If the payload has
+        // no start code it is already low-overhead and is fed as-is
+        // (this is also what the unit test's embedded fixture uses).
         //
         // dav1d takes ownership of the Dav1dData on success, so the
         // payload is copied into a dav1d-owned buffer (dav1d_data_create)
@@ -159,14 +245,10 @@ public:
             if (video_payload::av1::parse_annex_b_obus(
                     core::ByteSpan{encoded.payload.data(), encoded.payload.size()},
                     obus)) {
-                std::size_t total = 0;
-                for (const auto& o : obus) total += o.data.size();
-                stripped.reserve(total);
-                for (const auto& o : obus) {
-                    stripped.insert(stripped.end(), o.data.data(),
-                                    o.data.data() + o.data.size());
+                stripped = annex_b_to_low_overhead(obus);
+                if (!stripped.empty()) {
+                    obu_stream = core::ByteSpan{stripped.data(), stripped.size()};
                 }
-                obu_stream = core::ByteSpan{stripped.data(), stripped.size()};
             }
         }
         Dav1dData data;

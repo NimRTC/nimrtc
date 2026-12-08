@@ -836,9 +836,16 @@ jobs:
         # a subproject, so meson + ninja are build prerequisites here.  The
         # APM source tree itself is cloned by tools/fetch_webrtc_apm.py.
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y ninja-build python3 \
-            python3-pip pkg-config && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y ninja-build python3 \
+              python3-pip pkg-config; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           python3 -m pip install --user --upgrade pip
           python3 -m pip install --user "cmake>=3.25" "meson>=1.10"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -911,13 +918,20 @@ jobs:
   # Cheap, platform-independent, and catches the class of rot that a
   # README rewrite introduces (relative paths written as if they were
   # repo-root-relative, anchors that no longer match a heading).
-  # ---------------------------------------------------------------------------
+  #
+  # This job is the *docs* job and it is named for what it does.  It used
+  # to also carry the three write-set acceptance suites, which need the
+  # full history to locate the slice commits (findSliceCommits) -- a
+  # shallow clone makes collectSliceChanges() return an empty set and the
+  # criteria go green on nothing.  Those suites now live in their own
+  # `acceptance-gates` job (below).  Both keep the full history now: the
+  # acceptance suites need it to locate the slice commits, and the
+  # version-address check needs it to prove that the commits the
+  # addresses name are reachable from the trunk.
+   # ---------------------------------------------------------------------------
   docs:
     name: docs / markdown links
     runs-on: ubuntu-22.04
-    # 这个 job 的验收文件需要在完整历史里定位切片提交（findSliceCommits），
-    # 浅克隆会让写集清单为空、判据空转。代价是 3~4 分钟的全量克隆，
-    # 所以 timeout 给到 15 分钟。
     timeout-minutes: 15
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-docs
@@ -926,9 +940,28 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-          # 写集判据要在完整历史里找到切片提交；浅克隆会让
-          # collectSliceChanges() 返回空集，判据空转。
+          # The history IS needed, not just the tags.
+          #
+          # `check_version_addresses.py` asks git for
+          # `refs/tags/plan-<id>/v<n>` -- the version addresses the plan
+          # files record (ADR-110) -- and a `actions/checkout` clone
+          # carries NO tags unless they are asked for: the default is
+          # `fetch-tags: false`, and the fetch it issues is
+          # `git fetch --no-tags ...`.
+          #
+          # The history is needed for the SAME check's third rule: an
+          # address names a commit, and the check asks
+          # `git merge-base --is-ancestor <commit> HEAD` to prove the
+          # trunk contains it.  In a shallow clone that question has no
+          # answer -- the ancestor is simply not in the object store --
+          # and git answers "no", so every address is reported as
+          # "not reachable from HEAD" (run 47823638332, job
+          # 146644417853, 2026-12-07).
+          #
+          # So this job keeps the FULL history, like acceptance-gates
+          # does.  The cost is a few minutes of clone, paid once.
           fetch-depth: 0
+          fetch-tags: true
 
       # PyYAML is not part of the standard library, and the merge-gate
       # guard below parses the workflow files with it.  The runner image
@@ -1020,6 +1053,108 @@ jobs:
       - name: Check that every workflow expression is an expression
         run: python tools/check_workflow_expressions.py --self-test
 
+      # The guard above is about the *contents* of a `${{ }}` block.
+      # This one is about the *file*: a workflow that does not parse, or
+      # that parses but declares no job, is accepted by GitHub and
+      # produces **zero jobs** — the run is green, nothing ran, and
+      # nothing says so.
+      #
+      # That happened on 2026-12-02: commit `199cd04a` removed the
+      # `runs-on:` line from the `docs` job, the workflow still parsed
+      # as YAML, and every subsequent dispatch returned HTTP 422.  The
+      # next commit (`4d934321`) put the line back — but the defect was
+      # only findable by reading the diff, because no local check
+      # existed that would have failed.
+      #
+      # `actionlint` is the tool that covers this class: it checks the
+      # workflow schema (unknown keys, missing required fields, wrong
+      # types) and the shell inside `run:` blocks with `shellcheck`.
+      # It is pinned to a released version so the check does not change
+      # its verdict under the tree.
+      #
+      # No `args:` on purpose.  The Docker action's ENTRYPOINT is the
+      # `actionlint` executable and the `args:` are handed to it as
+      # literal argv entries -- there is no shell between the action and
+      # the executable, so `args: .github/workflows/*.yml` arrives as the
+      # 4-byte string ".github/workflows/*.yml" and the tool dies with
+      # `could not read ".github/workflows/*.yml": no such file or
+      # directory` (run 47794313697, job 146544116100, 2026-12-07).
+      # Run with no arguments, actionlint finds the nearest
+      # `.github/workflows` directory itself, which is the same set of
+      # files the glob was reaching for.
+      - name: Lint the workflow files
+        uses: docker://rhysd/actionlint:1.7.7
+
+      # The tree's sources are UTF-8.  A tool opened them with a
+      # Chinese code page (GBK) and saved them back, and the damage
+      # is silent: an em dash became `— `, a section sign became a
+      # CJK ideograph, and the file still **compiles**.  70 such
+      # instances sat in six files before this check existed.
+      #
+      # The repair tool is also the detector: it knows the exact shapes
+      # the damage takes, and `--check` reports without writing.
+      - name: Check the sources for encoding damage
+        run: python tools/fix_gbk_mojibake.py --check
+
+      # The detector above has to be able to see the damage it claims
+      # to catch, or it is a check that stopped running.
+      - name: Self-test the encoding-damage detector
+        run: python tools/fix_gbk_mojibake.py --self-test
+
+      # Some of the damage lost the bytes outright: a character was cut
+      # in half and only U+FFFD is left.  Those cannot be repaired
+      # mechanically -- the information is gone -- so the repair table
+      # is written out by hand, one entry per lost character, with the
+      # sentence it belongs to as the justification.  The tool refuses
+      # to touch a file that does not hold the exact damaged text it
+      # was written for.
+      - name: Check the sources for lost characters
+        run: python tools/fix_lost_characters.py --check
+
+      # The detector above has to be able to see the damage it claims
+      # to catch, or it is a check that stopped running.  This one
+      # specifically guards the "false clean": a file that still holds
+      # the damage but whose repaired text also occurs elsewhere in it
+      # must not be reported as clean.
+      - name: Self-test the lost-character detector
+        run: python tools/fix_lost_characters.py --self-test
+
+      # GCC and Clang both reject a type that is *defined* in a
+      # return type ("new types may not be defined in a return type"),
+      # so the compiler catches it -- but only when that header is
+      # compiled, and the tree has headers that no target includes.
+      #
+      # The check that scans for it existed since 6bc34bfb and had
+      # never been run by anything: no workflow mentioned it.  It was
+      # also wrong.  Its pattern matched "a closing brace, then an
+      # identifier, then an open paren" *across a line boundary*, so
+      # ordinary code -- a block that ends, then a function call on
+      # the next line -- was reported as a violation.  It found three
+      # such false positives on its first run against this tree.
+      #
+      # So it is a scanner now, and the self-test pins it against
+      # fixtures -- including the exact shape that produced the false
+      # positives, so the regression cannot come back.
+      - name: Self-test the return-type-struct guard
+        run: python scripts/check_return_type_struct.py --self-test
+
+      - name: Check the headers for types defined in return types
+        run: python scripts/check_return_type_struct.py
+
+      # The plan files record a **version address** (ADR-110) for each
+      # version they mark delivered: a tag naming the commit that was
+      # shipped.  The record and the ref are separate things, and
+      # nothing kept them together -- on 2026-12-03 three of the
+      # recorded addresses turned out never to have been cut at all,
+      # so the records pointed at tags that did not exist.
+      #
+      # The check reads the plan files and asks git for each address.
+      - name: Self-test the version-address guard
+        run: python tools/check_version_addresses.py --self-test
+
+      - name: Check the recorded version addresses exist
+        run: python tools/check_version_addresses.py
+
       # The plugin catalogue in docs/plugin_author_guide.md section 4 is
       # a promise about the code: every knob it names must exist in
       # EngineConfig, every macro it names must exist in the registry,
@@ -1100,38 +1235,6 @@ jobs:
 
       - name: Self-test the engine-layering guard
         run: python tools/check_engine_layering.py --self-test
-
-      # v1.4 plan A3: the `RtcpProcessor` collaborator's acceptance file.
-      # The RTCP plane moved out of four engine TUs into one named
-      # collaborator, and the acceptance file is what pins that shape:
-      # the collaborator exists and does not depend on `NimRTCEngine`,
-      # the moved-away engine code is gone, the public API did not move,
-      # and the guard that keeps the RTCP vocabulary concentrated in one
-      # file can still go red.
-      - name: Run the RTCP-processor acceptance
-        run: node --test tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs
-
-      # v1.4 plan A1: the `VideoPipeline` collaborator's acceptance file.
-      # The video plane's orchestration moved out of one 1329-line
-      # function into a named collaborator, and the acceptance file is
-      # what pins that shape: the collaborator exists and holds the
-      # video state by reference, the engine's video functions are now
-      # forwarders, the audio plane's clock start was **not** swept up
-      # with it, the public API did not move, and the guard that keeps
-      # the video vocabulary concentrated in one file can still go red.
-      - name: Run the video-pipeline acceptance
-        run: node --test tests/acceptance/v1-video-pipeline-collaborator/acceptance.test.cjs
-
-      # v1.4 plan A2: the `AudioPipeline` collaborator's acceptance file.
-      # The audio plane's orchestration moved out of `engine_media.cpp`
-      # into a named collaborator, and the acceptance file is what pins
-      # that shape: the collaborator exists and borrows the audio state,
-      # the engine's audio functions are now forwarders, the concrete
-      # 3A vocabulary stays concentrated in one file, the public API did
-      # not move, and the guard that keeps the audio vocabulary
-      # concentrated can still go red.
-      - name: Run the audio-pipeline acceptance
-        run: node --test tests/acceptance/v1-audio-pipeline-collaborator/acceptance.test.cjs
 
       # v1.3 plan Q5: the impaired-soak recorder is the thing that
       # decides whether a 24 h run counts as evidence, so it has to be
@@ -1391,6 +1494,68 @@ jobs:
         run: python tools/bump_version.py --check
 
   # ---------------------------------------------------------------------------
+  # acceptance-gates: the write-set acceptance suites.
+  # ---------------------------------------------------------------------------
+  #
+  # These suites assert that a slice changed what it was allowed to change.
+  # They read the slice's **own commits**, found by `findSliceCommits()`,
+  # so they need the full history: a shallow clone makes
+  # `collectSliceChanges()` return an empty set, and an empty set passes
+  # every "nothing changed" criterion -- the criteria go green while
+  # measuring nothing.  That is the whole reason this job exists as its
+  # own job, with `fetch-depth: 0`: the shallow clone belongs to the
+  # `docs` job, which does not read history.
+  #
+  # The cost of the full clone is 3-4 minutes, paid once, here -- rather
+  # than on every job that happens to also run an acceptance suite.
+  acceptance-gates:
+    name: acceptance-gates / write-set suites
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-acceptance-gates
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          # 写集判据要在完整历史里找到切片提交（findSliceCommits）；浅克隆会让
+          # collectSliceChanges() 返回空集，判据空转（恒绿）。
+          fetch-depth: 0
+
+      # v1.4 plan A3: the `RtcpProcessor` collaborator's acceptance file.
+      # The RTCP plane moved out of four engine TUs into one named
+      # collaborator, and the acceptance file is what pins that shape:
+      # the collaborator exists and does not depend on `NimRTCEngine`,
+      # the moved-away engine code is gone, the public API did not move,
+      # and the guard that keeps the RTCP vocabulary concentrated in one
+      # file can still go red.
+      - name: Run the RTCP-processor acceptance
+        run: node --test tests/acceptance/v1-rtcp-processor-collaborator/acceptance.test.cjs
+
+      # v1.4 plan A1: the `VideoPipeline` collaborator's acceptance file.
+      # The video plane's orchestration moved out of one 1329-line
+      # function into a named collaborator, and the acceptance file is
+      # what pins that shape: the collaborator exists and holds the
+      # video state by reference, the engine's video functions are now
+      # forwarders, the audio plane's clock start was **not** swept up
+      # with it, the public API did not move, and the guard that keeps
+      # the video vocabulary concentrated in one file can still go red.
+      - name: Run the video-pipeline acceptance
+        run: node --test tests/acceptance/v1-video-pipeline-collaborator/acceptance.test.cjs
+
+      # v1.4 plan A2: the `AudioPipeline` collaborator's acceptance file.
+      # The audio plane's orchestration moved out of `engine_media.cpp`
+      # into a named collaborator, and the acceptance file is what pins
+      # that shape: the collaborator exists and borrows the audio state,
+      # the engine's audio functions are now forwarders, the concrete
+      # 3A vocabulary stays concentrated in one file, the public API did
+      # not move, and the guard that keeps the audio vocabulary
+      # concentrated can still go red.
+      - name: Run the audio-pipeline acceptance
+        run: node --test tests/acceptance/v1-audio-pipeline-collaborator/acceptance.test.cjs
+
+  # ---------------------------------------------------------------------------
   # linux-turn: the reference TURN server's deployment (v1.4 plan N5 / N5-2)
   # ---------------------------------------------------------------------------
   #
@@ -1458,8 +1623,15 @@ jobs:
       # --listening-port -- have the same meaning in both).
       - name: Install coturn and OpenSSL
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y coturn openssl && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y coturn openssl; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           turnserver --help 2>&1 | head -1 || true
 
       # The certificate, the CA and the credential.  `gen-certs.sh` is
@@ -1596,14 +1768,21 @@ jobs:
         # Installing them here is what makes the "Leaf compile proof"
         # step below meaningful.
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y ninja-build python3 \
-            libx11-dev libxfixes-dev libpipewire-0.3-dev libspa-0.2-dev \
-            libegl1-mesa-dev libgles2-mesa-dev \
-            libwayland-dev libwayland-bin libwayland-egl-backend-dev \
-            wayland-protocols \
-            libxtst-dev \
-            pkg-config && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y ninja-build python3 \
+              libx11-dev libxfixes-dev libpipewire-0.3-dev libspa-0.2-dev \
+              libegl1-mesa-dev libgles2-mesa-dev \
+              libwayland-dev libwayland-bin libwayland-egl-backend-dev \
+              wayland-protocols \
+              libxtst-dev \
+              pkg-config; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           python3 -m pip install --user --upgrade pip
           python3 -m pip install --user "cmake>=3.25"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -1766,7 +1945,11 @@ jobs:
       - name: SDK sample -- two-process call behind a real TLS-only relay
         run: |
           set -euo pipefail
-          for i in 1 2 3 4 5; do sudo apt-get install -y coturn openssl && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y coturn openssl; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           # The certificate, the CA and the credential.
           bash ./examples/turn-server/gen-certs.sh
           # The deployment's own configuration, with the container's
@@ -1991,8 +2174,15 @@ jobs:
 
       - name: Install ninja + clang + Python (CMake via pip)
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y ninja-build clang python3 && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y ninja-build clang python3; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           clang --version
           python3 -m pip install --user --upgrade pip
           python3 -m pip install --user "cmake>=3.25"
@@ -2102,8 +2292,15 @@ jobs:
 
       - name: Install clang + ninja
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y clang ninja-build python3 && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y clang ninja-build python3; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           clang --version
 
       - name: Install CMake
@@ -2286,8 +2483,15 @@ jobs:
         # not have.  `g++` (not `g++-aarch64-linux-gnu`) is the native
         # arm64 package on this image.
         run: |
-          for i in 1 2 3 4 5; do sudo apt-get update && break || sleep 15; done
-          for i in 1 2 3 4 5; do sudo apt-get install -y ninja-build python3 g++ && break || { sudo apt-get update; sleep 15; }; done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get update; then break; fi
+            sleep 15
+          done
+          for _ in 1 2 3 4 5; do
+            if sudo apt-get install -y ninja-build python3 g++; then break; fi
+            sudo apt-get update
+            sleep 15
+          done
           python3 -m pip install --user --upgrade pip
           python3 -m pip install --user "cmake>=3.25"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"

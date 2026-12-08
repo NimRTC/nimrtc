@@ -9,7 +9,7 @@
 #
 # Regenerate with: python scripts/check_api_manifest.py --write
 #
-# count: 204
+# count: 209
 
 src/core/include/nimrtc/core/api_version.hpp
 src/core/include/nimrtc/core/bytes.hpp
@@ -22,8 +22,12 @@ src/core/include/nimrtc/core/registry.hpp
 src/core/include/nimrtc/core/stats_registry.hpp
 src/core/include/nimrtc/core/time.hpp
 src/engine/include/nimrtc/engine/engine.hpp
+src/engine/include/nimrtc/engine/fec_config.hpp
 src/engine/include/nimrtc/engine/pal/engine_plugin_resolver.hpp
 src/engine/include/nimrtc/engine/pal/make_plugin.hpp
+src/engine/include/nimrtc/engine/redundancy_config.hpp
+src/engine/include/nimrtc/engine/simulcast_config.hpp
+src/engine/include/nimrtc/engine/svc_config.hpp
 src/modules/assembly/include/nimrtc/assembly/assembly.hpp
 src/modules/assembly/include/nimrtc/assembly/engine_bridge.hpp
 src/modules/assembly/include/nimrtc/assembly/profiles.hpp
@@ -168,6 +172,7 @@ src/modules/video_sync/include/nimrtc/video_sync/video_sync.hpp
 src/modules/vp9/include/nimrtc/vp9/codec_plugin.hpp
 src/modules/vp9/include/nimrtc/vp9/decoder.hpp
 src/modules/vp9/include/nimrtc/vp9/hw_backends.hpp
+src/modules/vp9/include/nimrtc/vp9/svc.hpp
 src/modules/web_transport/include/nimrtc/web_transport/bidi_stream_iface.hpp
 src/modules/web_transport/include/nimrtc/web_transport/datagram_facade.hpp
 src/modules/web_transport/include/nimrtc/web_transport/uni_stream_iface.hpp

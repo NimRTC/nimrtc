@@ -810,6 +810,12 @@ std::uint32_t TransportManager::init_transport_session(
     {
         if (!transport_session().media_stack) {
             state.last_open_rc = core::kEngineInternal;
+            // The parked ICE block belongs to the session that is being
+            // abandoned.  Leaving it in place would let it be applied to
+            // a *later* session -- a latch of exactly the kind the
+            // `fatal_rc_` guard exists to prevent: the next open() would
+            // install credentials from a peer that is no longer there.
+            state.pending_remote_ice.clear();
             const std::string msg =
                 std::string{"engine: media stack factory '"} +
                 state.resolved_media_factory_id +
@@ -847,14 +853,24 @@ std::uint32_t TransportManager::init_transport_session(
             const std::string block = std::move(state.pending_remote_ice);
             state.pending_remote_ice.clear();
             if (ice->set_remote_description(block) != plugins::kOk) {
-                core::log::Logger::instance().error(
+                // A rejected remote description is **fatal for this
+                // session**, and the error says so.  Continuing here
+                // used to leave the session gathering as CONTROLLING
+                // with no remote credentials -- so the ICE role was
+                // wrong, the peer never connected, and the only symptom
+                // was "the call did not connect", several steps removed
+                // from the cause.
+                state.last_open_rc = core::kEngineInvalidParam;
+                const std::string msg =
                     "engine: the peer's ICE description was rejected by the "
-                    "ICE transport");
-            } else {
-                core::log::Logger::instance().info(
-                    "engine: the peer's ICE description was applied before "
-                    "gathering (the answerer takes the CONTROLLED role)");
+                    "ICE transport";
+                core::log::Logger::instance().error(msg);
+                if (on_error) on_error(core::kEngineInvalidParam, msg);
+                return core::kEngineInvalidParam;
             }
+            core::log::Logger::instance().info(
+                "engine: the peer's ICE description was applied before "
+                "gathering (the answerer takes the CONTROLLED role)");
         }
 
         // ---- Forward the peer's ICE restart to the host ------------------

@@ -741,7 +741,60 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //     plugins/redundancy_codec.hpp -- was already listed by R1, and the
     //     engine's FEC surface is additive fields / accessors on the
     //     already-listed engine/engine.hpp)
-    constexpr std::size_t kBaselineHeaderCount = 204;
+    //
+    // v1.4 R5 ladder-split slice (specs/slices/r5-ladder-split.md):
+    // NO bump (204 stays 204) -- the R5 public surface is additive *fields*
+    // on the already-listed engine/engine.hpp, no new header files:
+    //   - EngineConfig: encoding_split_enabled (default false)
+    //   - VideoEncodingConfig: encoding_resolution_floor (default 0)
+    //   - VideoEncodingStats: allocated_bps / ladder_level
+    // The second-level split itself (allocate_encoding_shares, the
+    // per-encoding ladder levels and the resolution-floor rule) lives in
+    // the engine-private video_stream_set.hpp / engine_video_state.hpp,
+    // which are not public headers.
+    //
+    // v1.4 R6 SVC-receive slice (specs/slices/r6-svc-receive-vp9.md):
+    // +1 public header (204 -> 205) -- the VP9 SVC receive-side landing
+    // adds the authoritative wire parser to the already-listed vp9
+    // module (the engine's receive gate uses an engine-private inline
+    // SID parse instead, per ADR-025 -- the engine never includes the
+    // vp9 module):
+    //   - vp9/svc.hpp (the RFC 9559 payload descriptor + Scalability
+    //     Structure parser and the spatial-layer dependency closure)
+    // The rest of the R6 surface is additive *fields* / one runtime
+    // accessor on the already-listed engine/engine.hpp:
+    //   - EngineConfig: svc_receive_enabled (default false) /
+    //     svc_max_layer (default 0)
+    //   - VideoStreamStats: decoded_layer / decoded_frames_per_spatial_layer
+    //   - NimRTCEngine::set_video_receive_max_layer (std::string_view
+    //     stream_id, std::uint32_t max_layer)
+    //
+    // v1.4x V5 parallel-enablement slice
+    // (specs/slices/v1-4x-parallel-enablement.md) bump:
+    // +4 public headers (205 -> 209) -- the per-feature configuration
+    // owner headers:
+    //   - engine/fec_config.hpp (FecConfigKeys + FecConfig)
+    //   - engine/redundancy_config.hpp (RedundancyConfigKeys +
+    //     RedundancyConfig)
+    //   - engine/simulcast_config.hpp (SimulcastConfigKeys +
+    //     SimulcastConfig)
+    //   - engine/svc_config.hpp (SvcConfigKeys + SvcConfig)
+    //
+    // V5 moves the *declaration* of four features' configuration keys
+    // out of engine.hpp into their owner headers.  The **public surface
+    // is unchanged**: EngineConfig still exposes the same fields with
+    // the same names, types, defaults and order -- it now *inherits*
+    // them from the key structs, so `cfg.fec_scheme_name = ...` and
+    // `cfg.simulcast_enabled = true` read and write exactly as before.
+    // That is what keeps the change additive under ADR-015 (no bump of
+    // the API version): the fields' *names* are unchanged, only the
+    // header that *declares* them.
+    //
+    // What V5 buys is the **write set**: a later slice that changes one
+    // feature's configuration now edits that feature's owner header
+    // instead of engine.hpp, so its write set can be disjoint from a
+    // sibling's -- which is what lets slices run in parallel.
+    constexpr std::size_t kBaselineHeaderCount = 209;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

@@ -67,14 +67,14 @@ plugins::VideoSinkConfig VideoPipeline::resolve_sink_config() const noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// The sequence 鈥?the split of `init_video_plugins()`
+// The sequence — the split of `init_video_plugins()`
 // ---------------------------------------------------------------------------
 
 std::uint32_t VideoPipeline::init() noexcept {
-    // PHASE 1 鈥?create all plugins (order: sink, source, receiver, sender,
+    // PHASE 1 — create all plugins (order: sink, source, receiver, sender,
     // codec).  The 5-step factory dance for each plugin is consolidated
     // into pal::make_plugin() (PAL Slice 1.5); see make_plugin.hpp.
-    // PHASE 2 鈥?wire pipeline callbacks (down below the make_plugin
+    // PHASE 2 — wire pipeline callbacks (down below the make_plugin
     // blocks).  Splitting the function into two phases ensures that by
     // the time any callback fires, every plugin slot is already filled.
 
@@ -85,8 +85,8 @@ std::uint32_t VideoPipeline::init() noexcept {
     // and nothing else clears it.  That is right within one `init()`
     // (the first failure wins and the rest of the sequence is skipped),
     // but it was wrong across `init()` calls: the engine's `open()` may
-    // be retried after a failed attempt 鈥?`open()` leaves `state_` at
-    // `kConstructed` when it fails, so the retry is allowed 鈥?and the
+    // be retried after a failed attempt — `open()` leaves `state_` at
+    // `kConstructed` when it fails, so the retry is allowed — and the
     // stale code from the previous attempt was then read as if it were
     // this attempt's verdict.
     //
@@ -94,7 +94,7 @@ std::uint32_t VideoPipeline::init() noexcept {
     // `open()` rebuilt the capture device (the `shutdown()` in the
     // failing path had reset the slot, so `init_capture_device()`'s
     // `!*capture_` guard let it through) and *then* returned the stale
-    // code 鈥?leaking the device it had just opened, because the early
+    // code — leaking the device it had just opened, because the early
     // return is not a `fail()` path and so does not run `shutdown()`.
     //
     // Clearing the latch here makes each `init()` attempt independent:
@@ -1916,7 +1916,7 @@ plugins::Status VideoPipeline::encode_and_send_frame(
         }
     } else {
         // The zero-copy path: the codec consumed a native GPU handle, so
-        // there was no staging copy 鈥?but the *encode* still costs time,
+        // there was no staging copy — but the *encode* still costs time,
         // and the budget is about the whole stage.  Measure it here too,
         // or the hardware path would look artificially free.
         //
@@ -1924,7 +1924,7 @@ plugins::Status VideoPipeline::encode_and_send_frame(
         // above; it is recorded here because this is where the path is
         // known to be the zero-copy one.
         state_->stage_timings.record(Stage::kEncode, zero_copy_encode_ns);
-        // Plan C3: no format work happened at all on this path 鈥?the
+        // Plan C3: no format work happened at all on this path — the
         // picture reached the encoder as the native surface the device
         // produced.
         ++state_->video_format_zero_copy;

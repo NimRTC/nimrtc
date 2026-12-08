@@ -33,16 +33,19 @@
  */
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
 #include <nimrtc/plugins/video_pipeline.hpp>
 
 #include "audio_routing.hpp"
+#include "bandwidth_allocation.hpp"
 #include "engine_capture_cadence.hpp"
 #include "engine_capture_reconnect.hpp"
 #include "engine_feedback_guard.hpp"
@@ -59,6 +62,99 @@
 #include "video_stream_set.hpp"
 
 namespace nimrtc::engine::detail {
+
+// ---------------------------------------------------------------------------
+// The SVC receive gate (r6-svc-receive-vp9) — the inline half
+// ---------------------------------------------------------------------------
+//
+// The engine must not depend on the vp9 module (ADR-025: the vp9 module
+// is not on the L4 exception list), so the receive gate parses just the
+// spatial layer id inline — the ~10 lines of wire layout the gate needs
+// — while the vp9 module owns the authoritative full parse of the
+// payload descriptor and the SS structure (`nimrtc/vp9/svc.hpp`).  The
+// two agree on the layer-info octet: |TID(7-5)|U(4)|SID(3-1)|D(0)|,
+// right after the optional picture-id octets (draft-ietf-payload-vp9
+// §4.2).
+
+/** The VP9 payload-descriptor first-octet bits the gate needs. */
+inline constexpr std::uint8_t kSvcPictureIdPresent    = 0x80;  // I
+inline constexpr std::uint8_t kSvcLayerIndicesPresent = 0x20;  // L
+
+/** The spatial layer id of a VP9 payload, parsed inline.
+ *
+ *  Returns nullopt when the payload carries no layer-info octet (a
+ *  single-layer frame — the gate treats it as the base layer) and on
+ *  truncation.  The SID is bits 3-1 of the layer-info octet. */
+inline std::optional<std::uint8_t> svc_spatial_layer_of(
+    core::ByteSpan payload) noexcept {
+    if (payload.empty()) return std::nullopt;
+    const std::uint8_t first = payload[0];
+    if ((first & kSvcLayerIndicesPresent) == 0) return std::nullopt;
+    std::size_t off = 1;
+    if ((first & kSvcPictureIdPresent) != 0) {
+        if (off >= payload.size()) return std::nullopt;
+        const std::uint8_t pid = payload[off++];
+        if ((pid & 0x80) != 0) {          // M — a second picture-id octet
+            if (off >= payload.size()) return std::nullopt;
+            ++off;
+        }
+    }
+    if (off >= payload.size()) return std::nullopt;
+    return static_cast<std::uint8_t>((payload[off] >> 1) & 0x07);
+}
+
+/** Whether a frame of spatial layer `sid` is decoded when the requested
+ *  maximum layer is `max_layer`.
+ *
+ *  VP9 SS inter-layer dependency is a chain (layer i depends on i-1), so
+ *  the dependency closure of the request is {0..max_layer}: ancestors
+ *  must decode, higher layers must not (pure waste). */
+inline bool svc_decode_allows(std::uint32_t max_layer,
+                              std::uint8_t sid) noexcept {
+    return static_cast<std::uint32_t>(sid) <= max_layer;
+}
+
+/** The stats name of a spatial layer, matching the R4 `active_rid`
+ *  shape: "sp0", "sp1", ... */
+inline std::string svc_spatial_layer_name(std::uint8_t sid) noexcept {
+    return "sp" + std::to_string(sid);
+}
+
+/** The receive-side VP9 SVC state (r6-svc-receive-vp9).
+ *
+ *  The requested maximum spatial layer and the per-layer decode
+ *  accounting.  The gate itself is the receiver frame callback the
+ *  engine re-wires when it is armed (`engine_video_streams.cpp`); this
+ *  struct is the state the wrapper reads and writes. */
+struct SvcReceiveState {
+    /** The highest spatial layer currently requested (0 = base only). */
+    std::uint32_t max_layer = 0;
+
+    /** True once the receive gate is armed (the gating wrapper is
+     *  installed on the receiver).  Arming again is idempotent. */
+    bool armed = false;
+
+    /** True once a frame carrying a layer-info octet was seen.  Gates
+     *  the stats naming: no layer info, no SVC reporting. */
+    bool saw_layer_info = false;
+
+    /** Decoded frames per spatial layer (index = SID, 3 bits → 0..7). */
+    std::array<std::uint64_t, 8> decoded_per_layer{};
+
+    /** The highest spatial layer seen on the wire (0xFF = none yet).
+     *  Sizes the per-layer stats vector to the stream's layer range. */
+    std::uint8_t highest_sid_seen = 0xFF;
+
+    /** Frames rejected because their spatial layer exceeded the request. */
+    std::uint64_t frames_rejected = 0;
+
+    /** The total decoded frames (the sum of `decoded_per_layer`). */
+    std::uint64_t decoded_total() const noexcept {
+        std::uint64_t n = 0;
+        for (const std::uint64_t v : decoded_per_layer) n += v;
+        return n;
+    }
+};
 
 /** The video plane's per-engine state. */
 struct VideoState {
@@ -704,6 +800,16 @@ struct VideoState {
      *  send / tick that needs it). */
     detail::VideoSimulcastNegotiation simulcast;
 
+    // ---- The SVC receive gate (r6-svc-receive-vp9) ----------------------
+    //
+    // The receive-side VP9 SVC layer selection: the requested maximum
+    // spatial layer, the per-layer decode accounting and whether the
+    // gating wrapper is installed on the receiver.  Lives here (not on
+    // `VideoStream`) because the receive path feeds the default stream's
+    // receiver (`engine_timeline.cpp`) and because it is per-engine state
+    // like `simulcast` above.
+    SvcReceiveState svc_receive;
+
     // ---- The receive / presentation plane (remote-desktop plan E5-E9) ---
     //
     // The render clock (E5), the displayed-frame record (E9), the
@@ -713,5 +819,175 @@ struct VideoState {
     // list rather than a catch-all.
     RenderState render;
 };
+
+// ---------------------------------------------------------------------------
+// R5 — the second-level split (specs/slices/r5-ladder-split.md §设计)
+// ---------------------------------------------------------------------------
+//
+// A stream's share of the session budget is divided among its encodings by
+// the *very same* rule the session split uses — `allocate_bandwidth`, one
+// level down: the encoding list is a set of elastic demands whose weight is
+// `target_share`, and the rule's largest-remainder (Hamilton) arithmetic is
+// reused as-is.  "One rule, not two": this header only adds the second
+// *call* and the two derived decisions the spec pins on top of it.
+//
+//   - the **ladder level** of each encoding — the rung its share affords.
+//     As the share tightens, the highest-resolution encoding drops first
+//     (its rungs cost the most), then the next, and the lowest holds out
+//     (spec §阶梯按序移动, 高 → 低);
+//   - the **resolution floor** — when the weight split would starve the
+//     lowest-resolution encoding that is still above its configured floor
+//     (the survivor a collapsing ladder keeps), the rule tops it up to the
+//     bitrate its floor resolution costs, funded deterministically from the
+//     largest allocations, so a stream never becomes unwatchable while
+//     still holding bandwidth (spec §分辨率下限).
+
+/** The share one encoding was allocated by the second-level split. */
+struct EncodingShareResult {
+    /** The encoding's share of the stream's share, in bits per second. */
+    std::uint32_t allocated_bps = 0;
+
+    /** The rung of the ladder this share affords (0 = the top rung;
+     *  larger = further down; `kMaxEncodingLadderLevel` = starved). */
+    std::uint32_t ladder_level = 0;
+};
+
+/** The worst rung the ladder-level derivation reports (the "starved"
+ *  rung, below nominal / 2^3 — matching the 5-rung default ladder of
+ *  `video_bitrate_control`, rungs 0..4). */
+inline constexpr std::uint32_t kMaxEncodingLadderLevel = 4;
+
+/** The rung an allocation affords, measured against the encoding's
+ *  nominal bitrate (`simulcast_nominal_bps`): rung 0 needs the full
+ *  nominal and each further rung halves the requirement.  A share below
+ *  nominal / 2^3 is the starved rung `kMaxEncodingLadderLevel`. */
+inline std::uint32_t encoding_ladder_level_of(std::uint32_t allocated_bps,
+                                              std::uint32_t nominal_bps) noexcept {
+    if (nominal_bps == 0) return 0;  // no geometry, no ladder
+    if (allocated_bps >= nominal_bps) return 0;
+    std::uint32_t level = 1;
+    std::uint32_t threshold = nominal_bps / 2u;
+    while (level < kMaxEncodingLadderLevel && allocated_bps < threshold) {
+        ++level;
+        threshold /= 2u;
+    }
+    return level;
+}
+
+/** The area of an encoding, in pixels (used to pick the *lowest-
+ *  resolution* survivor and the largest donor deterministically). */
+inline std::uint64_t encoding_area(const VideoEncoding& e) noexcept {
+    return static_cast<std::uint64_t>(e.width) * e.height;
+}
+
+/** The second-level split: a stream's share → its encodings' shares.
+ *
+ *  @param stream_share_bps  The stream's share of the session budget,
+ *                           as the first-level split left it.
+ *  @param encodings         The stream's encoding list (R3).  The weight
+ *                           of each elastic demand is the encoding's
+ *                           `target_share`; a zero weight takes nothing
+ *                           and dilutes nothing (the shared rule's own
+ *                           zero-weight semantics).
+ *  @param fps               The frame rate the nominal-bitrate model
+ *                           assumes.
+ *
+ *  @return One `EncodingShareResult` per encoding, in the same order.
+ *          The `allocated_bps` fields sum to `stream_share_bps` whenever
+ *          the share is non-zero and at least one encoding has a non-zero
+ *          weight — the shared rule hands the pool out completely, so no
+ *          bit is lost to integer division and none is invented.
+ */
+inline std::vector<EncodingShareResult> allocate_encoding_shares(
+    std::uint32_t stream_share_bps,
+    const std::vector<VideoEncoding>& encodings,
+    std::uint32_t fps) noexcept {
+    std::vector<EncodingShareResult> out(encodings.size());
+
+    // ---- Pass 1 — the base split: the same rule, one level down -------
+    // The encoding list is fed to the *same* function the first-level
+    // split uses, as a set of elastic demands (weight = target_share).
+    // A zero-weight encoding gets nothing and dilutes nobody.
+    std::vector<BandwidthDemand> demands;
+    demands.reserve(encodings.size());
+    for (const auto& enc : encodings) {
+        BandwidthDemand d;
+        d.reserved = false;
+        d.weight = enc.target_share;
+        demands.push_back(d);
+    }
+    const BandwidthAllocation alloc =
+        allocate_bandwidth(stream_share_bps, demands);
+    for (std::size_t i = 0; i < encodings.size(); ++i) {
+        out[i].allocated_bps =
+            (i < alloc.targets.size()) ? alloc.targets[i] : 0u;
+    }
+
+    // ---- Pass 2 — the resolution floor (spec §分辨率下限) --------------
+    // The survivor: the *lowest-resolution* encoding that is still above
+    // its configured floor — the rung a collapsing ladder keeps.  When the
+    // weight split would leave it below the bitrate its floor resolution
+    // costs, top it up (or to the whole share, if even that does not fit),
+    // funded deterministically from the largest allocations.
+    std::size_t survivor = encodings.size();
+    for (std::size_t i = 0; i < encodings.size(); ++i) {
+        const auto& enc = encodings[i];
+        if (enc.resolution_floor == 0) continue;
+        if (enc.height < enc.resolution_floor) continue;
+        if (survivor == encodings.size() ||
+            encoding_area(enc) < encoding_area(encodings[survivor])) {
+            survivor = i;
+        }
+    }
+
+    if (survivor != encodings.size() && stream_share_bps > 0) {
+        const auto& sv = encodings[survivor];
+        // The floor resolution's nominal: the aspect-ratio-scaled width at
+        // the floor height, priced with the same 0.1 bpp model the layer
+        // bands use (video_simulcast_negotiation.hpp).
+        std::uint32_t floor_width = sv.width;
+        if (sv.height != 0 && sv.resolution_floor != 0) {
+            floor_width = sv.width * sv.resolution_floor / sv.height;
+        }
+        const std::uint32_t floor_nominal =
+            simulcast_nominal_bps(floor_width, sv.resolution_floor, fps);
+        const std::uint32_t want =
+            std::min(stream_share_bps, std::max(1u, floor_nominal));
+
+        std::uint32_t missing =
+            (want > out[survivor].allocated_bps)
+                ? (want - out[survivor].allocated_bps)
+                : 0u;
+        while (missing > 0) {
+            std::size_t donor = encodings.size();
+            std::uint32_t donor_bps = 0;
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                if (i == survivor) continue;
+                if (out[i].allocated_bps > donor_bps) {
+                    donor = i;
+                    donor_bps = out[i].allocated_bps;
+                }
+            }
+            if (donor == encodings.size() || donor_bps == 0) break;
+            const std::uint32_t take = std::min(missing, donor_bps);
+            out[donor].allocated_bps -= take;
+            out[survivor].allocated_bps += take;
+            missing -= take;
+        }
+    }
+
+    // ---- Pass 3 — the ladder level each *final* share affords ----------
+    // Computed after the floor top-up, so the reported rung matches the
+    // allocation the encoding was actually left with.
+    for (std::size_t i = 0; i < encodings.size(); ++i) {
+        const auto& enc = encodings[i];
+        const std::uint32_t nominal =
+            simulcast_nominal_bps(enc.width, enc.height, fps);
+        out[i].ladder_level =
+            encoding_ladder_level_of(out[i].allocated_bps, nominal);
+    }
+
+    return out;
+}
 
 }  // namespace nimrtc::engine::detail

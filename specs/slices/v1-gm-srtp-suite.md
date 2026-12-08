@@ -156,4 +156,82 @@ case CryptoSuite::Sm4Gcm: return "SM4-GCM";
 
 ## 实施发现
 
-（实施结束时填写。）
+本片已落地：只加了一个枚举值 `CryptoSuite::Sm4Gcm`，**没有**任何
+SM4-GCM 加解密行为。国密后端在 A6（`v1-gm-srtp-backend`），引擎侧
+profile 面在 A8（`v1-gm-srtp-profile`）。
+
+### 实际改了哪些文件
+
+本片由两个提交落地（都是 `Refs-Slice: v1-gm-srtp-suite`）：
+
+| 提交 | 改动 |
+|---|---|
+| `4b1d0f53` | `srtp.hpp` 加一行枚举 + `CHANGELOG.md` + 本规格 |
+| `83b25bbf` | `src/modules/srtp/src/srtp.cpp` 加一个 `case` + acceptance 套件 |
+
+合计 **3 个源码/文档文件**，没有别的实现文件被碰过。
+
+### 「必须加的最小 `case`」是什么、为什么必须加
+
+§四 判据 7 留了口子：「`src/modules/srtp/` 的实现文件**为空**，除非
+§实施发现记录了『必须加的最小 `case`』」。这里就是那个例外：
+
+`src/modules/srtp/src/srtp.cpp` 的 `to_lib_profile()` 是一个
+**无 `default` 分支**的 `switch`：
+
+```cpp
+srtp_profile_t to_lib_profile(CryptoSuite suite) noexcept {
+    switch (suite) {
+        case CryptoSuite::Aes128CmSha1_80: return srtp_profile_aes128_cm_sha1_80;
+        ...
+    }
+}
+```
+
+往枚举里加一个值就让它**不再穷尽**，GCC/Clang 的 `-Wswitch` 会告警，
+而本项目的 `NIMRTC_WARNINGS_AS_ERRORS` 默认为 ON（`-Werror` /
+MSVC 的 `/WX`）—— **GCC/Clang 上直接构建失败**。MSVC 不把
+`-Wswitch` 当错误，所以 Windows 构建当时保持绿；这是真实的差异，
+不是侥幸。
+
+所以本片在 `to_lib_profile()` 里加了一个 `case`，且它**不是** SM4-GCM
+实现 —— 落到保留值 / 回退 profile。这个 `case` 就是判据 7 允许的
+「最小 `case`」，没有第二个实现文件被改。
+
+**后续演进**：A6（`2d8cbad0`）把该 `case` 的返回值从
+`srtp_profile_aes128_cm_sha1_80`（回退到 AES）改成了
+`kLibsrtpProfileUnsupported`（保留值）—— 因为那时真的 SM4-GCM 后端
+已经在了，「静默回退到 AES-128-CM」会变成一个危险的错误默认值。
+本片交付时（A5）还没有后端，所以只能先给一个不实现 SM4-GCM 的
+落点。
+
+### 判据 3（名称映射）在本树上是空的
+
+规格写的是「**若**存在名称映射函数」。实测：`srtp.hpp` 与 `srtp.cpp`
+里**没有** `suite_name(CryptoSuite)` / `to_string(CryptoSuite)` 这类
+函数（只有 `std::to_string(static_cast<int>(suite))` 拼日志）。所以
+判据 3 在本树上**无对应物**，不需要加映射，也不需要为它加单测。
+
+### 判据 2 的实测（底层值）
+
+四个 AES 套件的**名字、顺序、底层值**都没动 —— 枚举是**追加**在
+末尾的，所以 `Aes128CmSha1_80` = 0、`Aes128CmSha1_32` = 1、
+`Aes128Gcm_128` = 2、`Aes256CmSha1_80` = 3 原封不动，
+`Sm4Gcm` = **4**。acceptance 套件的判据 2 直接断言
+`members.indexOf('Sm4Gcm') === 4`。
+
+### 公共面分类
+
+`CryptoSuite::Sm4Gcm` 是**新增**符号，按 `RELEASING.md` §1.1 属
+**MINOR** 增量（枚举尾部追加），不是破坏性变更。
+`scripts/api_freeze_scan.js` 与 `scripts/check_api_manifest.py` 均通过，
+`docs/api/public_headers.manifest` 无需改动（本片没新增公共头，
+`srtp.hpp` 早就在清单里）。
+
+### 与 A6/A7/A8 的边界
+
+本片**只**交付编译期符号。A6（`v1-gm-srtp-backend`）交付后端与
+`use_srtp` 扩展，A7 钉测试向量，A8 交付引擎侧 profile 面。三片合起来
+才是完整的国密 SRTP 故事 —— 单看 A5 的 diff 是「一个枚举值」，
+这是**刻意的**切片边界，不是漏做。
+

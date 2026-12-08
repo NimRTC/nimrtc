@@ -148,8 +148,16 @@ test('DTX 协商状态被真正消费；验证方式：use_dtx 在 src/modules/ 
     // audio_rx 把协商结果写进去，opus 解码器真正读它。
     const rxCpp = readText(path.join(ROOT,
         'src/modules/audio_rx/src/receiver.cpp'));
-    assert.match(rxCpp, /fmt\.use_dtx\s*=\s*cfg_\.peer_dtx_enabled;/,
-        'audio_rx 必须把协商出的 peer_dtx_enabled 写进 AudioDecodeFormat::use_dtx');
+    // v1.4 D5 R3 之后，DTX 状态先落进**流的** `st.use_dtx`，再写进
+    // `AudioDecodeFormat::use_dtx` —— 因为宿主级的 per-ssrc 覆盖
+    // （`dtx_override_`）优先于协商出来的 `cfg_.peer_dtx_enabled`。
+    // 判据盯的是「协商结果被真正消费」，所以盯这条赋值链。
+    assert.match(rxCpp, /:\s*cfg_\.peer_dtx_enabled;/,
+        'audio_rx 必须把协商出的 peer_dtx_enabled 写进流的 DTX 状态');
+    assert.match(rxCpp, /fmt\.use_dtx\s*=\s*st\.use_dtx;/,
+        'audio_rx 必须把流的 DTX 状态写进 AudioDecodeFormat::use_dtx');
+    assert.match(rxCpp, /impl_->fmt\.use_dtx|fmt\.use_dtx/,
+        'audio_rx 必须真正消费 use_dtx（否则该字段仍是摆设）');
 
     const decCpp = readText(path.join(ROOT,
         'src/modules/opus/src/audio_decoder_plugin.cpp'));
@@ -205,10 +213,10 @@ test('usedtx 的 SDP 协商链打通；验证方式：offer 声明、answer 三�
         '引擎 offer 必须把 audio_use_dtx 传进本地 Opus fmtp');
 
     // (6) 协商结果传到接收器：AudioReceiverConfig::peer_dtx_enabled。
-    const media = readText(path.join(ROOT,
-        'src/engine/src/engine_media.cpp'));
-    assert.match(media,
-        /rx_cfg\.peer_dtx_enabled\s*=\s*impl_->audio_state\.negotiated_opus_fmtp\.usedtx\.value_or\(false\);/,
+    const pipeline = readText(path.join(ROOT,
+        'src/engine/src/audio_pipeline.cpp'));
+    assert.match(pipeline,
+        /rx_cfg\.peer_dtx_enabled\s*=\s*\n?\s*state_\.negotiated_opus_fmtp\.usedtx\.value_or\(false\);/,
         '协商结果必须传进 AudioReceiverConfig::peer_dtx_enabled（未协商回落 false）');
 });
 
@@ -232,9 +240,9 @@ test('D5-1：DTX 默认关；验证方式：默认配置下 DTX 不生效', () =
         'AudioDecodeFormat::use_dtx 默认必须为 false');
 
     // 未显式开启时，接收侧回落 false —— 即「未协商 DTX 就不走 DTX 分支」。
-    const media = readText(path.join(ROOT,
-        'src/engine/src/engine_media.cpp'));
-    assert.match(media, /\.value_or\(false\);/,
+    const pipeline = readText(path.join(ROOT,
+        'src/engine/src/audio_pipeline.cpp'));
+    assert.match(pipeline, /\.value_or\(false\);/,
         '未协商 usedtx 时必须回落 false（DTX 关）');
 });
 

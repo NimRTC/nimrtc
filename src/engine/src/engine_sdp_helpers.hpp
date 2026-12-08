@@ -231,4 +231,56 @@ inline sdp::Direction intersect_direction(sdp::Direction ours,
     return sdp::Direction::Inactive;
 }
 
+/** The value of an SDP attribute inside a raw ICE attribute block.
+ *
+ *  An ICE block is the bare `a=ice-ufrag:...` / `a=ice-pwd:...` /
+ *  `a=candidate:...` lines of an SDP's m= section -- not a whole SDP.
+ *  Both the `a=`-prefixed and the bare form are accepted, matching what
+ *  the ICE module's own extractor accepts.
+ *
+ *  Returns false when the attribute is absent. */
+inline bool ice_block_attr(std::string_view block, std::string_view name,
+                            std::string& out) noexcept {
+    const std::string prefixed = "a=" + std::string{name};
+    std::size_t pos = block.find(prefixed);
+    if (pos == std::string::npos) {
+        pos = block.find(name);
+        if (pos == std::string::npos) return false;
+        // A longer attribute that merely ends with `name` (e.g.
+        // "x-ice-ufrag:") is not the one we are looking for.
+        if (pos > 0) {
+            const char prev = block[pos - 1];
+            if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') ||
+                (prev >= '0' && prev <= '9') || prev == '-') {
+                return false;
+            }
+        }
+    }
+    std::size_t start = pos + name.size();
+    // Skip the ':' that separates the attribute name from its value.
+    if (start < block.size() && block[start] == ':') ++start;
+    // The value runs to the end of the line.
+    std::size_t end = block.find_first_of("\r\n", start);
+    if (end == std::string_view::npos) end = block.size();
+    out.assign(block.substr(start, end - start));
+    return true;
+}
+
+/** Is this raw ICE attribute block usable?
+ *
+ *  RFC 8445 §5.3: an ICE agent needs both `ice-ufrag` and `ice-pwd`,
+ *  and they are not optional.  A block without them cannot describe a
+ *  peer, and handing it to the transport only defers the failure to the
+ *  point where the session opens -- where it surfaces as "the peer never
+ *  connected", with the malformed input long gone from the message.
+ *
+ *  So the engine checks the block **at the call that carried it**, and
+ *  says so there. */
+inline bool ice_block_is_usable(std::string_view block) noexcept {
+    std::string ufrag;
+    std::string pwd;
+    return ice_block_attr(block, "ice-ufrag:", ufrag) && !ufrag.empty() &&
+           ice_block_attr(block, "ice-pwd:", pwd) && !pwd.empty();
+}
+
 }  // namespace nimrtc::engine::detail

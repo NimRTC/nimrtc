@@ -98,6 +98,21 @@ function gitShow(rev, rel) {
     return r.stdout || '';
 }
 
+/**
+ * The commit that first introduced `needle` into `rel`, or null.
+ *
+ * `git log -S<needle> -- <rel>` lists the commits whose diff changed the
+ * number of occurrences of the string; the newest one added it.
+ */
+function gitLogFirstMatch(flag, needle, rel) {
+    const r = spawnSync('git',
+        ['log', `--${flag}${needle}`, '--format=%H', '--', rel],
+        { cwd: ROOT, encoding: 'utf8' });
+    if (r.error || r.status !== 0) return null;
+    const first = (r.stdout || '').split(/\r?\n/).filter(Boolean)[0];
+    return first || null;
+}
+
 /** 把多行字符串按行规整（容忍 CRLF / LF），返回行数组。 */
 function linesOf(text) {
     return text.replace(/\r\n/g, '\n').split('\n');
@@ -239,10 +254,24 @@ test('判据 4：单测以新签名调用 4 个方法、断言返回码契约；
 });
 
 test('判据 5：engine_transport.cpp 只替换这 4 个函数体 + 去掉一个 include，无其它改动', () => {
-    // 搬移前（本片首个 commit 的 tree，未碰该文件）作为基准。
-    const base = gitShow('HEAD~2', 'src/engine/src/engine_transport.cpp');
-    if (base === null) return; // 非 git 工作树 / 提交数不足 —— 跳过历史比对
-    const cur = readText('src/engine/src/engine_transport.cpp');
+    // 基准：本片**自己那次提交**的父提交 —— 也就是「搬移前」的那棵树。
+    //
+    // 锚点是搬移的引入点，不是 `HEAD~2`。`HEAD~2` 是个固定距离的窗口：
+    // 搬移落地之后每多一次提交，这个窗口就往回多退一格，于是任何不相关的
+    // 提交都会让「基准」不再是「搬移前」—— 红的不是行为，是历史距离。
+    // （后续的 A4b4 / A4b5 / A4b6 与 Track R 都改过这个文件，所以拿今天
+    // 的某个固定偏移当基准，这个断言会永远红。）
+    //
+    // 判据的本意是「这一片只改了 4 个函数体 + 一个 include」。这个断言在
+    // 搬移落地时一直是绿的；现在它锚在自己的引入点上，就不再随历史漂移。
+    const introduced = gitLogFirstMatch('-S',
+        'impl_->transport_manager.init_transport_strategy',
+        'src/engine/src/engine_transport.cpp');
+    if (introduced === null) return; // 非 git 工作树 / 找不到搬移点 —— 跳过历史比对
+    const base = gitShow(`${introduced}^`, 'src/engine/src/engine_transport.cpp');
+    if (base === null) return; // 提交数不足 —— 跳过历史比对
+    const cur = gitShow(introduced, 'src/engine/src/engine_transport.cpp');
+    if (cur === null) return;
 
     // 先把两边的行尾都归一到 LF（`git show` 输出 LF，工作树在 Windows
     // autocrlf 下可能是 CRLF），后续替换与逐行比较都在 LF 文本上进行。

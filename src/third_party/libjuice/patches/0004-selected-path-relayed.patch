@@ -1,0 +1,330 @@
+﻿From: NimRTC contributors <bot@nimrtc.local>
+Subject: [PATCH] libjuice: the selected path can be asked whether it is relayed
+
+Upstream base commit: 77daa8befd828046169adbb012d8de928bfdcdd4
+
+Applies on top of: the NimRTC libjuice tree after PR #34 (TURN over TCP,
+which added src/turn_tcp.c), PR #50 (0001-so-reuseaddr), PR #139
+(0002-turn-tls-transport) and PR #171 (0003-turn-allocation-failure-reason).
+It does not apply to a pristine upstream checkout.
+
+The *path* is not the pair.  A nominated pair can name two "host" ends
+while the bytes still cross a relay allocation -- that happens when the
+peer sends its checks through its own relay allocation: those checks
+arrive from the relay's transport address, the agent has not yet learned
+the peer's candidate list, and it records that address as a
+peer-reflexive candidate.  A peer-reflexive candidate outranks a relay
+candidate (RFC 8445 5.1.2.1: 110 vs 0), so the agent nominates a pair
+whose two ends both read "host" while the media crosses the relay.
+
+The truth about the path lives in the entry that carries the traffic:
+agent_send() reads agent->selected_entry to decide between the relay and
+the direct path.  This patch adds the same answer as a read function:
+
+  juice_is_selected_path_relayed(juice_agent_t *agent)
+
+which returns 1 when the selected entry goes through our own relay
+allocation, 0 when it does not, and a negative value when there is no
+selected path yet (JUICE_ERR_NOT_AVAIL).
+
+It also answers the second way a path can be relayed: we send straight to
+the peer's relay allocation (the peer advertised it as a relay
+candidate), so our own relay is not involved but the bytes still cross a
+TURN server.  That case is detected by comparing the selected entry's
+address against the peer's relay candidates.
+
+The verdict is a *snapshot*, not a computation on the reader's side.
+Computing it in the read function would mean walking
+agent->remote.candidates, and this function is called from the host's
+*stats* thread while the ICE thread may be appending to that list
+(every inbound STUN message naming an unknown address adds a
+peer-reflexive candidate).  Without the snapshot the scan raced that
+append -- the count could change between the loop bound and the element
+reads, and the verdict could flap.
+
+So the verdict is computed by the writer -- the ICE thread, and the
+application thread when it installs a remote description -- and published
+through agent->selected_path_relayed, an atomic the reader loads once.
+The writer takes conn_lock() around the scan, which is where every
+mutation of the candidate list already happens; conn_lock() is recursive
+in both concurrency modes, so taking it there is safe even when the
+caller already holds it.
+
+Upstream libjuice: https://github.com/paullouisageneau/libjuice
+diff --git a/include/juice/juice.h b/include/juice/juice.h
+index 31061f75..0620038b 100644
+--- a/include/juice/juice.h
++++ b/include/juice/juice.h
+@@ -246,6 +246,27 @@ JUICE_EXPORT int juice_get_selected_candidates(juice_agent_t *agent, char *local
+                                                char *remote, size_t remote_size);
+ JUICE_EXPORT int juice_get_selected_addresses(juice_agent_t *agent, char *local, size_t local_size,
+                                               char *remote, size_t remote_size);
++
++/** Does the live send path cross a TURN relay?
++ *
++ *  This is NOT the same question as "does the selected pair name a relay
++ *  candidate at either end".  The pair is what the agent nominated; the
++ *  path is where the bytes actually go.
++ *
++ *  They diverge when the peer sends its connectivity checks through its
++ *  relay allocation: the checks arrive from the relay's transport
++ *  address, and an agent that has not yet learned the peer's candidate
++ *  list records that address as a peer-reflexive candidate.  A
++ *  peer-reflexive candidate outranks a relay candidate (RFC 8445
++ *  搂5.1.2.1), so the agent may nominate a pair whose two ends are both
++ *  typed "host" while the media still crosses the relay.
++ *
++ *  This function answers about the path: it reports whether the entry
++ *  that carries the traffic goes out through a relay allocation.
++ *
++ *  @return 1 if the live path is relayed, 0 if it is direct, and a
++ *          negative value on error. */
++JUICE_EXPORT int juice_is_selected_path_relayed(juice_agent_t *agent);
+ JUICE_EXPORT int juice_set_local_ice_attributes(juice_agent_t *agent, const char *ufrag, const char *pwd);
+ JUICE_EXPORT const char *juice_state_to_string(juice_state_t state);
+ JUICE_EXPORT juice_turn_failure_t juice_get_turn_failure(juice_agent_t *agent);
+diff --git a/src/agent.c b/src/agent.c
+index 27832c96..9a867d91 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -162,6 +162,10 @@ juice_agent_t *agent_create(const juice_config_t *config) {
+ 	agent->mode = AGENT_MODE_UNKNOWN;
+ 	agent->selected_entry = NULL;
+ 
++	// No selected path yet, so the relayed verdict is "unknown" (-1).
++	// The ICE thread refreshes it as soon as a path is selected.
++	atomic_store(&agent->selected_path_relayed, -1);
++
+ 	agent->conn_index = -1;
+ 	agent->conn_impl = NULL;
+ 
+@@ -774,6 +778,10 @@ int agent_set_remote_description(juice_agent_t *agent, const char *sdp) {
+ 			JLOG_WARN("Failed to add candidate pair");
+ 	}
+ 
++	// The remote description may carry a relay candidate, which changes
++	// the verdict for the selected path, so the snapshot is refreshed.
++	agent_update_selected_path_relayed(agent);
++
+ 	conn_unlock(agent);
+ 	conn_interrupt(agent);
+ 	return JUICE_ERR_SUCCESS;
+@@ -812,6 +820,11 @@ int agent_add_remote_candidate(juice_agent_t *agent, const char *sdp) {
+ 		return JUICE_ERR_FAILED;
+ 	}
+ 
++	// A newly added relay candidate can change the verdict for the
++	// already-selected path (the path is relayed when it goes to the
++	// peer's relay allocation), so the snapshot is refreshed here.
++	agent_update_selected_path_relayed(agent);
++
+ 	conn_unlock(agent);
+ 	conn_interrupt(agent);
+ 	return JUICE_ERR_SUCCESS;
+@@ -1016,6 +1029,76 @@ int agent_get_selected_candidate_pair(juice_agent_t *agent, ice_candidate_t *loc
+ 	return 0;
+ }
+ 
++int agent_is_selected_path_relayed(juice_agent_t *agent) {
++	// The *path* is not the pair: it is the entry that carries the
++	// traffic.  A pair can name two "host" ends while the bytes still
++	// cross a relay allocation -- that happens when the peer's checks
++	// arrive from the relay's transport address and the agent has not
++	// yet learned the peer's candidate list.
++	//
++	// `selected_entry` is the authority here: `agent_send()` reads it to
++	// decide between the relay and the direct path, so it answers
++	// exactly the question "where do the bytes go?".
++	//
++	// The answer is a *snapshot* taken by the ICE thread, not a
++	// computation on the reader's side: computing it here would mean
++	// walking `agent->remote.candidates`, which the ICE thread
++	// appends to (a peer-reflexive candidate is added from every
++	// inbound STUN message that names an unknown address).  Reading
++	// that array from the stats thread races the append -- the count
++	// can change between the bound and the element reads, and the
++	// verdict can flap.
++	//
++	// The reader therefore does one atomic load, and the writer (the
++	// ICE thread) is the only thread that ever touches the candidate
++	// list.  See `agent_update_selected_path_relayed()`.
++	int relayed = atomic_load(&agent->selected_path_relayed);
++	return relayed;
++}
++
++void agent_update_selected_path_relayed(juice_agent_t *agent) {
++	// Called from the ICE thread (and from the application thread when
++	// it adds a remote candidate).  It is the only reader of
++	// `agent->remote.candidates` for this purpose.
++	//
++	// The lock is taken because the candidate list is mutated from two
++	// places: the ICE thread appends a peer-reflexive candidate when a
++	// STUN message names an unknown address, and the application thread
++	// adds a candidate from the remote description.  Both take this
++	// lock, so the walk below sees a consistent list.
++	//
++	// `conn_lock` is recursive, so this is safe even when the caller
++	// already holds it (the ICE thread does).
++	conn_lock(agent);
++
++	agent_stun_entry_t *entry = atomic_load(&agent->selected_entry);
++	if (!entry) {
++		atomic_store(&agent->selected_path_relayed, -1);
++		conn_unlock(agent);
++		return;
++	}
++
++	int via_own_relay = entry->relay_entry != NULL;
++
++	// The other way a path can be relayed: we send straight to the
++	// peer's relay allocation (the peer advertised it as a relay
++	// candidate), so our own relay is not involved but the bytes still
++	// cross a TURN server.
++	int to_peer_relay = 0;
++	for (int i = 0; i < agent->remote.candidates_count; ++i) {
++		ice_candidate_t *remote = agent->remote.candidates + i;
++		if (remote->type != ICE_CANDIDATE_TYPE_RELAYED) continue;
++		if (addr_record_is_equal(&remote->resolved.addr, &entry->record.addr, true)) {
++			to_peer_relay = 1;
++			break;
++		}
++	}
++
++	atomic_store(&agent->selected_path_relayed, (via_own_relay || to_peer_relay) ? 1 : 0);
++
++	conn_unlock(agent);
++}
++
+ int agent_conn_update(juice_agent_t *agent, timestamp_t *next_timestamp) {
+ 	return agent_bookkeeping(agent, next_timestamp);
+ }
+@@ -1028,6 +1111,9 @@ int agent_conn_recv(juice_agent_t *agent, char *buf, size_t len, const addr_reco
+ int agent_conn_fail(juice_agent_t *agent) {
+ 	agent_change_state(agent, JUICE_STATE_FAILED);
+ 	atomic_store(&agent->selected_entry, NULL); // disallow sending
++	// The snapshot the stats thread reads has to agree with the
++	// selected entry, so it is cleared at the same time.
++	atomic_store(&agent->selected_path_relayed, -1);
+ 	return 0;
+ }
+ 
+@@ -1319,6 +1405,7 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
+ 		JLOG_WARN("Lost connectivity");
+ 		agent_change_state(agent, JUICE_STATE_FAILED);
+ 		atomic_store(&agent->selected_entry, NULL); // disallow sending
++		atomic_store(&agent->selected_path_relayed, -1);
+ 		return 0;
+ 	}
+ 
+@@ -1340,6 +1427,12 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
+ 					break;
+ 				}
+ 			}
++
++			// The selected path may have changed from direct to relayed
++			// (or the other way round), so the snapshot the stats thread
++			// reads has to be refreshed.  This is the ICE thread, and
++			// the only thread that changes the selected entry.
++			agent_update_selected_path_relayed(agent);
+ 		}
+ 
+ 		if (nominated_pair) {
+@@ -1417,6 +1510,7 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
+ 			JLOG_INFO("Connectivity timer expired");
+ 			agent_change_state(agent, JUICE_STATE_FAILED);
+ 			atomic_store(&agent->selected_entry, NULL); // disallow sending
++			atomic_store(&agent->selected_path_relayed, -1);
+ 			return 0;
+ 		} else if (*next_timestamp > agent->pac_timestamp) {
+ 			*next_timestamp = agent->pac_timestamp;
+@@ -1549,6 +1643,18 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
+ 			JLOG_WARN("STUN message verification failed");
+ 			return -1;
+ 		}
++		// A peer-reflexive candidate is recorded for the address the
++		// check appeared to come from (RFC 8445 搂5.1.1.1).
++		//
++		// NOTE: when the peer sends its checks through its *own* relay
++		// allocation, that address is the peer's relay address, and the
++		// prflx it produces outranks the relay candidate (RFC 8445
++		// 搂5.1.2.1: 110 vs 0).  The agent then nominates a pair whose
++		// two ends both read "host" while the media crosses the relay.
++		// That is a reporting problem, not a routing one: the traffic
++		// still goes where the relay takes it.  It is handled where the
++		// truth lives -- see `agent_is_selected_path_relayed()`, which
++		// asks the entry that carries the traffic.
+ 		if (agent_add_remote_reflexive_candidate(agent, ICE_CANDIDATE_TYPE_PEER_REFLEXIVE,
+ 		                                         msg->priority, src)) {
+ 			JLOG_WARN("Failed to add remote peer reflexive candidate from STUN message");
+@@ -2585,6 +2691,11 @@ int agent_add_remote_reflexive_candidate(juice_agent_t *agent, ice_candidate_typ
+ 	ice_candidate_t *remote = agent->remote.candidates + agent->remote.candidates_count - 1;
+ 	remote->priority = priority;
+ 
++	// A peer-reflexive candidate is never of the relayed type, so it
++	// cannot change the verdict by itself -- but the refresh keeps the
++	// snapshot consistent with the candidate list it was derived from.
++	agent_update_selected_path_relayed(agent);
++
+ 	return agent_add_candidate_pairs_for_remote(agent, remote);
+ }
+ 
+diff --git a/src/agent.h b/src/agent.h
+index 3a55eb6c..fdc2f5bb 100644
+--- a/src/agent.h
++++ b/src/agent.h
+@@ -176,6 +176,20 @@ struct juice_agent {
+ 	int entries_count;
+ 	atomic_ptr(agent_stun_entry_t) selected_entry;
+ 
++	// Whether the *selected path* crosses a TURN allocation.
++	//
++	// The answer is computed by the ICE thread, in the bookkeeping
++	// pass, and read by the stats thread.  It is a snapshot rather
++	// than a computation on the reader's side, because the reader
++	// would otherwise have to walk `remote.candidates` -- an array
++	// the ICE thread appends to (a peer-reflexive candidate is added
++	// from every inbound STUN message that names an unknown address).
++	// Reading that array from another thread races the append.
++	//
++	// The reader therefore does a single atomic load, and the writer
++	// is the only thread that ever touches the candidate list.
++	atomic(int) selected_path_relayed;
++
+ 	uint64_t ice_tiebreaker;
+ 	timestamp_t pac_timestamp; // Patiently Awaiting Connectivity timer
+ 	timestamp_t nomination_timestamp;
+@@ -217,6 +231,12 @@ juice_state_t agent_get_state(juice_agent_t *agent);
+ juice_turn_failure_t agent_get_turn_failure(juice_agent_t *agent);
+ int agent_get_selected_candidate_pair(juice_agent_t *agent, ice_candidate_t *local,
+                                       ice_candidate_t *remote);
++int agent_is_selected_path_relayed(juice_agent_t *agent);
++
++// Recompute the relayed verdict and publish it for the stats thread.
++// The writer is the only thread that reads the candidate list; the
++// reader does a single atomic load.
++void agent_update_selected_path_relayed(juice_agent_t *agent);
+ 
+ int agent_conn_recv(juice_agent_t *agent, char *buf, size_t len, const addr_record_t *src);
+ int agent_conn_update(juice_agent_t *agent, timestamp_t *next_timestamp);
+diff --git a/src/juice.c b/src/juice.c
+index 78710840..cf02c1e3 100644
+--- a/src/juice.c
++++ b/src/juice.c
+@@ -147,6 +147,17 @@ JUICE_EXPORT int juice_get_selected_addresses(juice_agent_t *agent, char *local,
+ 	return JUICE_ERR_SUCCESS;
+ }
+ 
++JUICE_EXPORT int juice_is_selected_path_relayed(juice_agent_t *agent) {
++	if (!agent)
++		return JUICE_ERR_INVALID;
++
++	int relayed = agent_is_selected_path_relayed(agent);
++	if (relayed < 0)
++		return JUICE_ERR_NOT_AVAIL;
++
++	return relayed;
++}
++
+ int juice_set_local_ice_attributes(juice_agent_t *agent, const char *ufrag, const char *pwd)
+ {
+ 	if (!ufrag || !pwd)

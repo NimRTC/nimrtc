@@ -149,6 +149,16 @@ set(_nimrtc_install_shorts
   video_stats
   video_rtcp_feedback
   rtx
+  # v1.4 R1/R2 (redundancy + FEC slices, Q2-a): the engine links both
+  # modules PRIVATE (the codecs are reached only through the
+  # `plugins::IRedundancyCodec` seam), so both archives belong on the
+  # flat chain — a downstream host that pulls `nimrtc::engine` needs the
+  # RED / ULPFEC / FlexFEC registrars to be present, otherwise the
+  # resolution at packet time finds no factory.
+  # Neither module links another `nimrtc::X` module (only core/plugins),
+  # so their position on the flat chain is free of ordering constraints.
+  redundancy
+  fec
   video_pipeline
   video_sink
   # v1-install-tree-module-closure (ADR-041): the render-clock module
@@ -217,8 +227,28 @@ unset(_short)
 #     wrapper, so likewise no upstream install() rules.  Without it the
 #     bundle's `nimrtc_audio_device.lib` misses 5 externals
 #     (src_new, src_delete, src_get_name, src_process, src_set_ratio).
+#
+# `nimrtc_vendor_gmssl` is the same shape again, and was MISSING here too:
+# the wrapper in src/third_party/gmssl/CMakeLists.txt compiles upstream's
+# sources directly (upstream ships a Makefile, not CMake), so it has no
+# upstream install() rules.  The DTLS seam links it PRIVATE
+# (`nimrtc_link_gmssl`), so the installed `nimrtc_dtls_seam.lib` carries
+# `sm3_*` / `sm4_*` / `tls_*` references with nothing behind them, and a
+# downstream host linking `nimrtc::engine` from a GMSSL-enabled bundle
+# fails with LNK2019 on every one of them.
+#
+# `nimrtc_vendor_libvpx` is the same shape a THIRD time: the wrapper in
+# src/third_party/libvpx/CMakeLists.txt compiles upstream's sources
+# directly (upstream ships a hand-rolled `configure` script, not CMake),
+# so it has no upstream install() rules either.  The vp9 module links it
+# PRIVATE via `nimrtc_link_libvpx`, so with
+# NIMRTC_VENDORED_LIBVPX=ON the installed `nimrtc_vp9.lib` carries the
+# `vpx_*` references with nothing behind them.  (It was MISSING here
+# until 2026-12-07: the option is OFF by default, so the default build
+# never noticed the hole.)
 foreach(_vtgt opus nimrtc_vendor_portaudio nimrtc_vendor_dav1d
-               nimrtc_vendor_libsamplerate)
+               nimrtc_vendor_libsamplerate nimrtc_vendor_gmssl
+               nimrtc_vendor_libvpx)
   if(TARGET "${_vtgt}")
     get_target_property(_vtype "${_vtgt}" TYPE)
     if(_vtype STREQUAL "STATIC_LIBRARY")

@@ -607,13 +607,27 @@ struct ReportSample {
     std::uint32_t estimate_before_bps = 0;
     /** The estimate after this report was processed. */
     std::uint32_t estimate_after_bps = 0;
+    /** True when *this* report raised the target.
+     *
+     *  This is the estimator's own per-report verdict, and it is the
+     *  signal the regression guard is decided on.  The `reason` below
+     *  cannot answer that question: it is **sticky** — it names the
+     *  last *change*, so a report that found the link congested and
+     *  therefore held the target still carries the previous clean
+     *  report's `aimd_increase`, which reads as a raise that never
+     *  happened.
+     *
+     *  The before/after pair cannot answer it either: the reported
+     *  estimate is an exponentially smoothed value, so it drifts
+     *  upwards by a few bits after a decrease without the estimator
+     *  having raised anything. */
+    bool raised_target = false;
     /** The estimator's own verdict on why the estimate is what it is.
-     *  This is the *authoritative* signal: it says whether the
-     *  estimator raised its target, and it distinguishes an additive
-     *  increase from a REMB override.  The before/after pair alone
-     *  cannot, because the estimate is an exponentially smoothed
-     *  value — it can drift upwards a few bits after a decrease
-     *  without the estimator having raised anything. */
+     *  This names the last *change*, and it is therefore **sticky**:
+     *  it survives a report that changed nothing.  It distinguishes
+     *  an additive increase from a REMB override, which is what a
+     *  telemetry consumer wants — but it is not the per-report
+     *  verdict, and `raised_target` above is. */
     std::string reason;
 };
 
@@ -1053,6 +1067,7 @@ RunResult run_scenario(const Options& opt) {
                 rs.estimate_before_bps = estimate_before;
                 const auto after = estimator->estimate();
                 rs.estimate_after_bps = after.target_bitrate_bps;
+                rs.raised_target = after.raised_target;
                 rs.reason = reason_to_string(after.reason);
                 result.reports.push_back(rs);
             }
@@ -1367,6 +1382,7 @@ int main(int argc, char** argv) {
         j.field("loss_rate", rep.loss_rate);
         j.field("estimate_before_bps", static_cast<long long>(rep.estimate_before_bps));
         j.field("estimate_after_bps", static_cast<long long>(rep.estimate_after_bps));
+        j.field("raised_target", rep.raised_target);
         j.field("reason", rep.reason);
         j.end_object();
     }

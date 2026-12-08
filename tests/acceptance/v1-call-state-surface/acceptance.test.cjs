@@ -166,18 +166,34 @@ test('判据 7-14：状态迁移；验证方式：tick 接线静态 + 机器/活
         'poll_call_state 必须排在 poll_ice_recovery 之后');
 
     // (b) 静态：reconnecting 由 N3 重连点进入；终态由 N3 终态进入 kIceFailed。
-    assert.match(transport, /enter_reconnecting\(\)/,
+    //     v1-transport-manager-*（A4b）把重连点搬进了
+    //     `src/engine/src/transport_manager.cpp` —— engine_transport.cpp 里
+    //     只剩引擎侧的回调入口。判据盯的是「N3 重连点进入 kReconnecting」
+    //     这个**行为**，所以两处都要看。
+    const manager = readText(path.join(ROOT,
+        'src/engine/src/transport_manager.cpp'));
+    assert.match(manager, /enter_reconnecting\(\)/,
         'execute_ice_recovery_restart 必须在重连时进入 kReconnecting');
     assert.match(transport, /fail_call_state\(CallFailure::kIceFailed/,
         'N3 终态必须 fail(kIceFailed, 当前 N4 reason)');
 
     // (c) 静态：每次报告附上 N3 / N8 细节（判据 13 / 14 的接线）。
+    //     v1-transport-manager-*（A4b）把「往报告上贴 N3 / N8 上下文」的
+    //     实现搬进了 `TransportManager::attach_call_state_context`
+    //     （src/engine/src/transport_manager.cpp）—— engine_transport.cpp 里
+    //     的 fire_call_state 只剩「把成品的报告交给宿主回调」这个引擎动作。
+    //     判据盯的是**报告上带着这些字段**，所以两处都要看。
     const fire = transport.slice(
         transport.indexOf('void NimRTCEngine::fire_call_state'),
         transport.indexOf('void NimRTCEngine::on_transport_recv'));
+    assert.ok(fire.includes('attach_call_state_context'),
+        'fire_call_state 必须经 attach_call_state_context 贴上 N3 / N8 上下文');
+    const attach = manager.slice(
+        manager.indexOf('void TransportManager::attach_call_state_context'),
+        manager.indexOf('void TransportManager::update_ice_send_gate'));
     for (const needle of ['restart_count', 'remaining_budget', 'terminal',
                           'path_change_reason', 'old_pair', 'new_pair']) {
-        assert.ok(fire.includes(needle), `fire_call_state 必须附上 ${needle}`);
+        assert.ok(attach.includes(needle), `fire_call_state 必须附上 ${needle}`);
     }
 
     // (d) 机器级：判据 12 —— 同状态不重复报（连续两次同观察 → 第二次不发）。

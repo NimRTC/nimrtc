@@ -94,9 +94,39 @@ function gitDiffQuiet(rel) {
     return r.status === 0;
 }
 
+// The A4b1 facade slice's own commit range: the commit that added the
+// narrow accessors, and the commit that injected them into the engine
+// impl header.
+//
+// These assertions are about **this slice**, so they are anchored on this
+// slice's own commits rather than on the working tree.  The working tree
+// is "right now": later slices (A4b2-A4b6, Track R) legitimately changed
+// `engine_transport.cpp` and the other transport TUs, so a working-tree
+// diff turns red on **their** work — the red is not about this slice's
+// behaviour, it is about the passage of time.
+const SLICE_RANGE = ['45009dcc', '40cbe6c2'];  // newest, oldest
+
+/** True when `rel` is unchanged across the slice's commit range. */
+function gitSliceDiffQuiet(rel) {
+    const r = spawnSync('git',
+        ['diff', '--quiet', '--exit-code', `${SLICE_RANGE[1]}..${SLICE_RANGE[0]}`, '--', rel],
+        { cwd: ROOT, encoding: 'utf8' });
+    if (r.error) return null; // 非 git 工作树
+    return r.status === 0;
+}
+
 /** `git diff` 中被删除的行（去掉 diff 自身的 `---` 标记行）。 */
 function gitRemovedLines(rel) {
     const r = spawnSync('git', ['diff', '--', rel], { cwd: ROOT, encoding: 'utf8' });
+    if (r.error) return [];
+    return (r.stdout || '').split('\n').filter((l) => l.startsWith('-') && !l.startsWith('---'));
+}
+
+/** The removed lines across the slice's own commit range. */
+function gitSliceRemovedLines(rel) {
+    const r = spawnSync('git',
+        ['diff', `${SLICE_RANGE[1]}..${SLICE_RANGE[0]}`, '--', rel],
+        { cwd: ROOT, encoding: 'utf8' });
     if (r.error) return [];
     return (r.stdout || '').split('\n').filter((l) => l.startsWith('-') && !l.startsWith('---'));
 }
@@ -211,7 +241,7 @@ test('判据 5：engine_impl.hpp 里 5 个传输成员仍在，声明未被 diff
         assert.match(impl, re, `Impl 里必须仍声明该成员（${re}）`);
     }
     // 声明一行都没被删（允许的只是压缩注释）。
-    const removed = gitRemovedLines('src/engine/src/engine_impl.hpp');
+    const removed = gitSliceRemovedLines('src/engine/src/engine_impl.hpp');
     for (const re of IMPL_TRANSPORT_MEMBERS) {
         const hit = removed.find((l) => re.test(l));
         assert.equal(hit, undefined,
@@ -221,9 +251,10 @@ test('判据 5：engine_impl.hpp 里 5 个传输成员仍在，声明未被 diff
 
 test('判据 6/7：8 个只读传输 TU + engine_transport.cpp 的 diff 全部为空', () => {
     for (const rel of READONLY_TRANSPORT_TUS) {
-        const clean = gitDiffQuiet(rel);
+        const clean = gitSliceDiffQuiet(rel);
         if (clean === null) continue; // 非 git 工作树
-        assert.ok(clean, `${rel} 的 git diff 必须为空（状态不搬家，一行不改）`);
+        assert.ok(clean,
+            `${rel} 在本片（A4b1）的提交区间内 diff 必须为空（状态不搬家，一行不改）`);
     }
 });
 
@@ -260,9 +291,10 @@ test('判据 8：单测注入 5 个状态对象、覆盖全部公开方法 + 5 �
 });
 
 test('判据 9：src/engine/src/engine.cpp 的 diff 为空（本片未改它）', () => {
-    const clean = gitDiffQuiet('src/engine/src/engine.cpp');
+    const clean = gitSliceDiffQuiet('src/engine/src/engine.cpp');
     if (clean === null) return; // 非 git 工作树
-    assert.ok(clean, 'src/engine/src/engine.cpp 的 git diff 必须为空');
+    assert.ok(clean,
+        'src/engine/src/engine.cpp 在本片（A4b1）的提交区间内 diff 必须为空');
 });
 
 // ---------------------------------------------------------------------------

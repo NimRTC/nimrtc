@@ -74,7 +74,7 @@ constexpr std::size_t kMasterKeyLen = 16;
 /// makes the GCM nonce a plain XOR with the packet index.
 constexpr std::size_t kMasterSaltLen = 12;
 
-/// The session salt length (96 bit) �?the salt is derived from the
+/// The session salt length (96 bit) — the salt is derived from the
 /// master salt, and GCM needs it to be exactly the nonce length.
 constexpr std::size_t kSessionSaltLen = 12;
 
@@ -89,7 +89,7 @@ constexpr std::size_t kKeyIdLen = 7;
 constexpr std::size_t kTagLen = 16;
 
 /// The SRTCP index trailer length (RFC 3711 §3.4): a 31-bit index plus
-/// the E bit �?exactly 4 octets.
+/// the E bit — exactly 4 octets.
 constexpr std::size_t kSrtcpIndexTrailerLen = 4;
 
 /// The SRTCP encryption flag lives in the top bit of the trailer's
@@ -158,9 +158,9 @@ std::uint32_t read_be32(const std::uint8_t* in) noexcept {
  *
  * @note **Do not** "left-align" the master salt inside the block (i.e.
  *       put the salt at IV[0..11] and the label at IV[5]).  That is what
- *       libsrtp does for its AES-GCM profile �?it pads the 12-octet salt
+ *       libsrtp does for its AES-GCM profile — it pads the 12-octet salt
  *       on the *right* to reach the legacy 14-octet KDF salt length
- *       before deriving �?and it is a known interoperability hazard
+ *       before deriving — and it is a known interoperability hazard
  *       (cisco/libsrtp#179 / #184).  Our profile is NimRTC-private
  *       (ADR-081 "Alternatives Considered" C), so no third-party
  *       implementation constrains us; but we follow the RFC's
@@ -181,7 +181,7 @@ void impl_prf_iv(const std::uint8_t* master_salt,
     // r is always zero and the derivation happens exactly once).
     x[16 - kKeyIdLen] ^= label;
 
-    // IV = x * 2^16 �?the low 16 bits are always zero.
+    // IV = x * 2^16 — the low 16 bits are always zero.
     for (std::size_t i = 0; i < 14; ++i) {
         out[i] = x[i + 2];
     }
@@ -324,7 +324,7 @@ constexpr std::size_t kRtpHeaderLen = 12;
  *        header extension.
  *
  * RFC 7714 §8.2: the associated data for the AEAD SRTP profile is the
- * whole RTP header �?version, padding/extension flags, CSRC count,
+ * whole RTP header — version, padding/extension flags, CSRC count,
  * marker, payload type, sequence number, timestamp, SSRC, the CSRC
  * identifiers, **and the optional RTP extension**.
  *
@@ -429,7 +429,7 @@ core::Result<void> Sm4GcmBackend::install(
     // The salt length is checked, not silently accepted: the GCM nonce
     // is a 12-octet XOR of the session salt with the packet index, so a
     // 14-octet salt (the AES-CM layout) cannot be used here.  Accepting
-    // it would mean truncating or re-interpreting it �?i.e. using a
+    // it would mean truncating or re-interpreting it — i.e. using a
     // different salt than the peer derived.
     if (master_salt.size() != kMasterSaltLen) {
         return core::Result<void>::fail(
@@ -443,7 +443,7 @@ core::Result<void> Sm4GcmBackend::install(
     // salt (label 0x02, 12 octets).
     //
     // The authentication key (label 0x01) is NOT derived: GCM carries
-    // its own authentication (RFC 7714 §11 �?an AEAD profile has no
+    // its own authentication (RFC 7714 §11 — an AEAD profile has no
     // separate auth key).
     //
     // The key derivation rate is 0, so `r` is always 0 and the
@@ -549,7 +549,7 @@ core::Result<core::ByteSpan> Sm4GcmBackend::protect_rtp(
     }
 
     // The packet index is the **header's** SEQ plus the rollover
-    // counter (RFC 3711 §3.3.1) �?the RTP layer owns the sequence
+    // counter (RFC 3711 §3.3.1) — the RTP layer owns the sequence
     // number, so the backend must read it rather than keep a parallel
     // counter of its own.  Keeping a separate counter would put the
     // wrong SEQ into the nonce whenever the two disagreed, and the
@@ -639,7 +639,7 @@ core::Result<core::ByteSpan> Sm4GcmBackend::unprotect_rtp(
     const std::uint16_t seq = static_cast<std::uint16_t>(
         (static_cast<std::uint16_t>(in[2]) << 8) | in[3]);
 
-    // The ROC advances when the observed SEQ wraps past 2^16 �?the
+    // The ROC advances when the observed SEQ wraps past 2^16 — the
     // packet index is (ROC || SEQ), so a SEQ that goes backwards
     // relative to the previous one means the sender rolled over.
     // This must happen **before** the nonce is built, and it must only
@@ -670,7 +670,7 @@ core::Result<core::ByteSpan> Sm4GcmBackend::unprotect_rtp(
     gmssl_secure_clear(&key, sizeof(key));
 
     if (rc != 1) {
-        // GCM authentication failed �?the packet was tampered with, or
+        // GCM authentication failed — the packet was tampered with, or
         // the key/salt/index does not match.  Either way the packet
         // must be dropped.
         return core::Result<core::ByteSpan>::fail(
@@ -721,7 +721,7 @@ core::Result<core::ByteSpan> Sm4GcmBackend::protect_rtcp(
     //
     //     [ RTCP header (8) ][ cipher ][ tag ][ E | SRTCP index (4) ]
     //
-    // The tag sits **immediately before** the E bit and the index �?not
+    // The tag sits **immediately before** the E bit and the index — not
     // after them.  (RFC 3711's non-AEAD SRTCP puts the index last
     // because its auth tag is a separate trailer; the AEAD profile
     // folds the tag into the cipher, so the tag comes first.)
@@ -810,7 +810,7 @@ core::Result<core::ByteSpan> Sm4GcmBackend::unprotect_rtcp(
         ssrc_known_ = true;
     }
 
-    // The wire layout is [ header ][ cipher ][ tag ][ E | index ] �?the
+    // The wire layout is [ header ][ cipher ][ tag ][ E | index ] — the
     // index trailer is the LAST 4 octets, and the tag is the 16 octets
     // before it.
     const std::uint8_t* trailer = in + in_len - kSrtcpIndexTrailerLen;
@@ -825,7 +825,7 @@ core::Result<core::ByteSpan> Sm4GcmBackend::unprotect_rtcp(
     // An SRTCP packet with E = 0 is *tagged but not encrypted* (RFC
     // 7714 §9.3): its plaintext is empty and the cipher is nothing but
     // the authentication tag.  This backend always encrypts, so it only
-    // ever produces E = 1 �?but an inbound E = 0 packet must still be
+    // ever produces E = 1 — but an inbound E = 0 packet must still be
     // handled correctly, because its "ciphertext" is empty and the
     // payload length is not implied by the packet size.
     (void)encrypted;

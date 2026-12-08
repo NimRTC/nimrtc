@@ -52,3 +52,33 @@ if(COMMAND gtest_discover_tests)
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
+
+# -----------------------------------------------------------------------------
+# test_vp9_svc — the slice r6-svc-receive-vp9 wire parsing (RFC 9559
+# payload descriptor + SS structure + the spatial-layer dependency
+# closure).  The receive gate in the engine relies on this module owning
+# the authoritative parse; these tests pin the wire bytes the module and
+# the engine's inline SID parse agree on.
+# -----------------------------------------------------------------------------
+add_executable(test_vp9_svc test_vp9_svc.cpp)
+
+set_target_properties(test_vp9_svc PROPERTIES
+    VS_LINK_LIBRARY_DEPENDENCIES TRUE)
+
+nimrtc_apply_options(test_vp9_svc LENIENT)
+
+target_link_libraries(test_vp9_svc PRIVATE
+    nimrtc::vp9
+    nimrtc::core
+    GTest::gtest_main
+    GTest::gtest)
+
+add_test(NAME modules_vp9_tests_test_vp9_svc
+         COMMAND test_vp9_svc)
+set_tests_properties(modules_vp9_tests_test_vp9_svc PROPERTIES TIMEOUT 30)
+
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_vp9_svc
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()

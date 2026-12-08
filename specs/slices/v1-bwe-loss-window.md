@@ -398,6 +398,38 @@ BWE 的丢包事件判定改成：
 `dtls.lock()` 非空）也在这轮里修掉了：DTLS seam 加
 `supports_app_data()`，引擎据此对「扛不住 app data 的后端」明确报错。
 
+### 五之二、能力声明与实现必须同源（这条是实施中踩出来的真缺陷）
+
+上面那条 `supports_app_data()` 的修复**自己带出了第二个缺陷**，而且它比
+第一个更难看见，值得单列：
+
+`supports_app_data()` 的默认值是 `false`，seam 上 `send_app_data()` 的默认值
+是「返回 `kErrNotReady` 的空实现」—— 两个默认值**互相印证**，所以「两个都
+没实现」的后端是一致的。但「**只实现了一个**」的后端不一致，而 C++ 没有
+办法直接问「你是否覆写了某个虚函数」，所以能力声明只能靠人工记得加。
+
+QoE 套件的假 DTLS session 正是这种：它的 `send_app_data` / `take_app_data`
+**一直是真的**（往 bus 上真投递），但它是**在能力查询存在之前**写的，所以
+没有声明。引擎于是判它「扛不住 app data」，拒绝开控制通道，**15 个 QoE
+用例**全红 —— 而且错误信息说的是「这个后端扛不住 app-data 记录」，指的
+却是**完全相反**的事。
+
+两条修法：
+
+1. 假后端声明它有的能力（机械修复，恢复那 15 个用例）。
+2. 声明与实现**必须一起动**，所以 seam 现在两边都问：**覆写了
+   `send_app_data` 却没覆写 `supports_app_data()`** 的后端，是引擎会误判的
+   后端，而树上没有任何东西会这么说，直到某个跑在 app-data 通道上的用例
+   以一个**指错原因**的错误信息变红。现在有一条守卫用例直接说这件事。
+
+守卫用例的**变异验证**：把假后端的声明改成 `false`，**6** 个用例变红（守卫
+本身 + 5 个跑在 G1 通道上的）。改回，12 个全过。
+
+另外，实施时对全树做了同形状的审计（覆写 `send_app_data` 却没声明能力）：
+`src/modules/dtls/**` 与 `tests/**` 现在是一致的。**GMSSL 后端两个都没实现**
+（它没有 `send_app_data`，也没有 `supports_app_data`），所以它**扛不住**
+app data —— 这正是「扛不住就明确报错」这条修复要暴露的情况。
+
 ### 六、变异验证记录（验收标准 13）
 
 每条新用例都做过变异验证 —— 把修复前的实现放回去，对应用例**必须失败**：
@@ -411,6 +443,7 @@ BWE 的丢包事件判定改成：
 | 窗口不右移（滚动去掉） | `NetFeedback.TheWindowRollsAndForgetsOldFeedbacks` |
 | Goog-CC 的 REMB 守卫去掉 `!is_lossy` | `GoogCcBweTest.SustainedLossDoesNotLetTheRembOverrideTheEstimate` |
 | `dtls_can_carry_app_data()` 换回裸 `dtls.lock()` | `EngineControlChannel.ADtlsBackendThatCannotCarryAppDataIsAHardError` |
+| 假后端的 `supports_app_data()` 改成 `false`（声明与实现脱节） | `EngineControlChannel.TheAppDataCapableFakeDeclaresTheCapability` + 5 个跑在 G1 通道上的用例 |
 
 ### 七、验收套件
 

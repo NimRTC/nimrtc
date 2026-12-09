@@ -541,6 +541,53 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **The relayed verdict now follows the transport address, not only the
+  nominated pair's labels, so a caller that sends into the peer's relay
+  reports `relayed=1`.**
+  On the two-machine run (2026-12-09) the callee reported `relayed=1`
+  while the caller reported `relayed=0`, with direct UDP blocked and media
+  flowing both ways through TURN.  `agent_update_selected_path_relayed()`
+  compared the selected entry against the peer's *relay candidates* and
+  our own relay entry; when the peer's checks arrive from the relay's
+  transport address, the offerer records that address as a
+  peer-reflexive candidate, so neither comparison fired.  The scan now
+  also treats the path as relayed when the selected entry sits on the TURN
+  server's address (an IPv4-mapped IPv6 spelling is folded before the
+  comparison), vetoed when the peer listed a host/srflx candidate on that
+  same address so a direct path stays direct.  `TurnTcp.DataPathRelaysOverTcpControlConnection`
+  now asserts `selected_path_is_relayed()` on both agents, so the seam can
+  no longer regress silently.  The two-machine rerun on 2026-12-09
+  confirmed it: both sides of both physical hosts reported `relayed=1`
+  with positive counters and `rc=0`, and Gate B item 3 is closed.
+
+- **The relay-only bridge no longer crashes the callee, because the crash
+  was the bridge's, not the answerer's.**
+  The two-machine run recorded a callee access violation (`0xC0000005`)
+  under an offer filtered down to relay candidates.  Reproduced locally,
+  the fault traced to `bridge_relayonly.py`: after stripping non-relay
+  candidates from an SDP it returned `str` into a binary socket stream,
+  so the forwarding thread raised `TypeError` and died, the callee's
+  signalling was truncated, and the process exited through its error
+  teardown with `0xC0000005`.  The rewrite now returns `bytes` with
+  compact JSON separators (the sample's line parser keys on the exact
+  `"sdp":"` spelling).  With the fix the relay-only flow passed four
+  consecutive local runs with `relayed=1`, positive counters and `rc=0`
+  on **both** sides.
+
+- **`stats()` on a never-opened engine now reads zeros instead of
+  dereferencing an unbound slot.**
+  `AudioPipeline::append_audio_stream_stats()` read the config slot and
+  the bitrate slot directly, but both are bound at `open()` time
+  (`init_audio_modules()`) while `stats()` is callable from the moment
+  the engine exists.  A callee polled for statistics before its offer
+  arrived crashed with `0xC0000005` (`movzx eax, byte ptr [rax+1C0h]`
+  after `[this+0x390]` read the null config pointer).  Both reads are now
+  guarded, the way `ice_state_string()` already guards its transport
+  slot, and `EngineAudioStats.StatsBeforeOpenIsSafe` pins the
+  unopened-engine reading.  The two-machine bundle predates this fix,
+  which is why the crash still reproduced with it; the same binary rebuilt
+  now exits cleanly (`rc=1`, summary all-zero) instead.
+
 - **TURN/TLS SNI now reaches the ICE module, so a relay addressed by IP
   can still be verified by its certificate name.**
   `TurnCredentials::tls_server_name` was documented (ADR-037) but the

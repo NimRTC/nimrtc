@@ -1,7 +1,15 @@
 # Gate B item 3：SDK sample 双机运行
 
-本工具准备双机信令和每侧证据；双机执行结果尚待物理机实跑。
-LAN 直连预检不等于 N6 TLS-only TURN 验收。最终必须两侧都收到音频、视频和控制消息，且 `relayed=1`，并附中继日志证明 TLS-only 部署。
+本工具准备双机信令和每侧证据。LAN 直连预检不等于 N6 TLS-only TURN 验收。
+最终必须两侧都收到音频、视频和控制消息，且 `relayed=1`，并附中继日志证明 TLS-only 部署。
+
+**现场结果（2026-12-09）：** 两台物理机 LAN 通话、TLS-only TURN 分配、直连隔离及双向媒体均已验证；**最终复测（17:15–17:17，bundle7）两侧均为 `relayed=1`、五项计数全正、`rc=0`，Gate B item 3 已通过**。早期出现的 caller `relayed=0`（selected-path relay 判定缺陷）均已定位并修复。callee 的 `0xC0000005` 有两个来源：桥脚本的 bytes/str 缺陷（已修）和引擎在 `open()` 之前读 `stats()` 时的空指针（`AudioPipeline` 的 config/bitrate 槽，已加判空并有回归用例）。详情见[双机执行记录](gate-b-item3-sdk-sample-two-machine-run-2026-12-09.md)，中继日志与分配端口一一对应。
+
+> **口径说明（归档时请保留）：**
+> 1. `relayed=1` 的判定来自本仓库 vendored libjuice 上的补丁 `0004-selected-path-relayed.patch`（新增只读接口 `juice_is_selected_path_relayed`）。截至 2026-12-09 该接口**未提交上游、也未被上游接受**；上游主线上只有内部的 `selected_entry` 状态。换回未打补丁的上游 libjuice，同样的中继场景仍可能报 `relayed=0`。
+> 2. 直连隔离是用防火墙在机器 B 上对机器 A 做 UDP 双向阻断（探针 5 发 0 收，同时中继 `RELAY_OK`）构造的，**不是真实 NAT 穿透拓扑**。若验收方要求真实 NAT，应另跑一次双 NAT 拓扑；这属于口径选择，不是本次证据的缺陷。
+
+> 复测提醒：桥脚本必须转发**完整的** SDP JSON（`filter_line()` 重写后要返回 `bytes`、使用紧凑分隔符）。旧版 `bridge_relayonly.py` 在 relay-only 过滤下会在转发线程里抛 `TypeError`，表现为 callee 侧 `0xC0000005`，会被误读成 answerer 崩溃。
 
 ## 构建与打包（Windows x64）
 

@@ -699,6 +699,56 @@ TEST(TurnTcp, RelayCandidateIsGatheredOverTcp) {
     t.close();
 }
 
+TEST(TurnTcp, RemoteRelayOnlyInstalledBeforeOpenDoesNotWedge) {
+    if (is_wsl2()) GTEST_SKIP() << "WSL2 UDP loopback is unreliable; skipping";
+
+    // The answerer's real open order on the two-machine run: the offer --
+    // which carries the peer's relay candidate -- is installed through
+    // set_remote_description() *before* open() starts gathering, so
+    // libjuice parses a relay candidate while its own TURN entry does not
+    // exist yet.  This is the shape that crashed the callee with
+    // 0xC0000005 when the bridge filtered the offer down to relay
+    // candidates only.
+    TurnServerFixture server(true);
+    ASSERT_TRUE(server.ok()) << "the in-tree TURN server did not start";
+
+    IceConfig cfg = make_agent_config();
+    cfg.role = Role::Controlled;
+    cfg.local_ufrag    = "ufragRelayOnlyB000";
+    cfg.local_password = "pwdRelayOnlyB00000000000000";
+    IceTransport t{cfg};
+    TurnServer ts;
+    ts.host = "127.0.0.1";
+    ts.port = server.tcp_port();
+    ts.username = kTurnUser;
+    ts.password = kTurnPass;
+    ts.transport = TurnTransport::Tcp;
+    t.add_turn_server(ts);
+
+    // A relay candidate naming a different allocation, offered before our
+    // own agent has gathered anything.
+    const std::string offer =
+        "a=ice-ufrag:ufragPeerRelayOnly\r\n"
+        "a=ice-pwd:pwdPeerRelayOnly000000000000\r\n"
+        "a=candidate:1 1 UDP 16777215 127.0.0.1 61000 typ relay raddr 0.0.0.0 rport 0\r\n";
+    EXPECT_EQ(t.set_remote_description(offer), nimrtc::plugins::kOk);
+
+    // Reaching here at all is most of the assertion; the process used to
+    // die inside the remote-description install.
+    EXPECT_NE(t.open(), 0xFFFFFFFFu) << "open() crashed instead of returning";
+
+    // Then the trickle of the peer's relay candidate, which is the other
+    // half of the filtered bridge's traffic.
+    const std::string trickle =
+        "candidate:2 1 UDP 16777215 127.0.0.1 61001 typ relay raddr 0.0.0.0 rport 0";
+    (void)t.add_remote_candidate(trickle);
+
+    // The transport is still usable: the stats seam and teardown answer
+    // normally.
+    (void)t.selected_path_is_relayed();
+    t.close();
+}
+
 TEST(TurnTcp, UnreachableTcpTurnServerProducesNoRelayCandidate) {
     if (is_wsl2()) GTEST_SKIP() << "WSL2 UDP loopback is unreliable; skipping";
 
@@ -928,6 +978,17 @@ TEST(TurnTcp, DataPathRelaysOverTcpControlConnection) {
         << "B's selected local candidate is not the relayed one";
     EXPECT_EQ(sel_b_remote->type, CandidateType::Relay)
         << "B's selected remote candidate is not the relayed one";
+
+    // The *seam* every host reads (Stats::transport.relayed) is a separate
+    // answer from the pair's types: it asks the entry that carries the
+    // traffic.  A pair whose two ends read "relay" here still has to
+    // produce `true`, otherwise the host reports relayed=0 on a path that
+    // is unambiguously relayed -- and a gate that requires relayed=1 can
+    // never be satisfied.
+    EXPECT_TRUE(a.selected_path_is_relayed())
+        << "A carries its data over the relay but reports relayed=false";
+    EXPECT_TRUE(b.selected_path_is_relayed())
+        << "B carries its data over the relay but reports relayed=false";
 
     // ---- A → B -------------------------------------------------------------
     const std::string payload = "ping-over-turn-tcp";

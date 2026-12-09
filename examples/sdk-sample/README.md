@@ -38,6 +38,25 @@ build/sdk-sample/Debug/sdk-sample.exe --role callee --turn-host 127.0.0.1 \
 - 信令服务：`examples/remote-desktop/signalling.py`（样例只写客户端）。
 - 引擎的公开面：`set_on_call_state`（D7）、`set_on_control_message`、`set_on_ice_recovery`（N8）、`EngineConfig::turn_credentials`（N7）。
 
+## 双机（局域网）跑
+
+样例也可在两台物理机上跑一遍，这正是 Gate B item 3 的归档证据。两个命令行的差别只有角色、绑定地址和桥的模式：
+
+```bash
+# 机器 A（先起，监听信令）
+python sdk_sample_bridge.py --mode listen --host 192.168.1.10 --port 9000 \
+  --role caller --exe ./sdk-sample.exe --bind-address 192.168.1.10 --out ./runs/lan-caller
+# 机器 B
+python sdk_sample_bridge.py --mode connect --host 192.168.1.10 --port 9000 \
+  --role callee --exe ./sdk-sample.exe --bind-address 192.168.1.11 --out ./runs/lan-callee
+```
+
+`--bind-address`（别名 `--bind`）让 ICE 绑到本机的局域网地址，而不是 `127.0.0.1`。桥不过滤候选，逐字转发；中继验收由 `--require-relay` 判定，它检查最终选中的路径是否中继，**不**强制选择中继 —— 同一局域网通常优先直连，要做到中继验收必须隔离两机之间的直连媒体流量。`--turn-sni` 让 `--turn-host` 用局域网 IP 连接、同时按证书的 DNS SAN 校验。
+
+打包与分发的完整步骤、以及两侧证据的归档格式，见
+`docs/evidence/gate-b-item3-sdk-sample-two-machine.md`；打包用
+`python tools/package_sdk_sample.py --binary-dir build/sdk-sample/Debug --out build/sdk-lan-bundle`。
+
 ## 行数预算
 
 预算 **200** 非注释行，10% 漂移余量（上限 220）。每次 CI 用 `tools/check_sample_line_budget.py` 重新量；量的是 `examples/sdk-sample/` 下**全部** `.cpp` / `.hpp`。涨过 200 会打警告，涨过 220 会红。预算声明在 `sample_line_budget.json`。

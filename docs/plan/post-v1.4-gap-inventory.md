@@ -59,9 +59,9 @@
 >    `EngineConfig` 里也没有 `audio_source_name` / `audio_sink_name`。
 >    v1.4 的 D1「引擎运行设备层」会动这块，所以 §1 里的项和 v1.4 D1 有交叠——
 >    区别是本文记的是 **D1 之外的**部分（引擎之外的接线缺口）。
-> 2. **引擎的行为拆分还有四项没做**（§5.1）——`VideoPipeline` / `AudioPipeline` /
->    `RtcpProcessor` / `TransportManager` 四个协作类仍未开始，
->    行为仍然散在 19 个 `engine_*.cpp` 里。
+> 2. **引擎的四项行为拆分已完成**（§5.1，2026-12-09 勘误）——`VideoPipeline` /
+>    `AudioPipeline` / `RtcpProcessor` / `TransportManager` 均已落地。
+>    下文的历史排期不再代表当前待办；交付证据以 `release-status-v1.4.md` 的 Gate A 为准。
 >
 > 补充一条**容易被漏掉的前置**：音频后端**没有 `PluginRegistry` 槽位**
 > （§1.2.6）。`core::PluginRegistry` 有 `register_video_source` /
@@ -432,9 +432,15 @@ README 明确：
 
 **级别**：中（技术债，非功能缺失）
 
-### 5.1 D1 引擎拆分：状态已完成，行为未开始
+### 5.1 D1 引擎拆分：状态与四项行为拆分均已完成
 
-`docs/plan/architecture-remediation-plan.md` §4.3 的原话：
+**2026-12-09 复核**：四个协作类已落地，实现分别位于
+`src/engine/src/video_pipeline.cpp`、`audio_pipeline.cpp`、`rtcp_processor.cpp`
+和 `transport_manager.cpp`。A1–A4 的交付已计入关闭的 Gate A，
+证据见 `docs/plan/release-status-v1.4.md`。本节以下引用及 §5.2 的排期表
+保留为历史背景，不再表示未完成工作。
+
+`docs/plan/architecture-remediation-plan.md` §4.3 的历史原话：
 
 > `VideoPipeline` / `AudioPipeline` / `RtpPacketizer` / `RtcpProcessor` /
 > `TransportManager` 这几个类**没有**引入。

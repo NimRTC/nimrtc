@@ -3,7 +3,7 @@
 **状态**：✅ 已裁决 — **不合并**（内容已在 main；分支只作追溯锚点）
 **日期**：2026-12-08
 **相关**：`docs/plan/handoff-v1-v5-version-branches.md`、ADR-056（版本分支 = 追溯锚点，
-ADR 文本在 zelto 仓 `D:\MyOpen\Zelto\docs\adr\`）、ADR-025（SDP/RTP 不可插拔）、PR #80（移除 vendored usrsctp）、PR #91 / #102（v1–v5 产物 squash 进 main）
+ADR 文本在 zelto 仓 `D:\MyOpen\Zelto\docs\adr-056-version-level-branches.md`）、
 
 ## 一句话结论
 
@@ -18,11 +18,11 @@ ADR 文本在 zelto 仓 `D:\MyOpen\Zelto\docs\adr\`）、ADR-025（SDP/RTP 不�
 
 | 分支 | tip 日期 | 相对 main 领先的 commit | 分支独有文件（main 没有） |
 |---|---|---|---|
-| `version/v1` | 2026-11-14 | 77 | 280 |
-| `version/v2` | 2026-11-14 | 82（**含 v1 全部**，`v1` 是 `v2` 的祖先） | 280 |
-| `version/v5` | 2026-11-18 | 1 | 4 |
+| `version/v1` | 2026-11-14 | 77 | 283 |
+| `version/v2` | 2026-11-14 | 82（**含 v1 全部**，`v1` 是 `v2` 的祖先） | 283 |
+| `version/v5` | 2026-11-18 | 2 | 7 |
 
-对 `v1`/`v2` 的 280 个「分支独有文件」逐个核对：
+对 `v1`/`v2` 的 283 个「分支独有文件」逐个核对：
 
 - **269 个** = `src/third_party/usrsctp/**` — 已被 **PR #80**（`refactor(sctp): remove the
   vendored usrsctp stack`，plan E7）**刻意删除**。删除理由（该 PR 正文）是「SCTP 数据面
@@ -71,10 +71,10 @@ ADR 文本在 zelto 仓 `D:\MyOpen\Zelto\docs\adr\`）、ADR-025（SDP/RTP 不�
 
 在隔离 worktree（`build/_wt_v2`，基于 `origin/main`）实测 `git merge origin/version/v2 --no-commit`：
 **159 个冲突文件**。逐类拆解：
-
+- **架构回退**：src/modules/nvcodec/hw_composite_codec.hpp → main 已按 ADR-025 迁到
 - **架构回退**：`src/modules/nvcodec/hw_composite_codec.hpp` → main 已按 ADR-025 迁到
-  `src/plugins/include/nimrtc/plugins/hw_composite_codec.hpp`（nvcodec 模块整目录已从 main 消失，
-  职责并入 `src/plugins`）。合并会把已完成的「模块 → 插件 seam」重构**撤回**。
+`src/plugins/include/nimrtc/plugins/hw_composite_codec.hpp`（`hw_composite_codec` 这一部分已并入 `src/plugins`）。合并会把已完成的「模块 → 插件 seam」重构**撤回**。
+  （`src/modules/nvcodec/` 目录本身仍在 main 里，19 个文件；消失的只是 `hw_composite_codec`。）
 - **已删除的能力复活**：`src/engine/src/engine_rtcp_xr.cpp`、`video_sync_controller.cpp`
   → 会在 main 的 `src/modules/rtp/` + `src/modules/video_sync/` 之上**再加一层重复实现**。
 - **死重复活**：整个 `src/third_party/usrsctp/`（269 文件，~5.5 MB）+ `nimrtc_vendor_usrsctp` target。
@@ -119,6 +119,6 @@ git show f2b22d73 --stat
 ## 相关
 
 - `docs/plan/handoff-v1-v5-version-branches.md` —— 推送 5 个版本分支的原始执行记录（含「不 rebase」决定）
-- `docs/adr/ADR-056-*` —— 版本分支/tag 作为追溯锚点
+- docs/adr-056-version-level-branches.md（zelto 仓 D:\MyOpen\Zelto\docs\）—— 版本分支/tag 作为追溯锚点
 - `docs/adr/ADR-025-sdp-rtp-not-pluggable.md` —— 引擎层级的例外清单（`hw_composite_codec` 迁到 `plugins` 的依据）
 - `docs/adr/ADR-076-writeset-slice-boundary.md`、`ADR-085-writeset-session-isolation.md` —— v5 写集判据（main 已远超 v5）

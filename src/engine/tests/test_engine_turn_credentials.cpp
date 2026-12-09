@@ -431,6 +431,7 @@ public:
         bool with_transport = false;
         bool verify_peer = true;  // the inherited seam knob, recorded on each call
         std::string ca_file;
+        std::string server_name;
     };
 
     const char* name() const noexcept override { return "test-turn-ice"; }
@@ -497,6 +498,7 @@ public:
         // as the engine configured them.
         c.verify_peer = turn_tls_verify_peer_;
         c.ca_file = turn_tls_ca_file_;
+        c.server_name = turn_tls_server_name_;
         turn_calls_.push_back(std::move(c));
     }
 
@@ -855,6 +857,7 @@ TEST_F(EngineTurnCredentialsLive, TrustKnobsReachPluginSeamAndVerificationFact) 
     ctl.creds.username = "user";
     ctl.creds.password = "pass";
     ctl.creds.transport = np::TurnTransport::Tls;
+    ctl.creds.tls_server_name = "relay.example.com";
     ctl.creds.turn_tls_verify_peer = false;
     ctl.creds.turn_tls_ca_file = "relay-anchor.pem";
 
@@ -874,6 +877,8 @@ TEST_F(EngineTurnCredentialsLive, TrustKnobsReachPluginSeamAndVerificationFact) 
         << "verify_peer=false must reach the plugin seam (判据 8)";
     EXPECT_EQ(calls[0].ca_file, "relay-anchor.pem")
         << "ca_file must reach the plugin seam (判据 7)";
+    EXPECT_EQ(calls[0].server_name, "relay.example.com")
+        << "SNI must reach the plugin seam";
 
     // verify_peer=false ignores the ca_file (spec §设计 一) — a bogus path
     // must not surface an error, and the fact must say "unverified"

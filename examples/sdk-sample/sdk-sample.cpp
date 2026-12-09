@@ -30,7 +30,7 @@ namespace {
 
 struct Turn {
     const char* host = nullptr; std::uint16_t port = 3478;
-    std::string user, pass, ca_file;
+    std::string user, pass, ca_file, sni;
     bool no_verify = false;
 };
 
@@ -47,7 +47,7 @@ bool provide_turn(void* ctx, nimrtc::engine::TurnCredentials* out) noexcept {
     if (!t->host || !*t->host) return false;
     out->host = t->host; out->port = t->port; out->username = t->user;
     out->password = t->pass; out->transport = nimrtc::plugins::TurnTransport::Tls;
-    out->turn_tls_verify_peer = !t->no_verify; out->turn_tls_ca_file = t->ca_file;
+    out->turn_tls_verify_peer = !t->no_verify; out->turn_tls_ca_file = t->ca_file; out->tls_server_name = t->sni;
     return true;
 }
 
@@ -176,22 +176,24 @@ void tick_loop(App& a, int sec) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    Turn turn;
+    Turn turn; std::string bind_address = "127.0.0.1";
     bool callee = false;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
-        if (!std::strncmp(a, "--turn-", 7) && i + 1 < argc) {
+        if (!std::strcmp(a, "--turn-no-verify")) turn.no_verify = true;
+        else if (!std::strncmp(a, "--turn-", 7) && i + 1 < argc) {
             if (!std::strcmp(a + 7, "host")) turn.host = argv[++i];
             else if (!std::strcmp(a + 7, "port")) turn.port = (std::uint16_t)std::atoi(argv[++i]);
             else if (!std::strcmp(a + 7, "user")) turn.user = argv[++i];
             else if (!std::strcmp(a + 7, "pass")) turn.pass = argv[++i];
             else if (!std::strcmp(a + 7, "ca")) turn.ca_file = argv[++i];
-        } else if (!std::strcmp(a, "--turn-no-verify")) turn.no_verify = true;
+            else if (!std::strcmp(a + 7, "sni")) turn.sni = argv[++i];
+        } else if ((!std::strcmp(a, "--bind-address") || !std::strcmp(a, "--bind")) && i + 1 < argc) bind_address = argv[++i];
         else if (!std::strcmp(a, "--role") && i + 1 < argc) callee = !std::strcmp(argv[++i], "callee");
     }
 
     nimrtc::engine::EngineConfig cfg;
-    cfg.local_bind_address = "127.0.0.1"; cfg.connectivity_profile = "auto";
+    cfg.local_bind_address = bind_address; cfg.connectivity_profile = "auto";
     cfg.ice_recovery_policy = "auto"; cfg.control_channel_name = "control-channel";
     cfg.turn_credentials = &provide_turn; cfg.turn_credentials_ctx = &turn;
     cfg.video_source_name = "memory"; cfg.video_sink_name = "headless"; cfg.video_codec_name = "h264";

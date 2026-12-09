@@ -320,6 +320,24 @@ python tools/fetch_soak_evidence.py --days 21      # fold the CI half in
 python tools/fetch_soak_evidence.py --self-test
 ```
 
+## The two-machine SDK sample run (Gate B item 3)
+
+| Script | Purpose |
+|--------|---------|
+| `sdk_sample_bridge.py` | One TCP NDJSON bridge per LAN host: `--mode listen` accepts one peer, `--mode connect` dials it, and each side runs its own `sdk-sample.exe` as a child in the executable's directory. Python 3.10+ standard library only (the remote host needs no packages). Forwards every signalling line **verbatim** — no candidate filtering — and writes `child.stdout.log`, `peer.stdout.log`, `child.stderr.log` and `evidence.json` into a new `--out` directory. Exit 0 requires the child to exit 0, the summary to report `rc=0` with all five counters positive, and (with `--require-relay`) `relayed=1`. |
+| `package_sdk_sample.py` | Assembling step for the run: copies the built `sdk-sample.exe`, its runtime DLLs, `certs/` and the bridge into a new output directory and writes `bundle.json` (per-file SHA-256, platform, prerequisites, certificate scope). It refuses an existing output directory so a failed run's evidence is never overwritten. |
+
+```
+python tools/sdk_sample_bridge.py --mode listen --host 192.168.1.10 --port 9000 \
+  --role caller --exe ./sdk-sample.exe --bind-address 192.168.1.10 --out ./runs/lan-caller
+python tools/package_sdk_sample.py --binary-dir build/sdk-sample/Debug --out build/sdk-lan-bundle
+```
+
+A green bridge run is **per host**, not a verdict: the acceptance claim is
+the TLS-only relay path (`relayed=1` on both physical machines, with the
+relay's TLS log for the same window), and the operating procedure is
+`docs/evidence/gate-b-item3-sdk-sample-two-machine.md`.
+
 ## Scripts planned
 
 | Script | Phase | Purpose |

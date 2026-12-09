@@ -20,3 +20,28 @@ if(MSVC)
   set_property(TARGET sdk-sample PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
   target_compile_options(sdk-sample PRIVATE /utf-8)
 endif()
+
+# Stage runtime files from the installed SDK, so the host runs without PATH
+# pointing into the source/build tree. Certificates may be supplied separately
+# by a consumer of the standalone sample.
+get_filename_component(_sdk_prefix "${NimRTC_DIR}/../../.." ABSOLUTE)
+set(NIMRTC_SAMPLE_CERT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/wolfssl_dtls/certs"
+    CACHE PATH "Directory containing the sample DTLS certificate and key")
+if(WIN32)
+  file(GLOB _sdk_runtime_dlls CONFIGURE_DEPENDS "${_sdk_prefix}/bin/*.dll")
+  foreach(_dll IN LISTS _sdk_runtime_dlls)
+    add_custom_command(TARGET sdk-sample POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:sdk-sample>"
+      VERBATIM)
+  endforeach()
+endif()
+foreach(_cert server-ecc.pem ecc-key.pem)
+  if(NOT EXISTS "${NIMRTC_SAMPLE_CERT_DIR}/${_cert}")
+    message(FATAL_ERROR "Missing ${_cert}; set NIMRTC_SAMPLE_CERT_DIR to a generated DTLS certificate directory")
+  endif()
+  add_custom_command(TARGET sdk-sample POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:sdk-sample>/certs"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NIMRTC_SAMPLE_CERT_DIR}/${_cert}"
+            "$<TARGET_FILE_DIR:sdk-sample>/certs/${_cert}"
+    VERBATIM)
+endforeach()

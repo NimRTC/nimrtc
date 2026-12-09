@@ -44,6 +44,29 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **The SDK sample can be run across two LAN hosts from a standalone
+  bundle (`Gate B` item 3 preparation).**  The sample is unchanged in
+  scope -- still 199 non-comment lines against the 200 budget -- and
+  gained only the things a two-machine run needs: `--bind-address`
+  (alias `--bind`) so ICE binds the host's LAN address instead of
+  `127.0.0.1`, and `--turn-sni` so the certificate name can differ from
+  the relay address the sample connects to.  Its build now stages the
+  `msquic.dll` runtime from the install tree and the DTLS test identity
+  (`certs/server-ecc.pem`, `certs/ecc-key.pem`) next to the executable,
+  so a copied-out `sdk-sample.exe` no longer dies with `0xC0000135` or a
+  missing-certificate error; the certificate source directory is
+  overridable with `NIMRTC_SAMPLE_CERT_DIR`.  Two tools support the run:
+  `tools/sdk_sample_bridge.py` is a dependency-free TCP NDJSON bridge
+  (one listener, one connector, each host runs its own sample as a child
+  in the executable's directory) that forwards candidates verbatim,
+  records per-host evidence and refuses `--require-relay` runs whose
+  selected path is not relayed, and `tools/package_sdk_sample.py`
+  assembles the exe, the DLLs, the certs and the bridge into one zip with
+  a SHA-256 manifest.  The operating procedure and the evidence format
+  are `docs/evidence/gate-b-item3-sdk-sample-two-machine.md`; the LAN
+  direct path is a pre-check, not the acceptance leg -- the leg is
+  TLS-only TURN with `relayed=1` on two physical hosts.
+
 - **丢包率改在**观测窗口**上测量，并做指数平滑（v1-bwe-loss-window）。**
   `plugins::NetFeedbackConfig` 新增两个字段：`loss_observation_window`
   （默认 500 ms = RFC 8698 §5.1.2 的 `LOGWIN`）与 `loss_smoothing_alpha`
@@ -517,6 +540,72 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   零代码 / 零构建改动，不改写任何既有计划的 DoD。
 
 ### Fixed
+
+- **The relayed verdict now follows the transport address, not only the
+  nominated pair's labels, so a caller that sends into the peer's relay
+  reports `relayed=1`.**
+  On the two-machine run (2026-12-09) the callee reported `relayed=1`
+  while the caller reported `relayed=0`, with direct UDP blocked and media
+  flowing both ways through TURN.  `agent_update_selected_path_relayed()`
+  compared the selected entry against the peer's *relay candidates* and
+  our own relay entry; when the peer's checks arrive from the relay's
+  transport address, the offerer records that address as a
+  peer-reflexive candidate, so neither comparison fired.  The scan now
+  also treats the path as relayed when the selected entry sits on the TURN
+  server's address (an IPv4-mapped IPv6 spelling is folded before the
+  comparison), vetoed when the peer listed a host/srflx candidate on that
+  same address so a direct path stays direct.  `TurnTcp.DataPathRelaysOverTcpControlConnection`
+  now asserts `selected_path_is_relayed()` on both agents, so the seam can
+  no longer regress silently.  The two-machine rerun on 2026-12-09
+  confirmed it: both sides of both physical hosts reported `relayed=1`
+  with positive counters and `rc=0`, and Gate B item 3 is closed.
+
+- **The relay-only bridge no longer crashes the callee, because the crash
+  was the bridge's, not the answerer's.**
+  The two-machine run recorded a callee access violation (`0xC0000005`)
+  under an offer filtered down to relay candidates.  Reproduced locally,
+  the fault traced to `bridge_relayonly.py`: after stripping non-relay
+  candidates from an SDP it returned `str` into a binary socket stream,
+  so the forwarding thread raised `TypeError` and died, the callee's
+  signalling was truncated, and the process exited through its error
+  teardown with `0xC0000005`.  The rewrite now returns `bytes` with
+  compact JSON separators (the sample's line parser keys on the exact
+  `"sdp":"` spelling).  With the fix the relay-only flow passed four
+  consecutive local runs with `relayed=1`, positive counters and `rc=0`
+  on **both** sides.
+
+- **`stats()` on a never-opened engine now reads zeros instead of
+  dereferencing an unbound slot.**
+  `AudioPipeline::append_audio_stream_stats()` read the config slot and
+  the bitrate slot directly, but both are bound at `open()` time
+  (`init_audio_modules()`) while `stats()` is callable from the moment
+  the engine exists.  A callee polled for statistics before its offer
+  arrived crashed with `0xC0000005` (`movzx eax, byte ptr [rax+1C0h]`
+  after `[this+0x390]` read the null config pointer).  Both reads are now
+  guarded, the way `ice_state_string()` already guards its transport
+  slot, and `EngineAudioStats.StatsBeforeOpenIsSafe` pins the
+  unopened-engine reading.  The two-machine bundle predates this fix,
+  which is why the crash still reproduced with it; the same binary rebuilt
+  now exits cleanly (`rc=1`, summary all-zero) instead.
+
+- **TURN/TLS SNI now reaches the ICE module, so a relay addressed by IP
+  can still be verified by its certificate name.**
+  `TurnCredentials::tls_server_name` was documented (ADR-037) but the
+  engine dropped it at the plugin seam: the 7-argument
+  `add_turn_server_with_transport()` carried only the verify flag and the
+  CA file, so the ICE module copied `IceConfig::turn_tls_*` and left
+  `TurnServer::tls_server_name` empty.  Connecting to a relay by its LAN
+  IP address then failed in wolfSSL with `peer ip address mismatch
+  (-325)` even though the certificate was trusted, and the only way out
+  was `--turn-no-verify` -- i.e. giving up the guarantee the knob exists
+  to provide.  The seam gained a **non-virtual** adapter,
+  `add_turn_server_with_tls_policy()`, which stores the name before
+  delegating to the existing overload; the frozen plugin vtable is
+  untouched (ADR-015), an out-of-tree implementer that overrides the
+  5-argument form keeps working, and `IceTransport` copies the name into
+  the server it just appended.  The engine calls the adapter, and the
+  engine credentials test now asserts the name reaches the seam
+  alongside the two trust knobs.
 
 - **The installed bundle's Apple link line now carries the frameworks the
   vendored archives reference, and a checker proves it.**

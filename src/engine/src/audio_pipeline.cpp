@@ -1114,22 +1114,33 @@ void AudioPipeline::append_audio_stream_stats(
     // The flat `Stats::audio_*` fields describe this same track, so the
     // entry carries the same numbers.  A host that never touches the
     // list sees exactly what it saw before.
+    //
+    // `config_` and `bitrate_current_` are bound at open() time
+    // (`init_audio_modules()`), while `stats()` is callable from the
+    // moment the engine exists.  A host that polls a never-opened
+    // engine -- the callee before its offer arrives -- must read zeros,
+    // not dereference an unbound pointer (0xC0000005 at offset 0x1C0).
     {
         AudioStreamStats s;
         s.stream_id   = std::string(detail::kDefaultAudioStreamId);
         s.ssrc        = state_.audio_ssrc;
+        const std::uint8_t configured_pt =
+            config_ != nullptr ? config_->audio_codec.payload_type : 0;
         s.payload_type = state_.negotiated_audio_pt != 0
                              ? state_.negotiated_audio_pt
-                             : config_->audio_codec.payload_type;
-        s.codec_name  = config_->audio_codec.encoding;
-        s.clock_rate_hz = config_->audio_codec.clock_rate;
-        s.channels    = config_->audio_codec.channels;
-        s.frame_duration_ms = config_->audio_ptime_ms;
+                             : configured_pt;
+        if (config_ != nullptr) {
+            s.codec_name  = config_->audio_codec.encoding;
+            s.clock_rate_hz = config_->audio_codec.clock_rate;
+            s.channels    = config_->audio_codec.channels;
+            s.frame_duration_ms = config_->audio_ptime_ms;
+        }
 
         s.bitrate_bps = average_audio_bitrate_bps(
             state_.audio_bytes_sent, elapsed_us);
         s.encoder_bitrate_bps =
-            static_cast<std::uint32_t>(*bitrate_current_ > 0
+            static_cast<std::uint32_t>(bitrate_current_ != nullptr &&
+                                               *bitrate_current_ > 0
                                            ? *bitrate_current_
                                            : 0);
 

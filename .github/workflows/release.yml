@@ -283,7 +283,7 @@ jobs:
           # is judged by the rule it replaced.
           python3 tools/run_soak.py \
             --summary --require \
-            --cut-date "$(git show -s --format=%cs "$tag")" \
+            --cut-date "$(git show -s --format=%cs "$tag^{commit}")" \
             --expect-ref "" \
             --expect-ancestor-of "$tag" \
             --max-window-age-days "$max_age" \

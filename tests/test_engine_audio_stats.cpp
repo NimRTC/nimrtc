@@ -331,6 +331,25 @@ TEST_F(EngineAudioStats, FreshEngineReportsZeroAudioCounters) {
     engine.close();
 }
 
+TEST_F(EngineAudioStats, StatsBeforeOpenIsSafe) {
+    // A callee polls stats() in its tick loop from the moment the engine is
+    // constructed, and only opens when the offer arrives.  Before the fix
+    // this faulted (0xC0000005) inside the audio per-stream projection: the
+    // audio play's config pointer is bound at open() time and was
+    // dereferenced unconditionally at offset 0x1C0.
+    EngineConfig cfg = make_config();
+    NimRTCEngine engine(cfg);
+
+    const auto s = engine.stats();
+    EXPECT_EQ(s.audio_frames_sent, 0u);
+
+    // pre_open() binds the modules but does not open the transport; the
+    // projection must stay safe there too.
+    ASSERT_EQ(engine.pre_open(), 0u);
+    const auto pre = engine.stats();
+    EXPECT_EQ(pre.audio_streams.size(), 1u);
+}
+
 TEST_F(EngineAudioStats, InboundAudioMovesTheReceiveCounters) {
     EngineConfig cfg = make_config();
     NimRTCEngine engine(cfg);

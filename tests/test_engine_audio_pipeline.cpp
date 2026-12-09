@@ -1470,6 +1470,27 @@ TEST_F(AudioPipelineTest, AppendStatsPublishesTheInboundSourceCounters) {
     EXPECT_EQ(s.bytes_received, 100u);
 }
 
+TEST_F(AudioPipelineTest, AppendStatsBeforeOpenReadsZerosInsteadOfCrashing) {
+    // stats() is a public engine call from construction on, but config_ /
+    // bitrate_current_ are bound at open() time.  A callee that polls
+    // stats() before its offer arrives used to fault (0xC0000005) on the
+    // unbound config_ -- offset 0x1C0 into EngineConfig.
+    AudioPipeline unbound{state_};
+
+    std::vector<nimrtc::engine::AudioStreamStats> out;
+    unbound.append_audio_stream_stats(out);
+
+    ASSERT_EQ(out.size(), 1u);
+    const auto& s = out[0];
+    EXPECT_EQ(s.stream_id, "default");
+    EXPECT_EQ(s.payload_type, 0u);
+    EXPECT_TRUE(s.codec_name.empty());
+    EXPECT_EQ(s.clock_rate_hz, 0u);
+    EXPECT_EQ(s.channels, 0u);
+    EXPECT_EQ(s.frame_duration_ms, 0u);
+    EXPECT_EQ(s.encoder_bitrate_bps, 0u);
+}
+
 // ============================================================================
 // 6. The teardown
 // ============================================================================

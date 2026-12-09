@@ -1106,13 +1106,12 @@ void NimRTCEngine::refresh_turn_credentials() noexcept {
     // after a restart, so the same credentials must not be re-added (spec
     // §二 9).
     if (ice_t_ != nullptr && tc.credentials_changed()) {
-        // v1-turn-tls-trust (ADR-037): the trust policy rides on the
-        // credential set — "换中继就换信任锚" — through the additive 7-arg
-        // plugin overload.  The ICE layer reads the knobs at agent
-        // creation (`create_agent()`), which happens later at open().
-        ice_t_->add_turn_server_with_transport(
+        // TLS identity and trust policy ride together through the
+        // non-virtual adapter and the existing plugin overload. ICE copies
+        // them into the agent config during `create_agent()`.
+        ice_t_->add_turn_server_with_tls_policy(
             out.host, out.port, out.username, out.password, out.transport,
-            out.turn_tls_verify_peer, out.turn_tls_ca_file);
+            out.tls_server_name, out.turn_tls_verify_peer, out.turn_tls_ca_file);
         tc.note_applied();
 
         // Fail loudly, not silently (spec §四 13-15): a trust anchor the

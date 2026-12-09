@@ -518,6 +518,25 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **TURN/TLS SNI now reaches the ICE module, so a relay addressed by IP
+  can still be verified by its certificate name.**
+  `TurnCredentials::tls_server_name` was documented (ADR-037) but the
+  engine dropped it at the plugin seam: the 7-argument
+  `add_turn_server_with_transport()` carried only the verify flag and the
+  CA file, so the ICE module copied `IceConfig::turn_tls_*` and left
+  `TurnServer::tls_server_name` empty.  Connecting to a relay by its LAN
+  IP address then failed in wolfSSL with `peer ip address mismatch
+  (-325)` even though the certificate was trusted, and the only way out
+  was `--turn-no-verify` -- i.e. giving up the guarantee the knob exists
+  to provide.  The seam gained a **non-virtual** adapter,
+  `add_turn_server_with_tls_policy()`, which stores the name before
+  delegating to the existing overload; the frozen plugin vtable is
+  untouched (ADR-015), an out-of-tree implementer that overrides the
+  5-argument form keeps working, and `IceTransport` copies the name into
+  the server it just appended.  The engine calls the adapter, and the
+  engine credentials test now asserts the name reaches the seam
+  alongside the two trust knobs.
+
 - **The installed bundle's Apple link line now carries the frameworks the
   vendored archives reference, and a checker proves it.**
   A static archive keeps the object code but **not** the link

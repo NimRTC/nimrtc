@@ -1217,10 +1217,13 @@ void IceTransport::add_turn_server_with_transport(std::string_view host,
     // the additive 7-argument plugin overload lives in the interface's own
     // members — the concrete class does not override that overload, so this
     // existing seam is where the policy is picked up and copied into the
-    // agent config.  `create_agent()` (called by open() *after* this) reads
-    // these two fields when it builds the TURN/TLS client.
+    // agent config. `create_agent()` reads the TLS policy and server
+    // identity when it builds the TURN/TLS client.
     impl_->config.turn_tls_verify_peer = turn_tls_verify_peer_;
     impl_->config.turn_tls_ca_file = turn_tls_ca_file_;
+    if (!turn_tls_server_name_.empty()) {
+        impl_->config.turn_servers.back().tls_server_name = turn_tls_server_name_;
+    }
 }
 
 bool IceTransport::turn_transport_supported(plugins::TurnTransport transport) const noexcept {

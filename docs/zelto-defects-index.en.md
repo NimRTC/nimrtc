@@ -8,25 +8,21 @@
 > **Nature:** **Tool defects.** Everything below is zelto's own behaviour — not
 > user misuse, and not a spec problem.
 >
-> **Status (re-verified 2026-12-08):**
+> **Status (re-verified 2026-12-09):**
 >
-> - **ZD-066 … ZD-069** (batch one, four defects): the fix for **all four**
->   has landed in the Zelto **working tree**, each with its own regression test
->   (`tests/zd066-*.test.ts` … `tests/zd069-*.test.ts`; 51 assertions, **51/51
->   green** when actually run). But **none of it is committed yet** — the
->   fixes are **on disk, not in any tag or release**. See the last column of
->   the §1 table for the per-defect verdict.
-> - **ZD-075 … ZD-077** (batch two, three defects, new on 2026-12-08):
->   **all three are unfixed.** They were found while running the
->   `v1-bwe-loss-window` slice on `version/v9` through the full
->   freeze → gate → sign → merge pipeline, so each has a **reproducible
->   minimal reproduction**.
-> - **ZD-078** (new on 2026-12-08, one defect): **unfixed.** The cockpit
->   renders the "sent back for rework" to-do as "↻ 续跑" (resume), but the
->   slice **was never stalled** — the button always fails with
->   `is not stalled`, and it is the **opposite** of the command the CLI
->   gives (`zelto run`). Found on the `r6-svc-receive-vp9` re-sign chain
->   (`sign --revise` → `freeze --refreeze`).
+> - **ZD-066 … ZD-069:** committed to upstream `main` in `694f272`,
+>   with additional ZD-068 / ZD-069 work in `752d2cd`.
+> - **ZD-075 … ZD-077:** committed to upstream `main` in `f938491`.
+> - **ZD-078:** the fix is committed to upstream `main` in
+>   [`d52bb80`](https://github.com/NimRTC/zelto/commit/d52bb80), superseding
+>   development-worktree commit `03dfd9a` as the upstream reference.
+>   It adds `actionKind` dispatch and corrective commands for returned slices;
+>   the same commit includes ZD-079 timeout diagnosis. Commit contents were
+>   inspected; functional regression success has not been verified here.
+> - **Publication:** npm still reports latest version `0.6.0` on 2026-12-09,
+>   with `gitHead = fa5d86bddeee815163f818b701943cb37f7ae636`.
+>   It does not contain these fixes. Upstream `package.json` says `0.7.1`,
+>   which is a source version, not evidence of publication.
 >
 > **What this document is:** the **single entry point for the Zelto team**.
 > **Eight** defects each have an individual detailed report (minimal reproduction, root
@@ -80,43 +76,33 @@ question.**
 
 ## 1. Defect index
 
-| ID | Title | Severity | First seen | Hits | Fix status (re-verified 2026-12-08) | Detailed report |
+| ID | Title | Severity | First seen | Hits | Fix status (re-verified 2026-12-09) | Detailed report |
 |---|---|---|---|---|---|---|
-| **ZD-078** | The "sent back for rework" to-do renders as "↻ 续跑" (resume), but the slice **was never stalled** | medium-high | 2026-12-08 (R6 re-sign chain) | 1 (R1/R2/R4 take the same path) | ❌ **unfixed** | [`docs/zelto-bug-zd078-rerun-action-mapped-to-resume.md`](./zelto-bug-zd078-rerun-action-mapped-to-resume.md) |
-| **ZD-077** | When the event's `target` differs from the computed landing point, the ancestor-relation fallback is skipped by a `continue` | medium-high | 2026-12-04 (cockpit review) | 1 (**12 more verified as non-matching**) | ❌ **unfixed** | [`docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md`](./zelto-bug-zd077-pending-merge-ancestor-fallback.md) |
-| **ZD-076** | Artifact evidence recognises only the `Refs-Slice:` trailer, so already-landed slices are judged "not merged yet" | medium | 2026-12-04 (cockpit review) | **6** (R5/R6/R7/V2/V3) | ❌ **unfixed** | [`docs/zelto-bug-zd076-artifact-evidence-trailer-only.md`](./zelto-bug-zd076-artifact-evidence-trailer-only.md) |
-| **ZD-075** | A leftover empty directory is taken for a worktree, so the gate runs on an empty root and reports an error that points nowhere | medium-high | 2026-12-08 (v9 gate) | 1 | ❌ **unfixed** | [`docs/zelto-bug-zd075-worktree-existence-predicate.md`](./zelto-bug-zd075-worktree-existence-predicate.md) |
-| **ZD-069** | A slice's write set may name zelto's hard-protected domain, and the admission check does not block it | medium | 2026-12-03 (R7) | 1 | ✅ fixed, **uncommitted** | [`docs/zelto-bug-zd069-writeset-protected-domain.md`](./zelto-bug-zd069-writeset-protected-domain.md) |
-| **ZD-068** | A slice falls back to `frozen` on budget exhaustion, but the budget **overspent threefold** with nothing stopping it | medium-high | 2026-12-02 (R4) | **3** (R4/R2/R5) | ✅ fixed, **uncommitted** | [`docs/zelto-bug-zd068-budget-overrun-not-enforced.md`](./zelto-bug-zd068-budget-overrun-not-enforced.md) |
-| **ZD-067** | Gate passes but slice state never reaches `completed` (`running` state swallows `GATE_PASS`) | medium | 2026-12-02 (R3) | 1 | ✅ fixed, **uncommitted** | [`docs/zelto-bug-zd067-gate-state-mismatch.md`](./zelto-bug-zd067-gate-state-mismatch.md) |
-| **ZD-066** | Multi-path bullets in the spec's scope section are silently truncated | medium-high | 2026-12-02 (R1) | 1 (**3 consecutive failures**) | ✅ fixed, **uncommitted** | [`docs/zelto-bug-zd066-scope-multipath-bullet.md`](./zelto-bug-zd066-scope-multipath-bullet.md) |
+| **ZD-078** | The "sent back for rework" to-do renders as "↻ 续跑" (resume), but the slice **was never stalled** | medium-high | 2026-12-08 (R6 re-sign chain) | 1 (R1/R2/R4 take the same path) | Fix committed upstream (`d52bb80`); unpublished; regression verification pending | [`docs/zelto-bug-zd078-rerun-action-mapped-to-resume.md`](./zelto-bug-zd078-rerun-action-mapped-to-resume.md) |
+| **ZD-077** | When the event's `target` differs from the computed landing point, the ancestor-relation fallback is skipped by a `continue` | medium-high | 2026-12-04 (cockpit review) | 1 (**12 more verified as non-matching**) | Committed upstream (`f938491`); unpublished | [`docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md`](./zelto-bug-zd077-pending-merge-ancestor-fallback.md) |
+| **ZD-076** | Artifact evidence recognises only the `Refs-Slice:` trailer, so already-landed slices are judged "not merged yet" | medium | 2026-12-04 (cockpit review) | **6** (R5/R6/R7/V2/V3) | Committed upstream (`f938491`); unpublished | [`docs/zelto-bug-zd076-artifact-evidence-trailer-only.md`](./zelto-bug-zd076-artifact-evidence-trailer-only.md) |
+| **ZD-075** | A leftover empty directory is taken for a worktree, so the gate runs on an empty root and reports an error that points nowhere | medium-high | 2026-12-08 (v9 gate) | 1 | Committed upstream (`f938491`); unpublished | [`docs/zelto-bug-zd075-worktree-existence-predicate.md`](./zelto-bug-zd075-worktree-existence-predicate.md) |
+| **ZD-069** | A slice's write set may name zelto's hard-protected domain, and the admission check does not block it | medium | 2026-12-03 (R7) | 1 | Committed upstream (`694f272`; see `752d2cd` for follow-up); unpublished | [`docs/zelto-bug-zd069-writeset-protected-domain.md`](./zelto-bug-zd069-writeset-protected-domain.md) |
+| **ZD-068** | A slice falls back to `frozen` on budget exhaustion, but the budget **overspent threefold** with nothing stopping it | medium-high | 2026-12-02 (R4) | **3** (R4/R2/R5) | Committed upstream (`694f272`; see `752d2cd` for follow-up); unpublished | [`docs/zelto-bug-zd068-budget-overrun-not-enforced.md`](./zelto-bug-zd068-budget-overrun-not-enforced.md) |
+| **ZD-067** | Gate passes but slice state never reaches `completed` (`running` state swallows `GATE_PASS`) | medium | 2026-12-02 (R3) | 1 | Committed upstream (`694f272`; see `752d2cd` for follow-up); unpublished | [`docs/zelto-bug-zd067-gate-state-mismatch.md`](./zelto-bug-zd067-gate-state-mismatch.md) |
+| **ZD-066** | Multi-path bullets in the spec's scope section are silently truncated | medium-high | 2026-12-02 (R1) | 1 (**3 consecutive failures**) | Committed upstream (`694f272`; see `752d2cd` for follow-up); unpublished | [`docs/zelto-bug-zd066-scope-multipath-bullet.md`](./zelto-bug-zd066-scope-multipath-bullet.md) |
 
-**What "fixed, uncommitted" means** — the one thing the maintainers most need
-to act on:
+**Commit and publication status are tracked separately (2026-12-09 correction).**
+The previous "fixed, uncommitted" description is obsolete: `694f272`
+committed the first batch and its regression tests; `752d2cd` added further
+ZD-068 / ZD-069 work. Both are in upstream `main`. Tests were not rerun
+for this documentation update. npm latest remains `0.6.0` and excludes these fixes.
 
-- **The fixes really are on disk.** The corresponding code changes are in the
-  Zelto working tree, and each has a companion regression test file
-  (`tests/zd066-…` / `zd067-…` / `zd068-…` / `zd069-…` — **51 assertions
-  total, 51/51 green when actually run**).
-- **But `git log` does not show them.** Against the `HEAD` at re-verification
-  time (`246648c`), **all four** fixes are in the **uncommitted** state
-  (`git show HEAD:<file>` cannot see them).
-- **Consequence:** anyone who installs zelto **by tag** gets none of these
-  fixes. Upgrading to the newest npm package leaves the defects exactly as
-  they were — while this table would otherwise read "already fixed".
-
-**Tracking changed accordingly:** please fill in the "Fix status" column of
-the §1 table with the **commit and version** once the four fixes are
-**committed and released**, so users can verify their upgrade.
-
-**Batch two (ZD-075 … ZD-077) status:** all three are **unfixed**; there is
-**no change on the Zelto side yet**. They were found while running the
+**Batch two (ZD-075 … ZD-077):** all three fixes are committed upstream
+in `f938491`; publication remains pending. They were found while running the
 `v1-bwe-loss-window` slice on `version/v9` through the full
 freeze → gate → sign → merge pipeline, so each one has a **reproducible
 minimal reproduction** (see the individual reports).
 
-**Batch three (ZD-078):** **unfixed**; there is **no change on the Zelto side
-yet**. Unlike the first two batches, this one was found on the **NimRTC side**
+**Batch three (ZD-078):** the fix is committed upstream in `d52bb80`;
+publication and functional regression verification remain pending.
+The following describes the original defect. Unlike the first two batches,
+this one was found on the **NimRTC side**
 while walking the **spec re-sign chain** (`r6-svc-receive-vp9`'s
 `sign --revise` → `freeze --refreeze`). It belongs to the family
 "**the classification was unified, the action was not**": the pending fact's
@@ -124,12 +110,10 @@ while walking the **spec re-sign chain** (`r6-svc-receive-vp9`'s
 picked a *different* command of its own (`/resume`) based on `kind` — see the
 "Root cause" section of the detailed report.
 
-> ⚠️ **One exception:** ZD-068's **runtime budget gate**
-> (`src/core/budget/runtime-guard.ts` and its wiring into the run loop) **is
-> already in `HEAD`**; what is uncommitted is its companion
-> `gate-availability.ts` (diagnostics for when the gate is unavailable) and
-> the regression test files. In other words ZD-068 is the **earliest-fixed**
-> of the four.
+> **ZD-068 commit coverage:** runtime enforcement, availability diagnostics,
+> and tests landed across multiple commits. Include both `694f272` and
+> `752d2cd` when checking a release; the old claim that diagnostics and tests
+> remain uncommitted is obsolete.
 
 **On the ordering:** ZD-068 leads not because it is the most severe, but because
 it is the **only one that recurred** — it hit 3 of 7 slices, and every time it

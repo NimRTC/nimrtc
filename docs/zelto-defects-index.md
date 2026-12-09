@@ -10,13 +10,15 @@
 > **状态（2026-12-09 复核）**：
 >
 > - **ZD-066 … ZD-069**（第一批，四条）：修法**均已在 Zelto 仓库提交**；
->   `694f272` 与 `752d2cd` 已进入 `github/main`。包含这些修法的 npm 发布版本待确认。
-> - **ZD-075 … ZD-077**（第二批，三条，2026-12-08 新增）：**已提交**（`f938491`），
->   但 `ZD-078` 仍待修复。
-> - **ZD-078**（2026-12-08 新增，单独一条）：**待修复**。
->   驾驶舱把「退回待重跑」渲染成「↻ 续跑」，而这一片**根本没停机过** ——
->   点下去必然报 `is not stalled`，且与 CLI 给出的 `zelto run` **相反**。
->   发现于 `r6-svc-receive-vp9` 的重签链（`sign --revise` → `freeze --refreeze`）。
+>   `694f272` 与 `752d2cd` 已进入 `github/main`。npm latest `0.6.0` 尚未包含这些修法。
+> - **ZD-075 … ZD-077**（第二批，三条）：**已提交至上游 main**（`f938491`）。
+> - **ZD-078**：**修复已提交至上游 main**（[`d52bb80`](https://github.com/NimRTC/zelto/commit/d52bb80)），
+>   以此提交为上游追溯依据，取代开发 worktree 的 `03dfd9a`。
+>   修法引入 `actionKind` 派发，并在续跑编排中为退回片提供正确命令；
+>   同一提交还包含 ZD-079 超时取证。此处仅确认提交内容，未验证功能回归通过。
+> - **发布核验**：2026-12-09 查询 npm，最新版本仍为 `0.6.0`，
+>   `gitHead = fa5d86bddeee815163f818b701943cb37f7ae636`；尚未包含上述修复。
+>   上游 `package.json` 的 `0.7.1` 是源码版本号，不能作为已经发布的证据。
 >
 > **本文件的定位**：这是**面向 Zelto 团队**的单一汇总入口。**八条**缺陷各有一份
 > 独立详报（含最小复现、根因、建议修法、回归测试建议），本文件只做
@@ -65,28 +67,29 @@
 
 | ID | 标题 | 严重度 | 首次发现 | 命中次数 | 修复状态（2026-12-09 复核） | 详报 |
 |---|---|---|---|---|---|---|
-| **ZD-078** | 「退回待重跑」渲染成「↻ 续跑」，而这一片**根本没停机过** | 中高 | 2026-12-08 (R6 重签链) | 1（另 R1/R2/R4 同走此路径） | ❌ **待修复** | [`docs/zelto-bug-zd078-rerun-action-mapped-to-resume.md`](./zelto-bug-zd078-rerun-action-mapped-to-resume.md) |
-| **ZD-077** | 「事件记的 target 与算出的落点不等」时，祖先关系兜底被 `continue` 跳过 | 中高 | 2026-12-04 (驾驶舱核对) | 1（另 12 片**已核对为不相等**） | ✅ 已提交（`f938491`），发布待确认 | [`docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md`](./zelto-bug-zd077-pending-merge-ancestor-fallback.md) |
-| **ZD-076** | 产物证据只认 `Refs-Slice:` trailer，把已落地的切片判成「尚未合并」 | 中 | 2026-12-04 (驾驶舱核对) | **6** (R5/R6/R7/V2/V3) | ✅ 已提交（`f938491`），发布待确认 | [`docs/zelto-bug-zd076-artifact-evidence-trailer-only.md`](./zelto-bug-zd076-artifact-evidence-trailer-only.md) |
-| **ZD-075** | 残留的空目录被当成 worktree，门禁在空根上跑并报一个指不到原因的错 | 中高 | 2026-12-08 (v9 门禁) | 1 | ✅ 已提交（`f938491`），发布待确认 | [`docs/zelto-bug-zd075-worktree-existence-predicate.md`](./zelto-bug-zd075-worktree-existence-predicate.md) |
-| **ZD-069** | 切片写集可以指向 zelto 的硬保护域，而准入层不拦它 | 中 | 2026-12-03 (R7) | 1 | ✅ 已提交（`694f272`；`752d2cd` 补充收口），发布待确认 | [`docs/zelto-bug-zd069-writeset-protected-domain.md`](./zelto-bug-zd069-writeset-protected-domain.md) |
-| **ZD-068** | agent 预算耗尽后切片退回 `frozen`，但**预算超支三倍**且无人拦阻 | 中高 | 2026-12-02 (R4) | **3** (R4/R2/R5) | ✅ 已提交（`694f272`；`752d2cd` 补充收口），发布待确认 | [`docs/zelto-bug-zd068-budget-overrun-not-enforced.md`](./zelto-bug-zd068-budget-overrun-not-enforced.md) |
-| **ZD-067** | 门禁通过但切片状态没转 `completed`（`running` 态吞掉 `GATE_PASS`） | 中 | 2026-12-02 (R3) | 1 | ✅ 已提交（`694f272`；`752d2cd` 补充收口），发布待确认 | [`docs/zelto-bug-zd067-gate-state-mismatch.md`](./zelto-bug-zd067-gate-state-mismatch.md) |
-| **ZD-066** | 规格「范围」章节多路径条目被静默截断 | 中高 | 2026-12-02 (R1) | 1（**3 次连续失败**） | ✅ 已提交（`694f272`；`752d2cd` 补充收口），发布待确认 | [`docs/zelto-bug-zd066-scope-multipath-bullet.md`](./zelto-bug-zd066-scope-multipath-bullet.md) |
+| **ZD-078** | 「退回待重跑」渲染成「↻ 续跑」，而这一片**根本没停机过** | 中高 | 2026-12-08 (R6 重签链) | 1（另 R1/R2/R4 同走此路径） | 修复已提交上游（`d52bb80`），未发布；回归待验证 | [`docs/zelto-bug-zd078-rerun-action-mapped-to-resume.md`](./zelto-bug-zd078-rerun-action-mapped-to-resume.md) |
+| **ZD-077** | 「事件记的 target 与算出的落点不等」时，祖先关系兜底被 `continue` 跳过 | 中高 | 2026-12-04 (驾驶舱核对) | 1（另 12 片**已核对为不相等**） | ✅ 已提交（`f938491`），未发布至 npm latest（0.6.0） | [`docs/zelto-bug-zd077-pending-merge-ancestor-fallback.md`](./zelto-bug-zd077-pending-merge-ancestor-fallback.md) |
+| **ZD-076** | 产物证据只认 `Refs-Slice:` trailer，把已落地的切片判成「尚未合并」 | 中 | 2026-12-04 (驾驶舱核对) | **6** (R5/R6/R7/V2/V3) | ✅ 已提交（`f938491`），未发布至 npm latest（0.6.0） | [`docs/zelto-bug-zd076-artifact-evidence-trailer-only.md`](./zelto-bug-zd076-artifact-evidence-trailer-only.md) |
+| **ZD-075** | 残留的空目录被当成 worktree，门禁在空根上跑并报一个指不到原因的错 | 中高 | 2026-12-08 (v9 门禁) | 1 | ✅ 已提交（`f938491`），未发布至 npm latest（0.6.0） | [`docs/zelto-bug-zd075-worktree-existence-predicate.md`](./zelto-bug-zd075-worktree-existence-predicate.md) |
+| **ZD-069** | 切片写集可以指向 zelto 的硬保护域，而准入层不拦它 | 中 | 2026-12-03 (R7) | 1 | ✅ 已提交（`694f272`；`752d2cd` 补充收口），未发布至 npm latest（0.6.0） | [`docs/zelto-bug-zd069-writeset-protected-domain.md`](./zelto-bug-zd069-writeset-protected-domain.md) |
+| **ZD-068** | agent 预算耗尽后切片退回 `frozen`，但**预算超支三倍**且无人拦阻 | 中高 | 2026-12-02 (R4) | **3** (R4/R2/R5) | ✅ 已提交（`694f272`；`752d2cd` 补充收口），未发布至 npm latest（0.6.0） | [`docs/zelto-bug-zd068-budget-overrun-not-enforced.md`](./zelto-bug-zd068-budget-overrun-not-enforced.md) |
+| **ZD-067** | 门禁通过但切片状态没转 `completed`（`running` 态吞掉 `GATE_PASS`） | 中 | 2026-12-02 (R3) | 1 | ✅ 已提交（`694f272`；`752d2cd` 补充收口），未发布至 npm latest（0.6.0） | [`docs/zelto-bug-zd067-gate-state-mismatch.md`](./zelto-bug-zd067-gate-state-mismatch.md) |
+| **ZD-066** | 规格「范围」章节多路径条目被静默截断 | 中高 | 2026-12-02 (R1) | 1（**3 次连续失败**） | ✅ 已提交（`694f272`；`752d2cd` 补充收口），未发布至 npm latest（0.6.0） | [`docs/zelto-bug-zd066-scope-multipath-bullet.md`](./zelto-bug-zd066-scope-multipath-bullet.md) |
 
 **提交与发布分开跟踪（2026-12-09 勘误）**：第一批此前的「已修，未提交」
 已过时。`694f272` 提交了四条修法与对应回归测试；`752d2cd` 进一步收口
 ZD-068 / ZD-069。两个提交均可在本地跟踪的 `github/main` 历史中找到。
-本次仅核对提交内容，未重跑 Zelto 测试，也未核验 npm 发布状态；
-使用方升级前仍需核对所装版本是否包含这些提交。
+本次仅核对提交内容，未重跑 Zelto 测试；npm latest 已核验为 `0.6.0`，
+尚未包含这些提交。使用方升级前仍需核对所装版本是否包含这些提交。
 
 **第二批（ZD-075 … ZD-077）的状态**：三条均已提交为 `f938491`，
-可在本地跟踪的 `github/main` 历史中找到；发布版本待确认。
+可在已刷新核验的 `github/main` 历史中找到；npm latest `0.6.0` 尚未包含。
 它们是在 `version/v9` 的 `v1-bwe-loss-window` 切片走完
 冻结 → 门禁 → 签字 → 合并全流程时踩出来的，因此每一条都有
 **可复现的最小复现步骤**（见各自详报）。
 
-**第三批（ZD-078）**：**待修复**，Zelto 侧**尚无任何改动**。
+**第三批（ZD-078）**：修复已提交上游 `main`（`d52bb80`），未发布，功能回归待验证。
+以下保留发现时的根因描述，不能作为当前上游仍未修改的结论。
 与前两批不同 —— 这一条是**在 NimRTC 侧走「规格重签链」时**踩出来的
 （`r6-svc-receive-vp9` 的 `sign --revise` → `freeze --refreeze`）。
 它属于「**分类统一了，动作没统一**」这一族：

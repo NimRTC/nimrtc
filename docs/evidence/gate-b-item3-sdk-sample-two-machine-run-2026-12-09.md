@@ -89,6 +89,19 @@ Gate B item 3 要求两台不同物理机的两侧均报告 `au_tx/au_rx/v_tx/v_
 
 修复：对 `config_` 与 `bitrate_current_` 判空，回归用例 `EngineAudioStats.StatsBeforeOpenIsSafe` 覆盖 open 前与 `pre_open()` 后两种读取（音频统计套件 8/8 通过）。修复后重编的同一个 exe 不再崩溃，正常收尾（`rc=1`，summary 全零）。
 
+## 6.3 bundle8 relay-only 复测（2026-12-09 19:18–19:20）
+
+被测 `build\sdk-lan-bundle8.zip`（zip `d4b7787a…`，exe `52650a5e…`，桥为上游原版 `42396da9…`）。桥用 `--relay-only` 双向丢弃所有非 relay 候选，两端只交换到一条 `typ relay`；134 另对 `.44` 做 UDP 双向封禁（探针 5 发 0 收）。
+
+| 轮次 | 侧 | au_tx/rx | v_tx/rx | c_rx | relayed | rc |
+|---|---|---|---|---|---|---|
+| 01 | caller (44) | 253/141 | 102/59 | 1 | **1** | 0 |
+| 01 | callee (134) | 144/141 | 60/58 | 1 | **1** | 0 |
+| 02 | caller (44) | 251/152 | 101/63 | 1 | **1** | 0 |
+| 02 | callee (134) | 158/149 | 65/61 | 1 | **1** | 0 |
+
+关键点：两侧 verdict 均为 `own_relay=1 peer_relay=1 turn_server=1`。relay-only 下入口与对端公布的 relay 候选完全相等、且本端分配在承载流量，**上游原有两条判据本身就成立**，不再依赖第三条兜底；因此这一轮的 `relayed=1` 不再只对打过补丁的树成立。中继同窗日志分配 `49507`+`49530`、`49523`+`49517`，与两侧样例打印一一对应。bundle8 单跑 `--role callee < NUL` 返回 1 并打印 summary，不再是 `0xC0000005`（第 6.2 节的修复）。证据：`gateb_item3/replay8/`。直连隔离仍是防火墙构造，不是真实 NAT 拓扑。
+
 ## 7. 当前结论
 
 - 两台真实物理机身份和 LAN 拓扑已验证。

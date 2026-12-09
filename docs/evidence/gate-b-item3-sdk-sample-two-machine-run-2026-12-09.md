@@ -111,7 +111,7 @@ Gate B item 3 要求两台不同物理机的两侧均报告 `au_tx/au_rx/v_tx/v_
 
 ## 7.1 口径说明（归档时请保留）
 
-1. **`relayed=1` 依赖本地补丁，不等同上游接受。** 判定来自 vendored libjuice 上的 `0004-selected-path-relayed.patch`，它新增只读接口 `juice_is_selected_path_relayed`（对 selected entry 的快照）。截至 2026-12-09，上游 `paullouisageneau/libjuice` 没有该接口的 PR 或合并记录（主线只有内部的 `selected_entry` 状态），该补丁「不适用于 pristine upstream checkout」，叠在 PR #34/#50/#139/#171 之上。因此结论只对打过补丁的树成立；换回上游代码，同样的场景仍可能报 `relayed=0`。
+1. **早前几轮的 `relayed=1` 依赖本地补丁，不等同上游接受。** 判定来自 vendored libjuice 上的 `0004-selected-path-relayed.patch`，它新增只读接口 `juice_is_selected_path_relayed`（对 selected entry 的快照）。截至 2026-12-09，上游 `paullouisageneau/libjuice` 没有该接口的 PR 或合并记录（主线只有内部的 `selected_entry` 状态），该补丁「不适用于 pristine upstream checkout」，叠在 PR #34/#50/#139/#171 之上。因此结论只对打过补丁的树成立；换回上游代码，同样的场景仍可能报 `relayed=0`。 **例外**：bundle8 的 relay-only 复测（2026-12-09 19:18–19:20，见第 6.3 节）两侧 verdict 为 `own_relay=1 peer_relay=1 turn_server=1`，由上游原有判据得出，不依赖本补丁。
 2. **直连隔离是防火墙构造，不是真实 NAT。** 机器 B 上对 `172.16.33.44` 做 UDP 双向阻断（探针 5 发 0 收，同时中继 `RELAY_OK`），信令 TCP 9000 与中继 TCP 5349 保持可达。这证明了媒体确实经过 TLS-only TURN，但不是双 NAT 拓扑下的穿透；若验收方要求真实 NAT，应另跑一次双 NAT 验证。本文档口径「LAN 直连预检不等于 N6 TLS-only TURN 验收」要求的是中继证据，本次已满足。
 
 ## 8. 现场状态

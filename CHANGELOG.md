@@ -317,6 +317,22 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   （不合就硬失败，不静默错合）。
   `src/third_party/vendor.json` 的 pin 与 gitlink **不变**，
   `tools/check_vendor.py` 仍通过。
+- **SM4-GCM SRTP 的引擎级端到端证明（NimRTC ↔ NimRTC）**
+  （g1-gm-srtp-e2e，G1）。
+  两个 `NimRTCEngine` 实例配置 `srtp_profile = "SRTP_SM4_GCM"`，
+  经**真实**的 GmSSL DTLS 握手协商出 `dtls::SrtpProfile::Sm4Gcm`
+  （NimRTC 私有 profile id `0xFF01`），把 SM4-GCM SRTP 密钥装进
+  `"gmssl-sm4"` 后端，并在**引擎自身的 protect → unprotect 接缝**
+  （非直接后端调用）上字节一致地往返媒体。
+  负向对照：一端 `SRTP_SM4_GCM` + 另一端 `SRTP_AES128_CM_SHA1_80`
+  → 握手失败、双方都不装密钥、收不到媒体，上报
+  `CallFailure::kDtlsFailed` + `"dtls-handshake-failed"`，错误文本
+  点名两个 profile；`srtp_profile = "SRTP_BOGUS"` → `open()` 失败
+  （`kEngineInvalidParam`，错误文本点名 `SRTP_BOGUS`）。
+  `NIMRTC_ENABLE_SRTP_SM4_GCM` / `NIMRTC_ENABLE_DTLS_GMSSL` 任一个
+  OFF 时，新用例在默认构建里存在并以显式 skip 记录（目标无条件注册）。
+  > **互通范围：NimRTC ↔ NimRTC。** 本条是自洽引擎链路的端到端
+  > 证明，**不**暗示与任何第三方国密产品互通。
 - **传输策略 / 会话 / DTLS 握手搬进 `detail::TransportManager`
   （v1-transport-manager-session，A4b2）。** 只搬家，**行为不变**：
   `init_transport_strategy`（策略名 → `TransportRequirements` 的 Selector 运行）、

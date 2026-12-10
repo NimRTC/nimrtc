@@ -3007,6 +3007,22 @@ nimrtc_add_engine_test(test_engine_capture_timestamp test_engine_capture_timesta
 nimrtc_add_engine_test(test_engine_audio_loopback test_engine_audio_loopback.cpp)
 
 # ---------------------------------------------------------------------------
+# Slice g1-gm-srtp-e2e (plan G1) -- the SM4-GCM end-to-end proof at the
+# engine level: two NimRTCEngine instances over loopback UDP, ICE + DTLS
+# (GmSSL backend) handshake, DTLS-SRTP profile negotiation to the private
+# Sm4Gcm id, key install into the "gmssl-sm4" backend, and a byte-identical
+# media round-trip observed at the engine's protect/unprotect seam.
+#
+# The target is registered unconditionally so the default (options-OFF)
+# build compiles it; each TEST() case GTEST_SKIPs on its first line naming
+# the missing option (the spec's ONLY skip condition).  NIMRTC_HAS_DTLS_GMSSL
+# propagates PUBLICly from nimrtc::dtls_seam (linked by
+# nimrtc_add_engine_test); NIMRTC_HAS_SRTP_SM4_GCM is PUBLIC on nimrtc::srtp,
+# which the engine-test link set does not include -- so link it here.
+nimrtc_add_engine_test(test_engine_srtp_sm4gcm_e2e test_engine_srtp_sm4gcm_e2e.cpp)
+target_link_libraries(test_engine_srtp_sm4gcm_e2e PRIVATE nimrtc::srtp)
+
+# ---------------------------------------------------------------------------
 # v1.2.0 audio pipeline WP-11 -- the send path's two promises (spec V-1):
 #
 #   - the framing is the engine's business: `send_audio()` accepts any

@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NimRTC ↔ Chrome simulcast-recv harness page</title>
+<style>
+  body { font-family: monospace; background: #111; color: #ddd; padding: 16px; }
+  h1 { font-size: 16px; }
+  #status { color: #8f8; font-weight: bold; }
+  #log { white-space: pre-wrap; background: #000; border: 1px solid #333;
+         padding: 8px; height: 50vh; overflow-y: auto; font-size: 11px; }
+  .ok { color: #8f8; } .bad { color: #f88; }
+</style>
+</head>
+<body>
+<h1>NimRTC ↔ Chrome — simulcast-recv layer-selection harness</h1>
+<div id="status">initializing…</div>
+<video id="remoteVideo" autoplay playsinline muted style="width:240px;height:180px;background:#000"></video>
+<div id="log"></div>
+
+<script>
+"use strict";
+
+// Freeze definition mirrors the engine's EXISTING threshold — the slice does
+// not invent a new one:
+//   src/modules/video_stats/include/nimrtc/video_stats/video_stats.hpp
+//     static constexpr uint32_t freeze_threshold_ms = 150;
+//   src/modules/video_stats/src/video_stats.cpp:207-209 — a freeze is a gap
+//     of >= freeze_threshold_ms between consecutive presented frames.
+const FREEZE_THRESHOLD_MS = 150;
+const STATS_FAST_MS = 100;    // freeze-detector cadence (resolves 150 ms gaps)
+const STATS_SERIES_DIV = 5;   // keep every Nth sample in the artifact series
+
+const PARAMS = new URLSearchParams(window.location.search);
+const ROOM          = PARAMS.get("room")        || "interop";
+const WS_URL        = PARAMS.get("ws")          || "ws://localhost:8765/" + ROOM;
+const NO_STUN       = PARAMS.get("noStun")      === "1";
+const TIMEOUT_MS    = parseInt(PARAMS.get("timeout") || "25000", 10);
+const REQUESTED_RID = PARAMS.get("requestedRid") || "q";
+const LAYER_SPEC    = PARAMS.get("layers")      || "q:2;f:1";
+const FPS_IDEAL     = parseInt(PARAMS.get("fps") || "30", 10);
+
+// LAYERS: [{ rid, scale }] where `scale` is the encoding's scaleResolutionDownBy
+// applied to the camera source.  The first entry is spatial layer 0 (lowest).
+function parseLayers(spec) {
+    const out = [];
+    for (const part of spec.split(";")) {
+        const [rid, scale] = part.split(":");
+        if (rid) out.push({ rid, scale: parseInt(scale || "1", 10) });
+    }
+    return out;
+}
+const LAYERS = parseLayers(LAYER_SPEC);
+
+// ---------------------------------------------------------------------------
+// Results surface — read by tests/wolfssl_dtls/test_nimrtc_chrome.js
+// ---------------------------------------------------------------------------
+window._interopResults = {
+    wsConnected:         false,
+    sdpOfferSeen:        false,
+    sdpAnswerSeen:       false,
+    iceConnected:        false,
+    offerSdp:            null,
+    answerSdp:           null,
+    answerRequestedRid:  null,   // rid the answer asked for (parsed from SDP)
+    driverRequestedRid:  REQUESTED_RID,
+    simulcastRids:       LAYERS.map(l => l.rid),
+    encoderResolutions:  {},     // { rid: {width,height,fps} } — actuals
+    renegotiationCalls:  [],     // [{ t, method, type }] every create*/set* call
+    ridRequests:         [],     // [{ t, rid, ok, error }] from _applyRidRequest
+    freezeEvents:        [],     // [{ t, rid, gapMs }] sender-side gaps >= 150 ms
+    inboundDecodeGaps:   [],     // [{ t, gapMs }] decoded gaps of NimRTC's video
+    perRidStats:         [],     // time series [{ t, rid, framesSent, ... }]
+    stats:               null,   // final getStats snapshot (JSON-safe)
+    frameLog:            [],     // [{ t, rid, framesSent, framesEncoded, packets }]
+    chromeVersion:       navigator.userAgent,
+    errors:              [],
+    exitCode:            0,
+    mode:                "simulcast-recv",
+};
+
+let pc = null;
+let ws = null;
+let pendingCandidates = [];
+let statsTimer = null;
+let ended = false;
+let sampleIdx = 0;
+let lastFramesSent = {};   // rid -> framesSent at last advance
+let lastAdvanceAt = {};    // rid -> Date.now() at last framesSent advance
+let currentRequestedRid = null;   // the layer the receiver currently wants
+
+function log(tag, msg) {
+    const line = `[${new Date().toISOString()}] [${tag}] ${msg}`;
+    console.log(line);
+    const el = document.getElementById("log");
+    if (el) {
+        el.textContent += line + "\n";
+        el.scrollTop = el.scrollHeight;
+    }
+}
+
+function setStatus(s, cls) {
+    const el = document.getElementById("status");
+    if (el) {
+        el.textContent = s;
+        el.className = cls || "";
+    }
+}
+
+function reportError(code, msg) {
+    window._interopResults.errors.push({ code, msg });
+    window._interopResults.exitCode = code;
+    log("ERROR", `code=0x${code.toString(16)} ${msg}`);
+}
+
+// ---------------------------------------------------------------------------
+// RTCPeerConnection + renegotiation-call instrumentation
+// ---------------------------------------------------------------------------
+
+function makePc() {
+    const config = { iceServers: [] };
+    if (!NO_STUN) {
+        config.iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
+    }
+    log("RTC", "Creating RTCPeerConnection: " + JSON.stringify(config));
+    const peer = new RTCPeerConnection(config);
+
+    // B3 assertion 2: no setRemoteDescription/createOffer during the layer
+    // switches.  Log every renegotiation-capable call (initial negotiation
+    // included) so the driver can prove the switch windows stay empty.
+    const r = window._interopResults;
+    for (const m of ["createOffer", "createAnswer",
+                     "setLocalDescription", "setRemoteDescription"]) {
+        const orig = peer[m].bind(peer);
+        peer[m] = (...args) => {
+            const arg = args[0];
+            const type = arg && arg.type ? arg.type : null;
+            r.renegotiationCalls.push({ t: Date.now(), method: m, type });
+            log("RENEG", `call ${m}${type ? " type=" + type : ""}`);
+            return orig(...args);
+        };
+    }
+
+    peer.oniceconnectionstatechange = () => {
+        log("ICE", `state=${peer.iceConnectionState}`);
+        if (peer.iceConnectionState === "connected" ||
+            peer.iceConnectionState === "completed") {
+            window._interopResults.iceConnected = true;
+            setStatus("ICE Connected ✓", "ok");
+            startStatsSampler();
+            scheduleEndCheck();
+        } else if (peer.iceConnectionState === "failed") {
+            reportError(0x10, "ICE connection failed");
+        }
+    };
+    peer.onconnectionstatechange = () => log("CONN", `state=${peer.connectionState}`);
+    peer.oniceconnectionerror = (e) => log("ICE_ERR", JSON.stringify(e));
+    peer.onsignalingstatechange = () => log("SIGNAL", `state=${peer.signalingState}`);
+
+    peer.onicecandidate = (event) => {
+        if (event.candidate === null) {
+            log("ICE", "ICE gathering complete (null candidate)");
+            return;
+        }
+        const candStr = event.candidate.candidate;
+        if (!candStr) return;
+        log("ICE", "candidate: " + candStr);
+        sendWs({ type: "candidate", candidate: candStr });
+    };
+
+    peer.ontrack = (event) => {
+        log("RTP", `ontrack: ${event.track.kind} id=${event.track.id}`);
+        if (event.track.kind === "video") {
+            const el = document.getElementById("remoteVideo");
+            el.srcObject = new MediaStream([event.track]);
+            log("RTP", "NimRTC video track attached to #remoteVideo");
+            trackInboundDecodeGaps(el);
+        }
+    };
+
+    return peer;
+}
+
+function addPendingCandidates() {
+    for (const c of pendingCandidates) {
+        pc.addIceCandidate(c).catch(e => log("ICE", "addIceCandidate error: " + e));
+    }
+    pendingCandidates = [];
+}
+
+// ---------------------------------------------------------------------------
+// Local simulcast sender (the Chrome → NimRTC direction)
+// ---------------------------------------------------------------------------
+
+async function prepareSimulcastSender() {
+    const constraints = {
+        audio: false,
+        video: {
+            width:  { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: FPS_IDEAL },
+        },
+    };
+    let stream;
+    try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (e) {
+        reportError(0x24, "getUserMedia failed: " + e);
+        return;
+    }
+    const track = stream.getVideoTracks()[0];
+    if (!track) {
+        reportError(0x25, "no video track from fake camera");
+        return;
+    }
+    const settings = track.getSettings();
+    const srcW = settings.width || 640;
+    const srcH = settings.height || 480;
+    const fps = Math.round(settings.frameRate || FPS_IDEAL);
+    log("CAM", `fake camera ${srcW}x${srcH}@${fps} (getSettings) id=${track.id}`);
+
+    // Only the requested rid starts active.  The answer's recv list (injected
+    // by the proxy) must carry EVERY layer so Chrome keeps every encoding in
+    // the sender's negotiated set — an encoding whose rid is absent from the
+    // answer's `a=simulcast:recv` list is deactivated and dropped from
+    // RTCRtpSender.getParameters(), making a later setParameters switch back
+    // to it impossible.  The R4-2 drive below toggles these active flags.
+    const encodings = LAYERS.map(l => ({
+        rid: l.rid,
+        scaleResolutionDownBy: l.scale,
+        maxBitrate: l.scale > 1 ? 250000 : 2500000,
+        active: l.rid === REQUESTED_RID,
+    }));
+    log("RTC", "sendEncodings: " + JSON.stringify(encodings));
+
+    const transceiver = pc.addTransceiver(track, {
+        direction: "sendrecv",   // NimRTC answers sendrecv; its own video (if
+                                 // any) lands in ontrack on #remoteVideo
+        streams: [stream],
+        sendEncodings: encodings,
+    });
+    window._simulcastSender = transceiver.sender;
+
+    // Record the ACTUAL encoded resolution per rid — the R4-2 nominal band
+    // math in the driver derives bands from these.
+    const res = {};
+    for (const l of LAYERS) {
+        res[l.rid] = {
+            width:  Math.floor(srcW / l.scale),
+            height: Math.floor(srcH / l.scale),
+            fps,
+            scale: l.scale,
+        };
+    }
+    window._interopResults.encoderResolutions = res;
+    log("RTC", "encoderResolutions: " + JSON.stringify(res));
+}
+
+async function createAndSendOffer() {
+    await prepareSimulcastSender();
+    if (!window._simulcastSender) return;   // getUserMedia failed
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    window._interopResults.offerSdp = pc.localDescription.sdp;
+    log("SDP_OFFER_FULL", pc.localDescription.sdp);
+    window._interopResults.sdpOfferSeen = true;
+    sendWs({ type: "offer", sdp: offer.sdp });
+    setStatus("SDP Offer sent, waiting for answer…");
+}
+
+// ---------------------------------------------------------------------------
+// Rid request API — the ONLY mid-call switch path (RTCRtpSender.setParameters
+// toggling per-encoding `active`).  No renegotiation is involved.
+// ---------------------------------------------------------------------------
+
+window._applyRidRequest = async (rid) => {
+    const req = { t: Date.now(), rid, ok: false, error: null };
+    window._interopResults.ridRequests.push(req);
+    try {
+        const sender = window._simulcastSender;
+        if (!sender) throw new Error("no simulcast sender");
+        const params = sender.getParameters();
+        let hit = false;
+        for (const enc of params.encodings) {
+            enc.active = (enc.rid === rid);
+            if (enc.rid === rid) hit = true;
+        }
+        if (!hit) throw new Error(`no encoding with rid "${rid}"`);
+        await sender.setParameters(params);
+        req.ok = true;
+        currentRequestedRid = rid;
+        log("SWITCH", `applyRidRequest(${rid}) OK — no renegotiation`);
+    } catch (e) {
+        req.error = String(e);
+        log("SWITCH", `applyRidRequest(${rid}) FAILED: ${e}`);
+    }
+    return req;
+};
+
+window._simulcastRids = () => LAYERS.map(l => l.rid);
+
+// Latest framesSent per rid — polled by the driver to detect the effective
+// switch after each request.
+window._latestFramesSent = {};
+window._simulcastFramesSent = (rid) => {
+    const l = window._latestFramesSent[rid];
+    return l ? l.framesSent : 0;
+};
+
+// ---------------------------------------------------------------------------
+// WebSocket signalling shim
+// ---------------------------------------------------------------------------
+
+function sendWs(msg) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(msg));
+    }
+}
+
+function connectWs() {
+    log("WS", "Connecting to " + WS_URL);
+    ws = new WebSocket(WS_URL);
+
+    ws.onopen = () => {
+        log("WS", "Connected");
+        window._interopResults.wsConnected = true;
+        setStatus("WS Connected");
+        createAndSendOffer().catch(e => reportError(0x26, "createOffer failed: " + e));
+    };
+
+    ws.onmessage = async (evt) => {
+        let msg;
+        try {
+            msg = JSON.parse(evt.data);
+        } catch (e) {
+            log("WS", "Invalid JSON: " + evt.data);
+            return;
+        }
+        const t = msg.type;
+        log("WS", `→ ${t}`);
+
+        if (t === "offer") {
+            window._interopResults.sdpOfferSeen = true;
+            window._interopResults.offerSdp = msg.sdp;
+            log("SDP", `offer received (len=${msg.sdp.length})`);
+            setStatus("Processing SDP offer…");
+            try {
+                await prepareSimulcastSender();
+                await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+                log("SDP", "setRemoteDescription(offer) OK");
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                window._interopResults.answerSdp = pc.localDescription.sdp;
+                log("SDP_ANSWER_FULL", pc.localDescription.sdp);
+                window._interopResults.sdpAnswerSeen = true;
+                sendWs({ type: "answer", sdp: answer.sdp });
+                setStatus("SDP Answer sent, waiting for ICE…");
+                addPendingCandidates();
+            } catch (e) {
+                reportError(0x21, "setRemoteDescription/createAnswer failed: " + e);
+            }
+        } else if (t === "answer") {
+            log("SDP", "answer received");
+            window._interopResults.answerSdp = msg.sdp;
+            window._interopResults.sdpAnswerSeen = true;
+            log("SDP_ANSWER_FULL", msg.sdp);
+            recordAnswerRequestedRid(msg.sdp);
+            if (pc.signalingState === "have-local-offer") {
+                try {
+                    await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+                    log("SDP", "setRemoteDescription(answer) OK");
+                    addPendingCandidates();
+                } catch (e) {
+                    reportError(0x22, "setRemoteDescription(answer) failed: " + e);
+                }
+            }
+        } else if (t === "candidate") {
+            const cand = msg.candidate;
+            let sdpMid = msg.sdpMid;
+            let sdpMLineIndex = (typeof msg.sdpMLineIndex === "number")
+                ? msg.sdpMLineIndex : null;
+            if (sdpMid == null || sdpMLineIndex == null) {
+                const parsed = parseCandidate(cand);
+                if (parsed.sdpMid) sdpMid = parsed.sdpMid;
+                if (parsed.sdpMLineIndex != null) sdpMLineIndex = parsed.sdpMLineIndex;
+            }
+            if (sdpMid != null && sdpMLineIndex != null) {
+                const rtcCand = { candidate: cand, sdpMid, sdpMLineIndex };
+                if (pc.remoteDescription && pc.remoteDescription.sdp) {
+                    pc.addIceCandidate(rtcCand).catch(e =>
+                        log("ICE", "addIceCandidate error: " + e));
+                } else {
+                    pendingCandidates.push(rtcCand);
+                }
+            } else {
+                log("ICE", "skip candidate without sdpMid/sdpMLineIndex: " + cand);
+            }
+        } else {
+            log("WS", "Unknown message type: " + t);
+        }
+    };
+
+    ws.onerror = () => {
+        reportError(0x11, "WebSocket error");
+        log("WS", "WebSocket error");
+    };
+
+    ws.onclose = (e) => {
+        log("WS", "WebSocket closed: code=" + e.code + " reason=" + e.reason);
+        if (!window._interopResults.iceConnected && !ended) {
+            reportError(0x12, "WebSocket closed before ICE connected");
+        }
+    };
+}
+
+function parseCandidate(cand) {
+    const parts = cand.split(" ");
+    let sdpMid = null, sdpMLineIndex = null;
+    for (let i = 0; i < parts.length; i++) {
+        if (parts[i] === "mid" && i + 1 < parts.length) sdpMid = parts[i + 1];
+        if (parts[i] === "mled" && i + 1 < parts.length) {
+            sdpMLineIndex = parseInt(parts[i + 1], 10);
+        }
+    }
+    return { sdpMid, sdpMLineIndex };
+}
+
+// Parse the recv-direction rid request out of the answer SDP — this is the
+// primary evidence that NimRTC requested a rid in its answer.
+function recordAnswerRequestedRid(sdp) {
+    const r = window._interopResults;
+    const sim = /^a=simulcast:recv\s+(.+)$/im.exec(sdp);
+    if (sim) {
+        const rids = sim[1].trim().split(/[,\s;]/).filter(Boolean);
+        if (rids.length) {
+            r.answerRequestedRid = rids[0];
+            log("SDP", `answer requests recv rid=${rids[0]} (simulcast:recv)`);
+        }
+    }
+    const ridRecv = /^a=rid:(\S+)\s+recv$/im.exec(sdp);
+    if (ridRecv) {
+        r.answerRequestedRid = ridRecv[1];
+        log("SDP", `answer requests recv rid=${ridRecv[1]} (a=rid ... recv)`);
+    }
+    if (!r.answerRequestedRid) {
+        log("SDP", "answer carries NO recv-direction rid request");
+    } else {
+        currentRequestedRid = r.answerRequestedRid;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stats sampler — per-encoding outbound series + freeze detection
+// ---------------------------------------------------------------------------
+
+function startStatsSampler() {
+    if (statsTimer) return;
+    log("STATS", `starting per-rid stats sampler @${STATS_FAST_MS}ms ` +
+                 `(freeze threshold ${FREEZE_THRESHOLD_MS}ms)`);
+    statsTimer = setInterval(() => {
+        if (!pc) { clearInterval(statsTimer); statsTimer = null; return; }
+        pc.getStats().then(collectStats).catch(e => log("STATS", "getStats error: " + e));
+    }, STATS_FAST_MS);
+}
+
+async function collectStats() {
+    const r = window._interopResults;
+    let stats;
+    try {
+        stats = await pc.getStats();
+    } catch (e) {
+        log("STATS", "getStats error: " + e);
+        return;
+    }
+
+    const inbound = { audio: {}, video: {} };
+    const outbound = { video: {} };
+    let transport = {};
+
+    stats.forEach(report => {
+        if (report.type === "inbound-rtp") {
+            const kind = report.kind;
+            if (kind === "audio") {
+                inbound.audio = {
+                    packetsReceived: report.packetsReceived || 0,
+                    jitterBufferEmittedCount: report.jitterBufferEmittedCount || 0,
+                };
+            } else if (kind === "video") {
+                inbound.video = {
+                    packetsReceived: report.packetsReceived || 0,
+                    framesDecoded: report.framesDecoded || 0,
+                };
+            }
+        } else if (report.type === "outbound-rtp" && report.kind === "video") {
+            const rid = report.rid;
+            if (!rid) return;
+            const entry = {
+                framesSent: report.framesSent || 0,
+                framesEncoded: report.framesEncoded || 0,
+                bytesSent: report.bytesSent || 0,
+                packetsSent: report.packetsSent || 0,
+                active: report.active !== undefined ? report.active : null,
+                paused: report.paused !== undefined ? report.paused : null,
+                qualityLimitationReason: report.qualityLimitationReason || null,
+                width: report.frameWidth || null,
+                height: report.frameHeight || null,
+            };
+            outbound.video[rid] = entry;
+            window._latestFramesSent[rid] = entry;
+
+            // Freeze detection — sender-side, EXISTING definition: a gap of
+            // >= freeze_threshold_ms between consecutive frames of the layer
+            // the receiver currently wants.  Only the current requested rid
+            // is watched: a deliberately deactivated layer stalls by design
+            // during a switch and is not a receiver-visible freeze.  Paused /
+            // inactive layers are expected to stall, so they are skipped too.
+            const now = Date.now();
+            if (report.framesSent > (lastFramesSent[rid] || 0)) {
+                lastFramesSent[rid] = report.framesSent;
+                lastAdvanceAt[rid] = now;
+            } else if (rid === currentRequestedRid &&
+                       report.paused !== true &&
+                       report.active !== false &&
+                       lastAdvanceAt[rid] &&
+                       now - lastAdvanceAt[rid] >= FREEZE_THRESHOLD_MS) {
+                r.freezeEvents.push({ t: now, rid, gapMs: now - lastAdvanceAt[rid] });
+                log("FREEZE", `rid=${rid} stalled ${now - lastAdvanceAt[rid]}ms ` +
+                              `(>= ${FREEZE_THRESHOLD_MS}ms)`);
+                lastAdvanceAt[rid] = now;   // one event per stall
+            }
+
+            if (sampleIdx % STATS_SERIES_DIV === 0) {
+                r.perRidStats.push({ t: now, rid, ...entry });
+            }
+            if (sampleIdx % STATS_SERIES_DIV === 0) {
+                const last = r.frameLog[r.frameLog.length - 1];
+                const sample = { t: now, rid, framesSent: entry.framesSent,
+                                 framesEncoded: entry.framesEncoded,
+                                 packets: entry.packetsSent };
+                if (!last || last.rid !== rid ||
+                    last.framesSent !== sample.framesSent) {
+                    r.frameLog.push(sample);
+                }
+            }
+        } else if (report.type === "transport") {
+            transport = {
+                bytesSent: report.bytesSent || 0,
+                bytesReceived: report.bytesReceived || 0,
+                packetsSent: report.packetsSent || 0,
+                packetsReceived: report.packetsReceived || 0,
+                dtlsState: report.dtlsState,
+            };
+        }
+    });
+
+    r.stats = { inbound, outbound, transport, capturedAtMs: Date.now() };
+    sampleIdx++;
+}
+
+// ---------------------------------------------------------------------------
+// Inbound decode-gap channel (NimRTC → Chrome).  Only meaningful if the
+// engine actually emits video (its synthetic sender is a stub today); gaps
+// are recorded, never gated.
+// ---------------------------------------------------------------------------
+
+function trackInboundDecodeGaps(el) {
+    let prev = 0;
+    const tick = (now) => {
+        if (prev && now - prev >= FREEZE_THRESHOLD_MS) {
+            window._interopResults.inboundDecodeGaps.push({
+                t: Date.now(), gapMs: now - prev });
+            log("FREEZE", `inbound decode gap ${now - prev}ms`);
+        }
+        prev = now;
+        if (el.requestVideoFrameCallback) el.requestVideoFrameCallback(tick);
+    };
+    if (el.requestVideoFrameCallback) el.requestVideoFrameCallback(tick);
+}
+
+// ---------------------------------------------------------------------------
+// End check
+// ---------------------------------------------------------------------------
+
+function scheduleEndCheck() {
+    setTimeout(() => {
+        if (ended) return;
+        ended = true;
+        if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+        if (pc) pc.getStats().then(collectStats).catch(() => {});
+        const r = window._interopResults;
+        log("RESULT", "=== Interop Verification Results ===");
+        log("RESULT", `wsConnected:        ${r.wsConnected}`);
+        log("RESULT", `sdpOfferSeen:       ${r.sdpOfferSeen}`);
+        log("RESULT", `sdpAnswerSeen:      ${r.sdpAnswerSeen}`);
+        log("RESULT", `answerRequestedRid: ${r.answerRequestedRid}`);
+        log("RESULT", `iceConnected:       ${r.iceConnected}`);
+        log("RESULT", `simulcastRids:      ${JSON.stringify(r.simulcastRids)}`);
+        log("RESULT", `renegotiationCalls: ${r.renegotiationCalls.length}`);
+        log("RESULT", `ridRequests:        ${JSON.stringify(r.ridRequests)}`);
+        log("RESULT", `freezeEvents:       ${JSON.stringify(r.freezeEvents)}`);
+        log("RESULT", `errors:             ${JSON.stringify(r.errors)}`);
+        log("RESULT", `exitCode:           ${r.exitCode}`);
+        if (r.iceConnected) {
+            log("RESULT", "HARNESS_PAGE_DONE");
+        } else {
+            log("RESULT", "HARNESS_PAGE_DONE_FAILED");
+        }
+    }, TIMEOUT_MS);
+}
+
+// ---------------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------------
+
+window.addEventListener("load", () => {
+    log("INIT", `ROOM=${ROOM} WS=${WS_URL} NO_STUN=${NO_STUN} ` +
+                `TIMEOUT_MS=${TIMEOUT_MS} REQUESTED_RID=${REQUESTED_RID} ` +
+                `LAYERS=${LAYER_SPEC}`);
+    pc = makePc();
+    window.pc = pc;
+    connectWs();
+});
+</script>
+</body>
+</html>

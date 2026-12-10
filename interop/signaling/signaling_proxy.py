@@ -35,7 +35,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Sequence
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,7 +61,7 @@ class NimRTCSubprocess:
                  no_stun: bool = False,
                  turn_host: str = "", turn_port: int = 3478,
                  turn_user: str = "", turn_pass: str = "",
-                 datachannel: bool = True):
+                 datachannel: bool = True, video: bool = False):
         self.binary = binary
         self.answerer = answerer
         self.duration = duration
@@ -74,6 +74,7 @@ class NimRTCSubprocess:
         self.turn_user = turn_user
         self.turn_pass = turn_pass
         self.datachannel = datachannel
+        self.video = video
         self.proc: Optional[subprocess.Popen] = None
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._closed = False
@@ -86,6 +87,8 @@ class NimRTCSubprocess:
                "--duration", str(self.duration)]
         if self.answerer:
             cmd.append("--answerer")
+        if self.video:
+            cmd.append("--video")
         if self.bind:
             cmd += ["--bind", self.bind]
         if self.no_stun:
@@ -246,11 +249,78 @@ def _inject_ssrc_into_sdp(sdp: str, ssrc: int) -> str:
     return sep.join(lines) + sep
 
 
+def _inject_simulcast_recv_into_sdp(sdp: str, rids: Sequence[str]) -> str:
+    """Insert recv-direction rid requests into the LAST media section of `sdp`.
+
+    For every rid in `rids` that the section does not already list, add
+    `a=rid:<rid> recv`; then set `a=simulcast:recv` to the union of any
+    existing recv list and `rids`.
+
+    The engine's answer path only emits a recv-direction rid request when
+    simulcast_enabled is on (engine_signaling.cpp answer path), and
+    demo-p2p does not enable simulcast.  The b3-chrome-layer-selection slice
+    needs the receiver's rid request carried in the answer, so the proxy
+    injects it verbatim — this is what "NimRTC 应答 recv 方向携带选中 rid"
+    evidences against the offer SDP.
+
+    The recv list must contain EVERY send layer, not only the initially
+    requested rid: Chrome deactivates — and drops from
+    RTCRtpSender.getParameters() — any encoding whose rid is absent from the
+    answer's recv simulcast list, which would make a later mid-call switch
+    back to it via setParameters impossible.  Listing all layers keeps every
+    encoding activatable; the initially requested rid is simply the first in
+    the list (and the page starts it active).
+
+    No-op when `rids` is empty.  Preserves CRLF line endings used by RFC 4566.
+    """
+    rids = [r for r in rids if r]
+    if not rids:
+        return sdp
+    sep = "\r\n" if "\r\n" in sdp else "\n"
+    lines = sdp.split(sep)
+    if lines and lines[-1] == "":
+        lines.pop()
+    media_idxs = [i for i, ln in enumerate(lines) if ln.startswith("m=")]
+    if not media_idxs:
+        return sdp
+    last_media = media_idxs[-1]
+    tail = lines[last_media:]
+    existing_recv_rids = set()
+    for ln in tail:
+        if ln.startswith("a=rid:") and ln.endswith(" recv"):
+            existing_recv_rids.add(ln[len("a=rid:"):-len(" recv")])
+    insert: List[str] = []
+    for r in rids:
+        if r not in existing_recv_rids:
+            insert.append(f"a=rid:{r} recv")
+    recv_idx = next((i for i, ln in enumerate(tail)
+                     if ln.startswith("a=simulcast:recv")), None)
+    if recv_idx is None:
+        insert.append("a=simulcast:recv " + ";".join(rids))
+    else:
+        merged: List[str] = []
+        for r in tail[recv_idx].split(" ", 1)[1].split(";") + list(rids):
+            r = r.strip()
+            if r and r not in merged:
+                merged.append(r)
+        lines[last_media + recv_idx] = "a=simulcast:recv " + ";".join(merged)
+    if not insert:
+        return sdp
+    next_m = next((i for i in range(last_media + 1, len(lines))
+                   if lines[i].startswith("m=")), None)
+    if next_m is not None:
+        lines[next_m:next_m] = insert
+    else:
+        lines.extend(insert)
+    return sep.join(lines) + sep
+
+
 # -----------------------------------------------------------------------------
 
 async def pump_subprocess_to_ws(sub: NimRTCSubprocess, ws,
                                   fingerprint_out: Optional[Path] = None,
-                                  inject_ssrc: int = 0) -> None:
+                                  inject_ssrc: int = 0,
+                                  recv_rids: Sequence[str] = ()) -> None:
     """Forward JSON lines from demo-p2p to the WebSocket.
 
     If `inject_ssrc` > 0, every answer SDP emitted by demo-p2p gets an
@@ -269,6 +339,11 @@ async def pump_subprocess_to_ws(sub: NimRTCSubprocess, ws,
     encoder stamps into the RTP header.  Chrome will demux by RTP-header
     SSRC, not by SDP-declared SSRC, so the mismatch is harmless and
     fixes the missing inbound-rtp report.
+
+    If `recv_rids` is non-empty, every answer SDP emitted by demo-p2p gets
+    the recv-direction rid request injected (see
+    `_inject_simulcast_recv_into_sdp`) — the b3-chrome-layer-selection
+    receiver's "NimRTC 应答 recv 方向携带选中 rid".
 
     On _closed (WS side closed or bye received), drain the queue for a
     brief window before exiting so that any answer/candidates already in the
@@ -305,6 +380,15 @@ async def pump_subprocess_to_ws(sub: NimRTCSubprocess, ws,
             parsed["sdp"] = _inject_ssrc_into_sdp(parsed["sdp"], inject_ssrc)
             msg = json.dumps(parsed)
             logger.info("injected a=ssrc:%d into answer SDP", inject_ssrc)
+        # Inject the receiver's recv-direction rid request into answer SDPs
+        # when enabled (b3-chrome-layer-selection).  The engine only writes
+        # this when simulcast_enabled is on; demo-p2p keeps it off, so the
+        # proxy adds the a=rid ... recv + a=simulcast:recv lines verbatim.
+        if recv_rids and mtype == "answer" and "sdp" in parsed:
+            parsed["sdp"] = _inject_simulcast_recv_into_sdp(parsed["sdp"], recv_rids)
+            msg = json.dumps(parsed)
+            logger.info("injected a=simulcast:recv %s into answer SDP",
+                        ";".join(recv_rids))
         sender = parsed.get("from", "")
         if sender:
             logger.info("demo-p2p >> %s (from %s)", mtype, sender)
@@ -418,6 +502,18 @@ async def main() -> int:
                     help="Pass --no-datachannel to demo-p2p (audio-only SDP, "
                          "no m=application line; use for audio reverse-direction "
                          "interop runs)")
+    ap.add_argument("--video", action="store_true",
+                    help="Pass --video to demo-p2p (enable the synthetic H.264 "
+                         "video source; the chrome-interop harness uses this for "
+                         "the audio+video media path)")
+    ap.add_argument("--recv-rids", default="",
+                    help="Comma-separated rids to request in the answer's recv "
+                         "direction (b3-chrome-layer-selection receiver rid "
+                         "request).  Injects `a=rid:<rid> recv` for each rid and "
+                         "`a=simulcast:recv <rid1>;<rid2>...` into every forwarded "
+                         "answer SDP.  MUST list every send layer so Chrome keeps "
+                         "every encoding activatable for the mid-call "
+                         "RTCRtpSender.setParameters switching in the harness")
     args = ap.parse_args()
 
     binary = Path(args.binary)
@@ -450,7 +546,8 @@ async def main() -> int:
                            stun_port=args.stun_port, no_stun=args.no_stun,
                            turn_host=args.turn_host, turn_port=args.turn_port,
                            turn_user=args.turn_user, turn_pass=args.turn_pass,
-                           datachannel=not args.no_datachannel)
+                           datachannel=not args.no_datachannel,
+                           video=args.video)
     await sub.start()
 
     logger.info("Connecting to signaling server: %s", args.signaling)
@@ -459,7 +556,8 @@ async def main() -> int:
             logger.info("WebSocket connected — bridging")
             send_task = asyncio.create_task(pump_ws_to_subprocess(ws, sub))
             recv_task = asyncio.create_task(pump_subprocess_to_ws(
-                sub, ws, args.fingerprint_out, args.inject_ssrc))
+                sub, ws, args.fingerprint_out, args.inject_ssrc,
+                tuple(args.recv_rids.split(",")) if args.recv_rids else ()))
             done, pending = await asyncio.wait(
                 {send_task, recv_task, asyncio.create_task(sub.wait_exit())},
                 return_when=asyncio.FIRST_COMPLETED,

@@ -32,6 +32,29 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after `v1.4.0`.
 
+### Added
+
+- **Chrome layer-selection evidence harness (`B3`).**  The interop rig now
+  proves layer selection against a real headless Chrome: Chrome offers
+  simulcast (multi `rid`) and NimRTC (`demo-p2p` behind
+  `interop/signaling/signaling_proxy.py`) answers with a recv-direction rid
+  request (proxy-injected `a=rid:<rid> recv` + `a=simulcast:recv` carrying
+  **every** send layer — Chrome deactivates any encoding absent from the
+  answer's recv list and drops it from `RTCRtpSender.getParameters()`, which
+  would make a later `setParameters` switch back to it impossible).
+  `tests/wolfssl_dtls/test_nimrtc_chrome.js` (new `--scenario simulcast-recv`
+  mode) drives the requested layer 0→1→0 *through the existing R4-2 hysteresis
+  rule* (replicated in the driver from
+  `src/engine/src/video_simulcast_negotiation.hpp`), applies each request via
+  `RTCRtpSender.setParameters` (the only non-renegotiation mid-call switch),
+  and observes Chrome's actual sent layer via per-encoding outbound-rtp
+  `framesSent`.  Every run writes
+  `interop/chrome/artifacts/<stamp>-simulcast-recv/` with the SDP pair,
+  both-sides stats, the switch log, a freeze-gap record (the engine's existing
+  `freeze_threshold_ms` = 150 ms), and a `RERUN.txt` rerun command (DoD).
+  The new `interop/chrome/test_chrome_simulcast.html` page and the proxy's
+  `--video` / `--recv-rids` flags back the scenario.
+
 ## [1.4.0] - 2026-12-09
 
 ### Status: Stable

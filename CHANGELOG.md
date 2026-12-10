@@ -34,6 +34,16 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **VP9 SVC send SDP metadata + engine config key (`S2`).**  The SDP layer
+  now round-trips VP9 `a=fmtp` parameters without loss and exposes a
+  read-only name lookup (`parse_vp9_fmtp_params` / `Vp9FmtpParams::param`,
+  RFC 7741 §6) on `MediaDescription::fmtp`.  The SVC send metadata rides
+  under the standard `profile-id` name, and an answer that carries no SVC
+  metadata negotiates single-layer send — a downward gate, never an upward
+  one (no error, no half-open).  A new additive `EngineConfig::svc_send_layers`
+  key (default 0 = single-layer, today's behaviour) turns layered send on
+  when set ≥ 2; `svc_config.hpp` documents the send side as same-source
+  with S1's encoder configuration.
 - **Chrome layer-selection evidence harness (`B3`).**  The interop rig now
   proves layer selection against a real headless Chrome: Chrome offers
   simulcast (multi `rid`) and NimRTC (`demo-p2p` behind

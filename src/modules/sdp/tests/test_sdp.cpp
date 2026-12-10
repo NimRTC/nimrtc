@@ -631,6 +631,23 @@ MediaDescription simulcast_video_media() {
     return m;
 }
 
+/// A VP9 video m-line carrying SVC send metadata under the standard
+/// `profile-id` fmtp parameter — the golden shape of slice
+/// s2-svc-negotiation (RFC 7741 §6, internal standard).
+MediaDescription vp9_svc_video_media() {
+    MediaDescription m;
+    m.type = MediaType::Video;
+    m.port = 9;
+    m.protocol = "UDP/TLS/RTP/SAVPF";
+    m.formats = {"98"};
+    m.direction = Direction::SendRecv;
+    m.mid = "1";
+    m.connection_address = "0.0.0.0";
+    m.rtpmap.emplace("98", MediaDescription::RtpMap{"VP9", 90000, 1});
+    m.fmtp.emplace("98", "profile-id=1;max-fs=3600;max-fr=30");
+    return m;
+}
+
 // -----------------------------------------------------------------------------
 // Captured Chrome SDP — golden strings for the Chrome simulcast dialect.
 //
@@ -1157,6 +1174,145 @@ TEST(SdpRidSimulcast, ChromeUnknownRidParamsArePreserved) {
     const auto& m2 = r2.value().media[0];
     ASSERT_EQ(m2.rids[0].restrictions, m1.rids[0].restrictions);
     EXPECT_EQ(m2.rids[0].params, m1.rids[0].params);
+}
+
+// -----------------------------------------------------------------------------
+// VP9 SVC fmtp golden tests (s2-svc-negotiation) — the SDP half of SVC send
+// negotiation: the fmtp parameter list carries the SVC metadata under the
+// standard `profile-id` name (RFC 7741 §6) and round-trips without loss.
+// -----------------------------------------------------------------------------
+
+/// Acceptance criterion 1 (往返): an offer carrying SVC metadata survives
+/// parse → munge → parse field-equal — the emitted fmtp line is the golden
+/// shape and the parsed view agrees pair-for-pair with the source.
+TEST(SdpVp9SvcFmtp, SvcFmtpOfferRoundTrips) {
+    const std::string kFmtp = "profile-id=1;max-fs=3600;max-fr=30";
+
+    SessionDescription sdp;
+    sdp.media.push_back(vp9_svc_video_media());
+
+    Munger munger;
+    auto r = munger.to_sdp(sdp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const std::string emitted = r.value();
+    EXPECT_NE(emitted.find("a=fmtp:98 profile-id=1;max-fs=3600;max-fr=30\r\n"),
+              std::string::npos);
+
+    Parser p;
+    auto r2 = p.parse(emitted);
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& m = r2.value().media[0];
+    ASSERT_EQ(m.fmtp.size(), 1u);
+    EXPECT_EQ(m.fmtp.at("98"), kFmtp);
+    // The structured view agrees with the source pair-for-pair.
+    auto view = parse_vp9_fmtp_params(m.fmtp.at("98"));
+    ASSERT_EQ(view.params.size(), 3u);
+    EXPECT_EQ(view.params[0],
+              (std::pair<std::string, std::string>{"profile-id", "1"}));
+    EXPECT_EQ(view.params[1],
+              (std::pair<std::string, std::string>{"max-fs", "3600"}));
+    EXPECT_EQ(view.params[2],
+              (std::pair<std::string, std::string>{"max-fr", "30"}));
+}
+
+/// The engine reads the answer's SVC metadata by name through the view — it
+/// never splits fmtp parameter strings itself.  `profile-id` is the standard
+/// RFC 7741 name for the SVC profile, so it is the lookup key.
+TEST(SdpVp9SvcFmtp, ProfileIdIsReadableByName) {
+    const char* offer =
+        "v=0\r\n"
+        "o=- 1 2 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 98\r\n"
+        "c=IN IP4 0.0.0.0\r\n"
+        "a=rtpmap:98 VP9/90000\r\n"
+        "a=fmtp:98 profile-id=1;max-fs=3600;max-fr=30\r\n"
+        "a=sendrecv\r\n";
+    Parser p;
+    auto r = p.parse(offer);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const auto& m = r.value().media[0];
+
+    auto view = parse_vp9_fmtp_params(m.fmtp.at("98"));
+    EXPECT_EQ(view.param("profile-id"), std::optional<std::string>("1"));
+    EXPECT_EQ(view.param("max-fs"), std::optional<std::string>("3600"));
+    EXPECT_EQ(view.param("max-fr"), std::optional<std::string>("30"));
+    EXPECT_EQ(view.param("unknown"), std::nullopt);
+}
+
+/// Acceptance criterion 3 (不支持降级): a peer that does not carry SVC
+/// metadata back in the answer negotiates single-layer send.  No fmtp line
+/// for the codec, or one without `profile-id`, yields no SVC declaration —
+/// `param("profile-id")` is nullopt, so the sender falls back to today's
+/// single-layer path (the negotiation is a downward gate, never an upward
+/// one; no error, no half-open).
+TEST(SdpVp9SvcFmtp, AnswerWithoutSvcMetadataIsSingleLayer) {
+    const char* answer_no_fmtp =
+        "v=0\r\n"
+        "o=- 1 2 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 98\r\n"
+        "c=IN IP4 0.0.0.0\r\n"
+        "a=rtpmap:98 VP9/90000\r\n"
+        "a=recvonly\r\n";
+    const char* answer_no_profile =
+        "v=0\r\n"
+        "o=- 1 2 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 98\r\n"
+        "c=IN IP4 0.0.0.0\r\n"
+        "a=rtpmap:98 VP9/90000\r\n"
+        "a=fmtp:98 max-fs=3600;max-fr=30\r\n"
+        "a=recvonly\r\n";
+
+    Parser p;
+    auto r = p.parse(answer_no_fmtp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const auto& m0 = r.value().media[0];
+    EXPECT_TRUE(m0.fmtp.empty());
+    // No fmtp line → no SVC declaration at all.
+    EXPECT_EQ(parse_vp9_fmtp_params({}).param("profile-id"), std::nullopt);
+
+    auto r2 = p.parse(answer_no_profile);
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& m1 = r2.value().media[0];
+    auto view = parse_vp9_fmtp_params(m1.fmtp.at("98"));
+    // Non-SVC parameters stay readable…
+    EXPECT_EQ(view.param("max-fs"), std::optional<std::string>("3600"));
+    // …but the absence of profile-id means single-layer negotiation.
+    EXPECT_EQ(view.param("profile-id"), std::nullopt);
+}
+
+/// Acceptance criterion 1's byte-exactness: the fmtp text round-trips even
+/// with non-canonical spacing or case, because the parser stores the
+/// parameter list verbatim and the munger emits it verbatim — the view is
+/// derived for lookup only, never written back to the wire.
+TEST(SdpVp9SvcFmtp, FmtpTextRoundTripsVerbatim) {
+    SessionDescription sdp;
+    sdp.media.push_back(vp9_svc_video_media());
+    sdp.media[0].fmtp.at("98") = "PROFILE-ID=2 ;  max-fs=4096";
+
+    Munger munger;
+    auto r = munger.to_sdp(sdp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    EXPECT_NE(r.value().find("a=fmtp:98 PROFILE-ID=2 ;  max-fs=4096\r\n"),
+              std::string::npos);
+
+    Parser p;
+    auto r2 = p.parse(r.value());
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    EXPECT_EQ(r2.value().media[0].fmtp.at("98"), "PROFILE-ID=2 ;  max-fs=4096");
+
+    // Lookup is exact-match (mirrors RtpRestriction::param), so the odd
+    // casing is not normalized — the raw round-trip above is what the
+    // golden criterion pins, not case folding.
+    auto view = parse_vp9_fmtp_params("PROFILE-ID=2 ;  max-fs=4096");
+    EXPECT_EQ(view.param("PROFILE-ID"), std::optional<std::string>("2"));
+    EXPECT_EQ(view.param("profile-id"), std::nullopt);
+    EXPECT_EQ(view.param("max-fs"), std::optional<std::string>("4096"));
 }
 
 // -----------------------------------------------------------------------------

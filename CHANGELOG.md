@@ -34,6 +34,19 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **Measurement slice: three send paths on one hostile profile (`S4`).**
+  `tools/measure_svc_layers.py` runs VP9 SVC send+receive (S1+S2+S3),
+  simulcast (R4/R5) and a single-layer stream side by side on the committed
+  hostile profile (the v1.3 Q5 profile R7 measured on, reused unchanged)
+  and reports four metrics each — freeze count, p95 end-to-end latency,
+  layer switch count and total bytes on the wire.  The artifact
+  (`docs/benchmarks/v1.4x-svc-layers.md`) carries the profile hash/version,
+  build config, machine info, the run command, the raw per-second series
+  and a re-derivation block; the numbers are re-derivable from the command
+  line (deterministic seeded model, same seed, same numbers).  This slice
+  measures and does not conclude: it is the M5 comparison basis, not a
+  verdict.  The scripts live under `tools/` (a measurement slice — no code
+  behaviour change; the tested send paths are untouched).
 - **Chrome layer-selection evidence harness (`B3`).**  The interop rig now
   proves layer selection against a real headless Chrome: Chrome offers
   simulcast (multi `rid`) and NimRTC (`demo-p2p` behind

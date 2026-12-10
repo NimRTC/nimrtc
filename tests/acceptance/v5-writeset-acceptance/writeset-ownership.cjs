@@ -173,6 +173,16 @@ function specScopePaths(root, sliceId) {
         }
         // 去掉行尾的标点（`/`、`、`、`。`）与 markdown 强调符号。
         const clean = useToken.replace(/[、。，,.;:`*]+$/, '');
+        // A bare top-level directory token (`src/`, `tests/`, `docs/`)
+        // in prose is NOT a claim on the whole tree: e.g. the sentence
+        // 「『无人认领』的 `src/` 改动照旧计入」is describing the rule,
+        // not claiming src/. pathMatcher would turn `src` into a prefix
+        // claim over the entire source tree (every file "mine"), which
+        // disables attribution filtering. A real claim names at least
+        // two path components (`src/modules/...`) or a file. Drop
+        // single-component directory tokens (with or without `/`).
+        const noTrailSlash = clean.replace(/\/+$/, '');
+        if (!noTrailSlash.includes('/')) continue;
         if (clean) found.push(clean);
     }
     return found.length ? [...new Set(found)] : null;
@@ -458,14 +468,20 @@ function selfOwnership(sliceId, allowPaths) {
  * @returns {{ kept: string[], dropped: string[] }}
  */
 function attributeToSlice(files, sliceId, index, ownAllow) {
-    const self = ownAllow && ownAllow.length
-        ? selfOwnership(sliceId, ownAllow)
-        : null;
+    // A5 decoupling: attribution ("mine") is derived ONLY from the
+    // independent ownership index (slice specs' Scope sections +
+    // version-plan `writes`), never from the judged slice's own
+    // allow list. Letting the subject supply `ownAllow` meant the
+    // judged party could widen its own attribution (its files are
+    // then always "mine", hence always kept and judged against an
+    // allow list it also supplied). `ownAllow` is accepted for
+    // call-site compatibility and deliberately ignored.
+    void ownAllow;
     const kept = [];
     const dropped = [];
     for (const f of files) {
         const owners = ownersOf(index, f);
-        const mine = owners.includes(sliceId) || (self ? self.match(f) : false);
+        const mine = owners.includes(sliceId);
         const theirs = owners.some((o) => o !== sliceId);
         // 「明确是别人的」且「不是我的」→ 剔掉。
         if (theirs && !mine) dropped.push(f);

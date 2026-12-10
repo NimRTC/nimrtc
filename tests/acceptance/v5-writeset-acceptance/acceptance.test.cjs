@@ -28,6 +28,7 @@ const BUILD = path.join(ROOT, 'build');
 const SHARED = path.join(__dirname, 'writeset-boundary.cjs');
 
 const ws = require('./writeset-boundary.cjs');
+const ownership = require('./writeset-ownership.cjs');
 
 const FOUR_SLICES = [
     'v1-video-processing',
@@ -332,6 +333,23 @@ test('本片改动仅限验收范围（tests/acceptance/** 与本片规格）（
         `本片必要产物缺失：${v.missing.join(', ')}`);
     assert.ok(v.onTree.length >= 1,
         `本片产物必须在树上（已追踪文件）：${v.required.join(', ')}`);
+});
+
+// ---------------------------------------------------------------------------
+// A5 解耦：归属只来自独立索引，被判者不能用自带 allow 扩大认领
+// ---------------------------------------------------------------------------
+test('归属解耦：attributeToSlice 忽略 ownAllow（被判者不能自证认领）', () => {
+    const index = { owners: [
+        { id: 'other-slice', match: (f) => f === 'src/other/file.cpp' },
+        { id: 'my-slice', match: (f) => f === 'src/mine/file.cpp' },
+    ]};
+    // 即使被判者声称 ownAllow 覆盖了 other-slice 的文件，也必须被剔除。
+    const r = ownership.attributeToSlice(
+        ['src/other/file.cpp', 'src/mine/file.cpp', 'src/unclaimed/file.cpp'],
+        'my-slice', index, ['src/**']);
+    assert.deepEqual(r.dropped, ['src/other/file.cpp'],
+        'ownAllow 不得把兄弟片文件认领为本片');
+    assert.deepEqual(r.kept, ['src/mine/file.cpp', 'src/unclaimed/file.cpp']);
 });
 
 // ---------------------------------------------------------------------------

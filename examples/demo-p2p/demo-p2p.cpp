@@ -784,7 +784,7 @@ int run_signaling_proxy(nimrtc::engine::NimRTCEngine& engine,
     st.engine = &engine;
     st.answerer.store(answerer);
     st.duration_sec = duration_sec;
-    st.video_fps = (engine.video_source() != nullptr) ? 15 : 0;
+    st.video_fps = 0;  // resolved after engine.open() below (source created there)
 
     // DoD Gate #1: DataChannel is enabled by default (cfg.datachannel_backend
     // defaults to "web_transport" in EngineConfig).  --no-datachannel was
@@ -847,6 +847,7 @@ int run_signaling_proxy(nimrtc::engine::NimRTCEngine& engine,
     // produce_one(); we forward the frame into engine.send_video().
     // The codec adapter in init_video_plugins() picks the I420 planes
     // up and feeds the H.264 stub encoder → video sender → RTP.
+    st.video_fps = (engine.video_source() != nullptr) ? 15 : 0;
     if (auto* src = engine.video_source()) {
         src->set_callback([&engine](
                 const nimrtc::plugins::VideoSourceFrame& f) {
@@ -1163,7 +1164,9 @@ int main(int argc, char** argv) {
         cfg.video_sender_tuning.ssrc         = 0xCAFEBABEu;
         cfg.video_sender_tuning.payload_type = 102;
         cfg.video_sender_tuning.mtu          = 1200;
-        cfg.video_receiver_tuning.ssrc         = cfg.video_sender_tuning.ssrc;
+        // 0 = accept any peer SSRC (VideoReceiverConfig contract); the
+        // peer's SSRC is negotiated, not our local sender SSRC.
+        cfg.video_receiver_tuning.ssrc         = 0;
         cfg.video_receiver_tuning.payload_type = cfg.video_sender_tuning.payload_type;
         std::fprintf(stderr,
                      "[demo-p2p] video: enabled (640x480 @ 15 fps, H.264 stub)\n");

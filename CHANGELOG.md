@@ -69,6 +69,18 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   only with `--expect-video` (the demo's synthetic H.264 source is a stub that
   does not emit).  Artifacts
   are git-ignored (see `interop/chrome/.gitignore`).
+- **SM4-GCM SRTP CI leg (`G2`).**  The `gmssl-vendored / msvc` job now
+  configures with `-DNIMRTC_ENABLE_SRTP_SM4_GCM=ON`, builds G1's
+  engine-level SM4-GCM e2e target (`test_engine_srtp_sm4gcm_e2e`) in the
+  same job that already builds the vendored GmSSL (G2-1: together, no new
+  job), and runs it alongside the existing TLCP test via
+  `ctest -R "test_dtls_gmssl_tlcp|test_engine_srtp_sm4gcm_e2e"` — the
+  filter executes G1's positive control plus both negative controls, and
+  keeps TLCP green in the same run.  `.github/workflows/ci.yml` is in the
+  kernel protection domain, so this slice ships the verbatim patch
+  (`docs/plan/g2-ci-leg-patch.md`) and the local equivalents
+  (`tools/run_gm_srtp_ci_leg.ps1` / `.sh`); the orchestrator applies the
+  workflow patch out-of-slice.
 
 ## [1.4.0] - 2026-12-09
 

@@ -1,0 +1,13 @@
+# B4 chrome-harness artifacts — transient run outputs, never committed.
+#
+# The harness driver (tests/wolfssl_dtls/test_nimrtc_chrome.js) writes one
+# directory per run under artifacts/:
+#
+#   artifacts/<YYYYMMDD-HHMMSS>-<direction>/
+#     offer.sdp  answer.sdp  stats.json  frames.log  run.log  meta.json
+#
+# Retention policy: runs are kept locally for audit (each run leaves one
+# directory; consecutive runs share an identical file layout).  Artifacts are
+# NOT part of the git history — delete old run directories when they are no
+# longer needed, or pass `--artifact-dir` to the driver to write elsewhere.
+artifacts/

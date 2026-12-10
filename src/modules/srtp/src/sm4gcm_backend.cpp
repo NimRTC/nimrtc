@@ -96,6 +96,9 @@ constexpr std::size_t kSrtcpIndexTrailerLen = 4;
 /// first octet (RFC 7714 §9.1: "a single 0 bit" when E = 0).
 constexpr std::uint8_t kSrtcpEncryptedFlag = 0x80;
 
+/// RFC 3711 §3.3.2 replay window width.
+constexpr std::uint64_t kReplayWindow = 64;
+
 // ---------------------------------------------------------------------------
 // Big-endian helpers
 // ---------------------------------------------------------------------------
@@ -471,6 +474,12 @@ core::Result<void> Sm4GcmBackend::install(
     srtcp_index_ = 0;
     ssrc_ = 0;
     ssrc_known_ = false;
+    replay_known_ = false;
+    replay_highest_ = 0;
+    replay_bits_ = 0;
+    replay_dropped_ = 0;
+    srtcp_known_ = false;
+    srtcp_highest_ = 0;
 
     gmssl_secure_clear(session_key, sizeof(session_key));
 
@@ -495,23 +504,58 @@ core::Result<void> Sm4GcmBackend::init_inbound(
     return install(master_key, master_salt, suite_id, /*outbound=*/false);
 }
 
-void Sm4GcmBackend::observe_seq(std::uint16_t seq) noexcept {
-    if (seq_known_ && seq < seq_) {
-        // The sequence number went backwards: the sender rolled over
-        // past 2^16, so the ROC advances.
-        ++roc_;
-    }
-    seq_ = seq;
-    seq_known_ = true;
+std::uint32_t Sm4GcmBackend::estimate_roc(std::uint16_t seq) const noexcept {
+    if (!seq_known_) return roc_;
+    const std::uint32_t delta_back = static_cast<std::uint32_t>(seq_) - seq;
+    const std::uint32_t delta_fwd = static_cast<std::uint32_t>(seq) - seq_;
+    // RFC 3711 §3.3.1: only a step of more than half the sequence
+    // space across the boundary is a wrap. A small backward step is
+    // reordering and must not advance the ROC.
+    if (seq < seq_ && delta_back > 0x8000u) return roc_ + 1;
+    if (seq > seq_ && delta_fwd > 0x8000u && roc_ > 0) return roc_ - 1;
+    return roc_;
 }
 
-std::uint32_t Sm4GcmBackend::estimate_roc(std::uint16_t seq) const noexcept {
-    if (seq_known_ && seq < seq_) {
-        // The packet carries a SEQ below the last accepted one, so it
-        // belongs to the next rollover epoch.
-        return roc_ + 1;
+std::uint64_t Sm4GcmBackend::index_for(std::uint16_t seq) const noexcept {
+    return (static_cast<std::uint64_t>(estimate_roc(seq)) << 16) | seq;
+}
+
+void Sm4GcmBackend::observe_seq(std::uint16_t seq) noexcept {
+    if (seq_known_) {
+        const std::uint64_t idx = index_for(seq);
+        const std::uint64_t cur =
+            (static_cast<std::uint64_t>(roc_) << 16) | seq_;
+        if (idx > cur) {
+            roc_ = static_cast<std::uint32_t>(idx >> 16);
+            seq_ = seq;
+        }
+        // Late/reordered packet: ROC and seq_ stay (never go backwards).
+    } else {
+        seq_ = seq;
+        seq_known_ = true;
     }
-    return roc_;
+}
+
+bool Sm4GcmBackend::replay_accept(std::uint64_t index) noexcept {
+    if (!replay_known_) {
+        replay_known_ = true;
+        replay_highest_ = index;
+        replay_bits_ = 1u;
+        return true;
+    }
+    if (index > replay_highest_) {
+        const std::uint64_t shift = index - replay_highest_;
+        if (shift >= kReplayWindow) replay_bits_ = 1u;
+        else replay_bits_ = (replay_bits_ << shift) | 1u;
+        replay_highest_ = index;
+        return true;
+    }
+    const std::uint64_t back = replay_highest_ - index;
+    if (back >= kReplayWindow) return false;  // too old
+    const std::uint64_t bit = 1ull << back;
+    if (replay_bits_ & bit) return false;     // duplicate
+    replay_bits_ |= bit;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -678,6 +722,16 @@ core::Result<core::ByteSpan> Sm4GcmBackend::unprotect_rtp(
             "SM4-GCM backend: unprotect_rtp failed (authentication)");
     }
 
+    // RFC 3711 §3.3.2 replay check, only after authentication so an
+    // attacker cannot poison the window with unauthenticated indices.
+    const std::uint64_t index = index_for(seq);
+    if (!replay_accept(index)) {
+        ++replay_dropped_;
+        return core::Result<core::ByteSpan>::fail(
+            core::ErrorCode::ProtocolError,
+            "SM4-GCM backend: unprotect_rtp dropped replay/old packet");
+    }
+
     // The packet authenticated, so the observed sequence number is
     // genuine: commit the rollover.
     observe_seq(seq);
@@ -822,38 +876,47 @@ core::Result<core::ByteSpan> Sm4GcmBackend::unprotect_rtcp(
                                  (static_cast<std::uint32_t>(trailer[2]) << 8) |
                                  static_cast<std::uint32_t>(trailer[3]);
 
-    // An SRTCP packet with E = 0 is *tagged but not encrypted* (RFC
-    // 7714 §9.3): its plaintext is empty and the cipher is nothing but
-    // the authentication tag.  This backend always encrypts, so it only
-    // ever produces E = 1 — but an inbound E = 0 packet must still be
-    // handled correctly, because its "ciphertext" is empty and the
-    // payload length is not implied by the packet size.
-    (void)encrypted;
+    // RFC 7714 §9.3 (E=0): the WHOLE RTCP packet is associated data,
+    // the payload is sent in the clear, and the AEAD cipher is the
+    // authentication tag alone. Wire: [packet][tag][E|index].
+    // RFC 7714 §9.2 (E=1): AAD is header(8)+trailer, payload encrypted.
+    const std::size_t raw_len =
+        in_len - kSrtcpIndexTrailerLen - state_.tag_len;  // incl. 8B hdr
 
-    std::uint8_t aad[8 + kSrtcpIndexTrailerLen] = {};
-    std::memcpy(aad, in, 8);
-    std::memcpy(aad + 8, trailer, kSrtcpIndexTrailerLen);
+    std::uint8_t aad_hdr[8 + kSrtcpIndexTrailerLen] = {};
+    std::memcpy(aad_hdr, in, 8);
+    std::memcpy(aad_hdr + 8, trailer, kSrtcpIndexTrailerLen);
 
     std::uint8_t nonce[kSessionSaltLen];
     impl_build_srtcp_nonce(state_.session_salt, ssrc, index, nonce);
 
-    const std::size_t payload_len = in_len - 8 - kSrtcpIndexTrailerLen - state_.tag_len;
+    const std::size_t payload_len = encrypted ? (raw_len - 8) : 0;
 
-    if (out_buf_.size() < 8 + payload_len) {
-        out_buf_.resize(8 + payload_len);
-    }
+    if (out_buf_.size() < raw_len) out_buf_.resize(raw_len);
     std::uint8_t* out = out_buf_.data();
-    std::memcpy(out, in, 8);
+    if (!encrypted) std::memcpy(out, in, raw_len);
 
     SM4_KEY key;
     sm4_set_encrypt_key(&key, state_.session_key);
-
-    const int rc = sm4_gcm_decrypt(&key,
-                                    nonce, sizeof(nonce),
-                                    aad, sizeof(aad),
-                                    in + 8, payload_len,
-                                    tag, state_.tag_len,
-                                    out + 8);
+    int rc;
+    if (encrypted) {
+        std::memcpy(out, in, 8);
+        rc = sm4_gcm_decrypt(&key, nonce, sizeof(nonce),
+                             aad_hdr, sizeof(aad_hdr),
+                             in + 8, payload_len, tag, state_.tag_len,
+                             out + 8);
+    } else {
+        // AAD = whole raw packet + trailer; empty plaintext.
+        // Build aad in scratch (work_buf_ is free on inbound path).
+        if (work_buf_.size() < raw_len + kSrtcpIndexTrailerLen)
+            work_buf_.resize(raw_len + kSrtcpIndexTrailerLen);
+        std::memcpy(work_buf_.data(), in, raw_len);
+        std::memcpy(work_buf_.data() + raw_len, trailer,
+                    kSrtcpIndexTrailerLen);
+        rc = sm4_gcm_decrypt(&key, nonce, sizeof(nonce),
+                             work_buf_.data(), raw_len + kSrtcpIndexTrailerLen,
+                             in, 0, tag, state_.tag_len, out);
+    }
     gmssl_secure_clear(&key, sizeof(key));
 
     if (rc != 1) {
@@ -862,9 +925,19 @@ core::Result<core::ByteSpan> Sm4GcmBackend::unprotect_rtcp(
             "SM4-GCM backend: unprotect_rtcp failed (authentication)");
     }
 
+    // SRTCP replay check (RFC 3711 §3.4): indices are strictly
+    // increasing per sender; a repeated/older index is a replay.
+    if (srtcp_known_ && index <= srtcp_highest_) {
+        ++replay_dropped_;
+        return core::Result<core::ByteSpan>::fail(
+            core::ErrorCode::ProtocolError,
+            "SM4-GCM backend: unprotect_rtcp dropped replay packet");
+    }
+    srtcp_known_ = true;
+    srtcp_highest_ = index;
     srtcp_index_ = index + 1;
 
-    return core::Result<core::ByteSpan>::ok(core::ByteSpan(out, 8 + payload_len));
+    return core::Result<core::ByteSpan>::ok(core::ByteSpan(out, raw_len));
 }
 
 std::uint32_t Sm4GcmBackend::current_roc() const noexcept {
@@ -882,6 +955,12 @@ void Sm4GcmBackend::reset() noexcept {
     srtcp_index_ = 0;
     ssrc_ = 0;
     ssrc_known_ = false;
+    replay_known_ = false;
+    replay_highest_ = 0;
+    replay_bits_ = 0;
+    replay_dropped_ = 0;
+    srtcp_known_ = false;
+    srtcp_highest_ = 0;
     work_buf_.clear();
     out_buf_.clear();
 }

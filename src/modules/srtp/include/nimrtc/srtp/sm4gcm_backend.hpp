@@ -83,6 +83,9 @@ public:
 
     std::uint32_t current_roc() const noexcept override;
     void reset() noexcept override;
+    std::uint64_t replay_attacks_dropped() const noexcept override {
+        return replay_dropped_;
+    }
 
 private:
     /// Derived session state.  `installed_` gates every operation:
@@ -106,30 +109,34 @@ private:
                                bool outbound) noexcept;
 
     /**
-     * @brief Commit an observed RTP sequence number, advancing the ROC.
+     * @brief Commit an observed RTP sequence number.
      *
-     * The 48-bit SRTP packet index is `ROC || SEQ`.  The SEQ comes
-     * from the RTP header (the RTP layer owns it); the ROC is the
-     * backend's job, and it increments when the SEQ wraps past
-     * `2^16` (RFC 3711 §3.3.1).
-     *
-     * @param seq the sequence number just processed.
+     * RFC 3711 §3.3.1: the ROC advances only when SEQ steps *forwards*
+     * past the 16-bit boundary relative to the last index (a backward
+     * step on its own is reordering, not a wrap).  See `roc_for`.
      */
     void observe_seq(std::uint16_t seq) noexcept;
 
     /**
-     * @brief Estimate the ROC to use for an incoming packet.
+     * @brief ROC for `seq` by RFC 3711 §3.3.1 index estimation.
      *
-     * The seam's contract is one in-order stream per session, so the
-     * ROC is a simple counter: it advances exactly when the observed
-     * SEQ wraps relative to the last one we accepted.
-     *
-     * @param seq the sequence number of the packet about to be
-     *            unprotected.
-     *
-     * @return the ROC that the packet's nonce must be built with.
+     * Let `s_l` be the last accepted SEQ and `v` its 48-bit index.
+     * If `seq < s_l` and `s_l - seq > 2^15`, this is a forward wrap:
+     * ROC+1.  If `seq > s_l` and `seq - s_l > 2^15`, the packet is a
+     * late arrival from the previous epoch: ROC-1 (when ROC>0).
+     * Otherwise the current ROC.  Plain reordering (small backward
+     * step) never advances the ROC.
      */
     std::uint32_t estimate_roc(std::uint16_t seq) const noexcept;
+
+    /// Index `i` (48-bit) for `seq` under current ROC estimate.
+    std::uint64_t index_for(std::uint16_t seq) const noexcept;
+
+    /**
+     * @brief RFC 3711 §3.3.2 replay check + commit, post-authentication.
+     * @return false if replay/too-old (already counted by caller).
+     */
+    bool replay_accept(std::uint64_t index) noexcept;
 
     State state_;
 
@@ -149,6 +156,16 @@ private:
 
     /// The 31-bit SRTCP index.
     std::uint32_t srtcp_index_ = 0;
+
+    /// RFC 3711 §3.3.2 replay window (64 packets, as in srtp.hpp Config).
+    static constexpr std::size_t kReplayWindowBits = 64;
+    bool replay_known_ = false;
+    std::uint64_t replay_highest_ = 0;   // 48-bit index of newest accepted
+    std::uint64_t replay_bits_ = 0;      // bit i = index (highest_-i) seen
+    std::uint64_t replay_dropped_ = 0;
+    // SRTCP replay: highest authenticated index seen (inbound).
+    bool srtcp_known_ = false;
+    std::uint32_t srtcp_highest_ = 0;
 
     /// Scratch buffers (protect output / unprotect output).
     ///

@@ -160,6 +160,23 @@ public:
 
     virtual std::uint32_t current_roc() const noexcept = 0;
     virtual void reset() noexcept = 0;
+
+    /**
+     * @brief Number of inbound packets this backend has dropped as
+     *        replays (RFC 3711 §3.3.2 replay detection).
+     *
+     * Additive, non-pure: a backend whose library does its own replay
+     * check counts the drops it observes there (e.g. libsrtp's
+     * `srtp_err_status_replay_fail` / `_replay_old`); a hand-rolled
+     * backend counts its own window hits.  The pre-existing default
+     * of 0 is exactly the defect this accessor removes: before it,
+     * nothing could be counted, so the aggregated
+     * `replay_attacks_dropped` stat was permanently zero and read as
+     * "never attacked" when it meant "never checked".
+     */
+    virtual std::uint64_t replay_attacks_dropped() const noexcept {
+        return 0;
+    }
 };
 
 // ---------------------------------------------------------------------------

@@ -147,6 +147,9 @@ public:
     void on_handshake_complete(OnCompleteCb cb) noexcept override;
     plugins::Status export_srtp_key_material(
         std::span<std::uint8_t, 60> out) noexcept override;
+    plugins::Status send_app_data(std::span<const std::uint8_t> bytes) noexcept override;
+    std::vector<std::vector<std::uint8_t>> take_app_data() noexcept override;
+    bool supports_app_data() const noexcept override { return true; }
 
     // ---- Stats (mirrors DtlsSessionWolfSSL::Stats) ------------------------
     struct Stats {

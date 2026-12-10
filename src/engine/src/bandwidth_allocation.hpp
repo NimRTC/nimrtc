@@ -569,24 +569,34 @@ inline std::vector<SvcLayerShare> allocate_svc_ladder_shares(
                 ? (target - out[idx].allocated_bps)
                 : 0u;
         while (missing > 0) {
-            // Donors are the layers *below* the current layer in priority
-            // (processed later): a higher layer's top-up never drains an
-            // already-protected lower layer below its own floor.  The scan
-            // is deterministic (the first largest wins), so the same input
-            // always gives the same allocation.
+            // Donors are any other layer's surplus above its own floor
+            // target: a top-up never drains a donor below its floor, and
+            // processing in protection order (base layer first) means a
+            // lower rung is secured before a higher one is topped up.
+            // The scan is deterministic (the largest surplus wins), so
+            // the same input always gives the same allocation.
             std::size_t donor = out.size();
-            std::uint32_t donor_bps = 0;
+            std::uint32_t donor_surplus = 0;
             for (std::size_t i = 0; i < out.size(); ++i) {
                 if (i == idx) continue;
-                if (rank[i] <= rank[idx]) continue;
-                if (out[i].allocated_bps > donor_bps) {
+                std::uint32_t donor_floor = 0;
+                if (layers[i].resolution_floor != 0 &&
+                    layers[i].height >= layers[i].resolution_floor) {
+                    donor_floor = std::min(
+                        stream_share_bps, std::max(1u, floor_nominal[i]));
+                }
+                const std::uint32_t surplus =
+                    out[i].allocated_bps > donor_floor
+                        ? out[i].allocated_bps - donor_floor
+                        : 0u;
+                if (surplus > donor_surplus) {
                     donor = i;
-                    donor_bps = out[i].allocated_bps;
+                    donor_surplus = surplus;
                 }
             }
-            if (donor == out.size() || donor_bps == 0) break;
+            if (donor == out.size() || donor_surplus == 0) break;
             const std::uint32_t take =
-                missing < donor_bps ? missing : donor_bps;
+                missing < donor_surplus ? missing : donor_surplus;
             out[donor].allocated_bps -= take;
             out[idx].allocated_bps += take;
             missing -= take;

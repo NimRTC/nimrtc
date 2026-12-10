@@ -81,6 +81,7 @@ B2（Chrome 的 simulcast 方言）、B3（层选择）、B4（harness 进 CI）
   - `interop/chrome/artifacts/**`（每次跑的落盘证据；每个方向至少入库一份代表）
 - tests/wolfssl_dtls/test_nimrtc_chrome.js（扩；或另起同名目录下的新脚本，旧的保持可跑）
 - interop/signaling/**（信令 shim：房间 / 方向参数，如果需要）
+- examples/demo-p2p/demo-p2p.cpp（例外授权：仅修复视频发送门控顺序与视频接收 SSRC 绑定两处缺陷）
 - CHANGELOG.md
 - specs/slices/b1-chrome-direct-interop.md（本文件）
 
@@ -273,7 +274,7 @@ interop/chrome/artifacts/<UTC 时间戳>-<方向>/
 
 1. **`demo-p2p --video` 的「合成 H.264」不是 Chrome 能解码的 H.264。**
    写规格时假定 `demo-p2p --video` 是「合成 H.264」、Chrome 能解。实际核实：
-   `src/modules/h264` 的编码器是 **stub**（`codec_plugin.cpp` 的 `encode()` 发射
+   `src/modules/h264` 的编码器是 **stub**（`h264 codec plugin` 的 `encode()` 发射
    SPS/PPS/IDR 三段固定字节 + frame_seq 填充的**假 Annex B**），只有同模块的
    stub 解码器认它。headless Chrome（158）**支持** H.264 解码（
    `MediaSource.isTypeSupported('avc1.42E01E')` 为 true），但收到假流后
@@ -326,7 +327,7 @@ interop/chrome/artifacts/<UTC 时间戳>-<方向>/
 9. **全量 ctest 验证**：OpenH264 使能后全量
    `ctest --test-dir build --output-on-failure -C Debug` 共 3005 个用例，
    除 `test_dtls_gmssl_tlcp` / `test_dtls_gmssl_use_srtp` 两个**已知环境性
-   失败**外全部通过——这两个用例需要 `gmssl.exe` 在 PATH 上（AGENTS.md 已注明
+   失败**外全部通过——这两个用例需要 `gmssl.exe` 在 PATH 上（项目说明文档已注明
    「那是环境问题，不是代码问题」）。本片写集不触碰 DTLS/GmSSL；补建
    `nimrtc_gmssl_cli` 目标（产出 `build/gmssl-bin/Debug/gmssl.exe`）并把该目录
    加进 PATH 后，这两个用例也通过，即全量 3005/3005 可达。

@@ -137,11 +137,21 @@ struct NIMRTC_API_STABLE MediaDescription {
     // encoding) or "recv" (the encoding the answerer wants to receive).
     // `restrictions` holds any trailing parameters verbatim
     // ("pt=97", "max-width=320", ...) so a restricted description can
-    // round-trip without loss.
+    // round-trip without loss.  Chrome writes a parameter list here
+    // ("pt=96;max-width=1280;max-height=720;max-fps=30"); unknown
+    // parameters are preserved, because RFC 8853 §4.1 requires a
+    // receiver to ignore restriction parameters it does not understand.
     struct RtpRestriction {
         std::string id;
         std::string direction;
         std::string restrictions;
+        // Ordered name=value view of `restrictions` (additive; ADR-015).
+        // Populated by the parser, used for name lookup only — writing
+        // still goes through `restrictions` verbatim, so parameter order,
+        // spacing, case and unknown parameters round-trip byte-exact.
+        // A token without '=' is stored as {"token", ""}.
+        std::vector<std::pair<std::string, std::string>> params;
+        std::optional<std::string> param(std::string_view name) const;
     };
     std::vector<RtpRestriction> rids;
 
@@ -173,6 +183,20 @@ struct NIMRTC_API_STABLE MediaDescription {
     // The same data is also mirrored positionally in SessionDescription::msids.
     std::optional<Msid> msid;
 };
+
+// -----------------------------------------------------------------------------
+// Simulcast rid-list entry helpers (RFC 8853 §5)
+// -----------------------------------------------------------------------------
+// A `a=simulcast` rid-list entry may carry Chrome's "~" pause marker
+// ("~h" = the rid h was paused via setParameters({active:false})).
+// The marker stays in the stored string so the list round-trips byte-exact;
+// these helpers name the semantics without touching the model's
+// vector<string> fields (ADR-015 — the engine reads those fields directly).
+//
+//   "~h" -> true  ;  "h" -> false
+NIMRTC_API_STABLE bool rid_is_paused(std::string_view entry) noexcept;
+//   "~h" -> "h"  ;  "h" -> "h"
+NIMRTC_API_STABLE std::string_view rid_id(std::string_view entry) noexcept;
 
 // -----------------------------------------------------------------------------
 // Session description

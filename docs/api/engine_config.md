@@ -217,15 +217,22 @@ to profiles the engine does not know.) Concretely:
 
 Selecting `SRTP_SM4_GCM` requires the `gmssl-sm4` SRTP backend to be
 registered; if it is not, `open()` fails at backend resolution with
-`kEngineInvalidParam`.
+`kEngineInvalidParam`. The `gmssl-sm4` backend is compiled in **only**
+when `NIMRTC_ENABLE_SRTP_SM4_GCM=ON` is set at configure time — a
+default build does not register it (the same opt-in discipline that
+ADR-013 applies to the `"gmssl"` DTLS backend).
 
-**Interoperability scope.** The SM4-GCM profile uses a **NimRTC-private
-DTLS-SRTP profile id** (`0xFF01`) — SM4-GCM has no IANA-assigned SRTP
-Protection Profile id. It is negotiated exclusively over NimRTC's own
-DTLS `use_srtp` negotiation layer, so **`SRTP_SM4_GCM` interoperates
-with NimRTC peers only**: it does **not** negotiate with wolfSSL
-peers, Chrome or Firefox. The AES-* profiles remain interoperable as
-before.
+**Interoperability scope.** `SRTP_SM4_GCM` supports **NimRTC ↔ NimRTC
+interop only** — it is a GmSSL-backend feature, and it is never
+negotiated with a third-party stack. The profile uses a
+**NimRTC-private DTLS-SRTP profile id** (`0xFF01`): SM4-GCM has no
+IANA-assigned SRTP Protection Profile id, so it is negotiated
+exclusively over NimRTC's own DTLS `use_srtp` negotiation layer.
+**`SRTP_SM4_GCM` does not interoperate with wolfSSL, Chrome or
+Firefox** — interop with those peers uses the **standard SRTP
+profiles** (AES-CM / AES-GCM), which is a separate browser-interop
+claim (the plan's B1–B4) and never involves SM4-GCM. The AES-*
+profiles remain interoperable as before.
 
 The profile is fixed at `open()` time; changing it requires rebuilding
 the engine (no mid-call re-negotiation).

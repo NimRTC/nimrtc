@@ -337,6 +337,22 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   （不合就硬失败，不静默错合）。
   `src/third_party/vendor.json` 的 pin 与 gitlink **不变**，
   `tools/check_vendor.py` 仍通过。
+- **SM4-GCM SRTP 的引擎级端到端证明（NimRTC ↔ NimRTC）**
+  （g1-gm-srtp-e2e，G1）。
+  两个 `NimRTCEngine` 实例配置 `srtp_profile = "SRTP_SM4_GCM"`，
+  经**真实**的 GmSSL DTLS 握手协商出 `dtls::SrtpProfile::Sm4Gcm`
+  （NimRTC 私有 profile id `0xFF01`），把 SM4-GCM SRTP 密钥装进
+  `"gmssl-sm4"` 后端，并在**引擎自身的 protect → unprotect 接缝**
+  （非直接后端调用）上字节一致地往返媒体。
+  负向对照：一端 `SRTP_SM4_GCM` + 另一端 `SRTP_AES128_CM_SHA1_80`
+  → 握手失败、双方都不装密钥、收不到媒体，上报
+  `CallFailure::kDtlsFailed` + `"dtls-handshake-failed"`，错误文本
+  点名两个 profile；`srtp_profile = "SRTP_BOGUS"` → `open()` 失败
+  （`kEngineInvalidParam`，错误文本点名 `SRTP_BOGUS`）。
+  `NIMRTC_ENABLE_SRTP_SM4_GCM` / `NIMRTC_ENABLE_DTLS_GMSSL` 任一个
+  OFF 时，新用例在默认构建里存在并以显式 skip 记录（目标无条件注册）。
+  > **互通范围：NimRTC ↔ NimRTC。** 本条是自洽引擎链路的端到端
+  > 证明，**不**暗示与任何第三方国密产品互通。
 - **传输策略 / 会话 / DTLS 握手搬进 `detail::TransportManager`
   （v1-transport-manager-session，A4b2）。** 只搬家，**行为不变**：
   `init_transport_strategy`（策略名 → `TransportRequirements` 的 Selector 运行）、
@@ -539,6 +555,21 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `set_video_receive_max_layer(stream_id, max_layer)`。**新增一个公共头**
   （ADR-015 增量，204 → 205）：`modules/vp9/include/nimrtc/vp9/svc.hpp`。
   无 layer-info 的单层流按 base 处理（今天的行为，SVC 统计保持空）。
+- **VP9 SVC 发送（s1-vp9-svc-send）。** 发送端用 libvpx 的 SVC 模式配置
+  至少两个空间层（`VP9E_SET_SVC` / `VP9E_SET_SVC_PARAMETERS`），每层独立的
+  编码状态由单个 libvpx 编码器维持（层 i 的参考帧属于层 i，切换不发关键帧），
+  并新增发送侧 RFC 9559 写路径 `vp9/svc_writer.hpp`（`write_payload_descriptor`
+  / `write_scalability_structure`），与接收侧 `vp9/svc.hpp` 的解析逐字节对称
+  —— 本片写出的 SS 经 `parse_payload_descriptor` 解析回字段级一致。发送器通过
+  `ISvcSendControl` 切换发射层（`set_active_spatial_layer`）：编码端始终从层 0
+  编码全部层（每帧各层状态都推进），发射端只发 0..active 层（接收端的祖先
+  闭包），因此切换上/下**不重建编码会话、不请求关键帧**——切回高层的首帧是
+  inter 帧。**公共面纯 additive**（ADR-015）：`plugins::VideoCodecStats` 新增
+  `spatial_layers` / `encoded_layer` / `layers_encoded[]`（单层编码器保持默认
+  1 / 0 / 空）；**新增一个公共头**（209 → 210）：
+  `modules/vp9/include/nimrtc/vp9/svc_writer.hpp`（manifest 与分类基线同步
+  更新）。libvpx 行未编译进构建时（`NIMRTC_PLUGINS_LIBVPX_ON` 未定义）合成
+  round-trip 测试照跑，真实输出测试按 gtest 约定 skip。
 - **生产就绪判据文档（v4-production-readiness，V4；`version/v8` 归属）。
   新增 `docs/plan/production-readiness.md`** —— 一份跨发布的
   「done for production」定义：聚合每个版本各自的 DoD，给可复核的判定

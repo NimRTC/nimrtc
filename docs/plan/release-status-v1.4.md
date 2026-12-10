@@ -1,6 +1,39 @@
-# v1.4 Release Status — why there is no `v1.4.0` tag yet
+# v1.4 Release Status
 
-> **This page exists to stop a specific misreading.**
+> **2026-12-10 update: the `v1.4.0` tag now exists, but no GitHub Release has been published.**
+>
+> The annotated, SSH-signed tag `v1.4.0` was cut on 2026-12-09 at
+> `9c4a6dff` (`chore(release): mark v1.4.0 final`) and is on `origin`.
+> Two `release.yml` runs have since **failed**, so there is no `v1.4.0`
+> entry in the GitHub Releases list:
+>
+> - Run `48300638876` (triggered by the tag push): the preflight failed
+>   in *Verify the soak evidence for this release*. The tag-triggered job
+>   also read the cut date from the tag object instead of the tagged
+>   commit; that defect is fixed on `main` by PR #224 (`b8d83dc2`), but
+>   the existing tag still points at the pre-fix commit.
+> - Run `48317895467` (manual `workflow_dispatch` at `v1.4.0`): the same
+>   soak step failed. It fetched 110 records from 55 artifacts and
+>   reported `window NOT satisfied: windows (6/7), linux-x86_64 (6/7)`.
+>
+> **Why the soak gate says 6/7.** The release workflow fetches the
+> window's artifacts and evaluates them at the tag. In that evidence
+> there is **no record for 2026-12-02** (the scheduled soak run of that
+> date was spawned late, at 2026-12-01T21:32Z, and its collector wrote the
+> 12-01 record), so the streak is broken; 2026-11-25 Case D also has no
+> PASS. A local read of `build/soak` (the Windows Scheduled Task's half)
+> still reports `window satisfied`, which is why this page had been
+> written as if the window were closed. The CI-fetched evidence is the
+> authoritative set for the release gate, and it is short.
+>
+> **Decision (owner, 2026-12-10): wait for the next daily soak run**, which
+> runs on `main` at cron `23 3 * * *` (UTC). `v1.4.0`'s commit is an
+> ancestor of `main`, so a new green day measured on `main` counts toward
+> this tag's window. Re-dispatch the release once the fetched window reads
+> 7 consecutive green days on both platforms. The alternative (re-cutting
+> the tag) was not chosen.
+
+> **This page also exists to stop a specific misreading.**
 > `docs/plan/v1.4-plan.md` §0a reports every one of the sixteen items as
 > signed, and `scripts/check_v14_plan_status.py` exits 0.  Neither says
 > anything about *release*.  The `v1.4.0` tag is **held by owner
@@ -10,11 +43,11 @@
 
 | | |
 |---|---|
-| **`v1.4.0` tag** | **not cut — held** (owner decision, 2026-11-26) |
+| **`v1.4.0` tag** | **cut** on 2026-12-09 at `9c4a6dff` (annotated, SSH-signed; on `origin`). The GitHub Release is **not published** yet: the `release.yml` runs failed at the soak-evidence gate (see the update at the top of this page) |
 | **Gate C (release window)** | **closed** (re-checked 2026-12-05) — `tools/run_soak.py --summary --require` exits 0 with `window satisfied: 7 consecutive green days on windows, linux-x86_64`.  The freeze checklist now exits 0 with **`OK: 8 check(s) passed` and no skips** (2026-12-07 — the `hardware` item used to be the one skip; see the next row).  Every commit the green days were measured on is an ancestor of `origin/main`, so the window is credit-able.  **The window is not what is open** — the `v1.4.0` tag and Gate B's two-machine run are. |
 | **`hardware` record** (the `--final-tag` check's demand) | **satisfied — procedure closed and exercised** (2026-12-07).  A real NVENC hardware-encode record: `tools/run_hardware_e2e.py --require-hardware` → **PASS**, `encoder=nvenc hw=True frames=3 rtp=3 decoded=3 mae=0.001 r=1.0`, driver `616.92`, GPU `NVIDIA GeForce RTX 3060`.  `--require-hardware` makes a host with no hardware encoder **fail** the run rather than skip it, so this is a measurement, not a skip.  The record is taken in a clean checkout of the commit being released (a throwaway worktree), so the tree it names is the tree it measured — `git_dirty: false`, and `tools/read_hardware_evidence.py <sha>` reads it back as `dirty=no tree=candidate pass=1`.  The worktree's submodules are restored from the main repo's **local** object stores (no network fetch); two of them (`openh264`, `svt-av1`) are *partial* clones upstream and hold no blobs, so they are reported as **skipped** with the reason rather than as pin failures — the `hw-e2e` build switches off exactly the plugins they back.  `scripts/check-release-freeze.sh` therefore reports **`[PASS] hardware — the hardware-encode evidence is a PASS on this tree`** and **`OK: 8 check(s) passed` with no skips** (verified against the tip on 2026-12-07).  Under `--final-tag` the only remaining failure is `version` (`NIMRTC_API_VERSION_PRE_RELEASE = "dev"`), which is the tag-cut procedure's own version bump (`RELEASING.md` §3.2 step 9) — not a defect.  **That transition has now been rehearsed** (2026-12-07): `python tools/bump_version.py --set 1.4.0 --pre-release=` clears the label in every version site, `bump_version.py --check` passes at every stage, the transition is **idempotent**, and the freeze checklist's own `sed` extraction of the macro yields an empty value afterwards — so the `--final-tag` `version` check PASSES.  The post-release bump to `1.4.1-dev` was exercised the same way.  `RELEASING.md` §3.2 step 9 was corrected in the process: it named a `version.hpp` that does not exist, and never mentioned the label at all.  **A hardware record is per-commit**: it has to be measured on whatever commit is actually tagged.  Tagging a commit does **not** change its SHA, so a record measured on commit `X` stays valid once `X` is tagged — but any **commit landed after the measurement** moves the tip to `Y ≠ X` and the record no longer answers the question.  So the order of operations at tag time is: land every remaining commit first, *then* measure, *then* tag.  Measuring and then committing invalidates the measurement. |
-| **Current git tags matching `v1.4*`** | none |
-| **Released line** | `v1.3.1` (the last tag on this repository) |
+| **Current git tags matching `v1.4*`** | `v1.4.0` (tag object `75e5bbf7`, peeling to `9c4a6dff`) |
+| **Released line** | `v1.3.1` (the last published GitHub Release; `v1.4.0` is tagged but not released) |
 | **Tag signing** | **verified against the real key** (2026-12-07).  The release-manager workstation's actual SSH signing key (`gpg.format = ssh`, `user.signingkey = C:/Users/Administrator/.ssh/nimrtc_signing_ed25519.pub`) signs and verifies end to end: a throwaway annotated tag was signed with `git tag -s -a`, and `python tools/verify_tag_signature.py --tag <tag>` reported `signature verified`, principal `realdesktop@163.com`, key `ED25519 SHA256:3z9Lz53tKDBFwsXxiJMvFHhPm/jLdnJUrVaw/QVSxkA` — the same fingerprint `RELEASING.md` §3.3 documents.  The throwaway tag was deleted; no release tag was cut.  The tool's own self-test is 10/10.  The **historical** release tags were read back too, and each failure is a fact about that tag rather than a defect in the tool: `v1.0.0` is a *lightweight* tag, `v1.0.1` and `v1.0.2` are annotated but **unsigned**, and `v1.3.0`'s tag object names itself `v1.3.0-staged` under a `v1.3.0` ref — the naming defect `release.yml`'s shape check exists to catch.  `v1.1.0`, `v1.2.0` and `v1.3.1` verify cryptographically.  The **shape** check (what CI can run, since CI does not hold the tag-signing key) accepts `v1.3.1`. |
 | **`version/v3` branch** | delivered into `feat/v14-turn-tls` — the hold is on the *tag*, not on the branch |
 | **`version/v5` branch** | delivered into `feat/v14-turn-tls` on 2026-11-28 (tag `plan-1795166129234/v5`) — carries A3, A4, A5 |

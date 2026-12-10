@@ -519,6 +519,21 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `set_video_receive_max_layer(stream_id, max_layer)`。**新增一个公共头**
   （ADR-015 增量，204 → 205）：`modules/vp9/include/nimrtc/vp9/svc.hpp`。
   无 layer-info 的单层流按 base 处理（今天的行为，SVC 统计保持空）。
+- **VP9 SVC 发送（s1-vp9-svc-send）。** 发送端用 libvpx 的 SVC 模式配置
+  至少两个空间层（`VP9E_SET_SVC` / `VP9E_SET_SVC_PARAMETERS`），每层独立的
+  编码状态由单个 libvpx 编码器维持（层 i 的参考帧属于层 i，切换不发关键帧），
+  并新增发送侧 RFC 9559 写路径 `vp9/svc_writer.hpp`（`write_payload_descriptor`
+  / `write_scalability_structure`），与接收侧 `vp9/svc.hpp` 的解析逐字节对称
+  —— 本片写出的 SS 经 `parse_payload_descriptor` 解析回字段级一致。发送器通过
+  `ISvcSendControl` 切换发射层（`set_active_spatial_layer`）：编码端始终从层 0
+  编码全部层（每帧各层状态都推进），发射端只发 0..active 层（接收端的祖先
+  闭包），因此切换上/下**不重建编码会话、不请求关键帧**——切回高层的首帧是
+  inter 帧。**公共面纯 additive**（ADR-015）：`plugins::VideoCodecStats` 新增
+  `spatial_layers` / `encoded_layer` / `layers_encoded[]`（单层编码器保持默认
+  1 / 0 / 空）；**新增一个公共头**（209 → 210）：
+  `modules/vp9/include/nimrtc/vp9/svc_writer.hpp`（manifest 与分类基线同步
+  更新）。libvpx 行未编译进构建时（`NIMRTC_PLUGINS_LIBVPX_ON` 未定义）合成
+  round-trip 测试照跑，真实输出测试按 gtest 约定 skip。
 - **生产就绪判据文档（v4-production-readiness，V4；`version/v8` 归属）。
   新增 `docs/plan/production-readiness.md`** —— 一份跨发布的
   「done for production」定义：聚合每个版本各自的 DoD，给可复核的判定

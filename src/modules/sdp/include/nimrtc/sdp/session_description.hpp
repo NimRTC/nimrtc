@@ -199,6 +199,34 @@ NIMRTC_API_STABLE bool rid_is_paused(std::string_view entry) noexcept;
 NIMRTC_API_STABLE std::string_view rid_id(std::string_view entry) noexcept;
 
 // -----------------------------------------------------------------------------
+// VP9 fmtp parameter view (RFC 7741 §6 / slice s2-svc-negotiation)
+// -----------------------------------------------------------------------------
+// A `a=fmtp:<pt> <params>` line's parameter list is a ';'-separated
+// name=value list ("profile-id=1;max-fs=3600;max-fr=30").  `MediaDescription::fmtp`
+// stores the list **verbatim** — that is the writable copy the munger emits and
+// the parser fills, so parameter order, spacing, case and unknown parameters
+// round-trip byte-exact.  This view is the read-only name-lookup surface on top
+// of it, the same shape R4's `RtpRestriction::params` gives a `a=rid` line.
+//
+// The SVC send negotiation metadata for VP9 rides in this parameter list under
+// the standard `profile-id` name: an offer that carries it declares layered
+// send, an answer that does not (no `a=fmtp` line for the codec, or one without
+// `profile-id`) negotiates single-layer send.  The engine reads the answer
+// through this view — it never splits SDP parameter strings itself.
+struct NIMRTC_API_STABLE Vp9FmtpParams {
+    /** Ordered name=value view of the fmtp parameters.  A token without
+     *  '=' is stored as {"token", ""}. */
+    std::vector<std::pair<std::string, std::string>> params;
+
+    /** First parameter with the given name, or nullopt. */
+    std::optional<std::string> param(std::string_view name) const;
+};
+
+/** Split one VP9 fmtp parameter list into its ordered name=value view.
+ *  The raw string is untouched — the view is derived for lookup only. */
+NIMRTC_API_STABLE Vp9FmtpParams parse_vp9_fmtp_params(std::string_view raw) noexcept;
+
+// -----------------------------------------------------------------------------
 // Session description
 // -----------------------------------------------------------------------------
 struct NIMRTC_API_STABLE SessionDescription {

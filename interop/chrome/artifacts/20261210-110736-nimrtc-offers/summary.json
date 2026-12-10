@@ -1,0 +1,162 @@
+{
+  "direction": "nimrtc-offers",
+  "timestampUtc": "20261210-110855",
+  "durationSec": 10,
+  "media": [
+    "audio",
+    "video"
+  ],
+  "chrome": {
+    "path": "(platform default)",
+    "version": null
+  },
+  "nimrtc": {
+    "binary": "(build tree default)",
+    "video": true
+  },
+  "sdp": {
+    "offerLen": 2218,
+    "answerLen": 1512
+  },
+  "negotiatedCodecs": [
+    {
+      "payloadType": 102,
+      "mimeType": "video/H264"
+    },
+    {
+      "payloadType": 111,
+      "mimeType": "audio/opus"
+    }
+  ],
+  "mdnsCandidatesSkipped": 0,
+  "checks": {
+    "ice_connected": {
+      "ok": true,
+      "value": "connected",
+      "reason": ""
+    },
+    "dtls_established": {
+      "ok": true,
+      "value": "connected",
+      "reason": "Chrome connectionState=connected; NimRTC DTLS evidence=true"
+    },
+    "chrome_inbound_audio_packets": {
+      "ok": true,
+      "value": 281,
+      "reason": ""
+    },
+    "chrome_inbound_audio_decoded": {
+      "ok": true,
+      "value": {
+        "framesDecoded": 0,
+        "totalSamplesReceived": 503040
+      },
+      "reason": "audio decode evidence requires framesDecoded>0 or totalSamplesReceived>0"
+    },
+    "chrome_inbound_video_packets": {
+      "ok": true,
+      "value": 125,
+      "reason": ""
+    },
+    "chrome_inbound_video_decoded": {
+      "ok": true,
+      "value": 125,
+      "reason": "video framesDecoded=125 — headless Chrome may lack a software H.264 decoder; see negotiatedCodecs"
+    },
+    "chrome_outbound_audio_packets": {
+      "ok": true,
+      "value": 524,
+      "reason": ""
+    },
+    "chrome_outbound_video_packets": {
+      "ok": true,
+      "value": 431,
+      "reason": ""
+    },
+    "nimrtc_rx_audio_frames": {
+      "ok": true,
+      "value": 454,
+      "reason": ""
+    },
+    "nimrtc_rx_video_nals": {
+      "ok": true,
+      "value": 190,
+      "reason": ""
+    },
+    "nimrtc_tx_audio_frames": {
+      "ok": true,
+      "value": 250,
+      "reason": ""
+    },
+    "nimrtc_tx_video_frames": {
+      "ok": true,
+      "value": 120,
+      "reason": ""
+    },
+    "monotonic_chrome_inbound_audio": {
+      "ok": true,
+      "value": null,
+      "reason": ""
+    },
+    "monotonic_chrome_inbound_video": {
+      "ok": true,
+      "value": null,
+      "reason": ""
+    },
+    "monotonic_chrome_outbound_audio": {
+      "ok": true,
+      "value": null,
+      "reason": ""
+    },
+    "monotonic_chrome_outbound_video": {
+      "ok": true,
+      "value": null,
+      "reason": ""
+    },
+    "monotonic_nimrtc_rx_audio": {
+      "ok": true,
+      "value": null,
+      "reason": ""
+    },
+    "monotonic_nimrtc_rx_video": {
+      "ok": true,
+      "value": null,
+      "reason": ""
+    },
+    "monotonic_nimrtc_tx_audio": {
+      "ok": true,
+      "value": null,
+      "reason": ""
+    },
+    "monotonic_nimrtc_tx_video": {
+      "ok": true,
+      "value": null,
+      "reason": ""
+    },
+    "sdp_pair_complete": {
+      "ok": true,
+      "value": {
+        "bundle": true,
+        "audio": true,
+        "video": true,
+        "rtpmap": true,
+        "setupComplementary": true,
+        "setupOffer": "actpass",
+        "setupAnswer": "active"
+      },
+      "reason": ""
+    },
+    "chrome_video_frames_floor": {
+      "ok": true,
+      "value": 125,
+      "reason": "video framesDecoded=125 < floor 30"
+    },
+    "no_critical_page_errors": {
+      "ok": true,
+      "value": null,
+      "reason": ""
+    }
+  },
+  "allPassed": true,
+  "failureReasons": []
+}

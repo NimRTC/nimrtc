@@ -1,0 +1,236 @@
+{
+  "direction": "nimrtc-offers",
+  "durationSec": 10,
+  "media": [
+    "audio",
+    "video"
+  ],
+  "final": {
+    "t": 1796900871526,
+    "connectionState": "connected",
+    "iceConnectionState": "connected",
+    "inbound": {
+      "audio": {
+        "packetsReceived": 281,
+        "framesDecoded": 0,
+        "totalSamplesReceived": 503040,
+        "bytesReceived": 23048,
+        "jitter": 0.021,
+        "lastPacketReceivedTimestamp": 1796900871524.481
+      },
+      "video": {
+        "packetsReceived": 125,
+        "framesDecoded": 125,
+        "totalSamplesReceived": 0,
+        "bytesReceived": 6531,
+        "jitter": 0.053,
+        "lastPacketReceivedTimestamp": 1796900871478.407
+      }
+    },
+    "outbound": {
+      "audio": {
+        "packetsSent": 524,
+        "bytesSent": 31585
+      },
+      "video": {
+        "packetsSent": 431,
+        "bytesSent": 391463
+      }
+    },
+    "codecs": [
+      {
+        "payloadType": 102,
+        "mimeType": "video/H264"
+      },
+      {
+        "payloadType": 111,
+        "mimeType": "audio/opus"
+      }
+    ]
+  },
+  "samples": [
+    {
+      "t": 1796900862449,
+      "connectionState": "connected",
+      "iceConnectionState": "connected",
+      "inbound": {
+        "audio": {
+          "packetsReceived": 40,
+          "framesDecoded": 0,
+          "totalSamplesReceived": 67200,
+          "bytesReceived": 3527,
+          "jitter": 0.014,
+          "lastPacketReceivedTimestamp": 1796900862421.555
+        },
+        "video": {
+          "packetsReceived": 18,
+          "framesDecoded": 18,
+          "totalSamplesReceived": 0,
+          "bytesReceived": 1325,
+          "jitter": 0.031,
+          "lastPacketReceivedTimestamp": 1796900862433.261
+        }
+      },
+      "outbound": {
+        "audio": {
+          "packetsSent": 70,
+          "bytesSent": 4011
+        },
+        "video": {
+          "packetsSent": 44,
+          "bytesSent": 36652
+        }
+      },
+      "codecs": [
+        {
+          "payloadType": 102,
+          "mimeType": "video/H264"
+        },
+        {
+          "payloadType": 111,
+          "mimeType": "audio/opus"
+        }
+      ]
+    },
+    {
+      "t": 1796900865459,
+      "connectionState": "connected",
+      "iceConnectionState": "connected",
+      "inbound": {
+        "audio": {
+          "packetsReceived": 117,
+          "framesDecoded": 0,
+          "totalSamplesReceived": 211680,
+          "bytesReceived": 9764,
+          "jitter": 0.019,
+          "lastPacketReceivedTimestamp": 1796900865433.332
+        },
+        "video": {
+          "packetsReceived": 55,
+          "framesDecoded": 55,
+          "totalSamplesReceived": 0,
+          "bytesReceived": 2657,
+          "jitter": 0.046,
+          "lastPacketReceivedTimestamp": 1796900865448.988
+        }
+      },
+      "outbound": {
+        "audio": {
+          "packetsSent": 220,
+          "bytesSent": 12995
+        },
+        "video": {
+          "packetsSent": 159,
+          "bytesSent": 133450
+        }
+      },
+      "codecs": [
+        {
+          "payloadType": 102,
+          "mimeType": "video/H264"
+        },
+        {
+          "payloadType": 111,
+          "mimeType": "audio/opus"
+        }
+      ]
+    },
+    {
+      "t": 1796900868361,
+      "connectionState": "connected",
+      "iceConnectionState": "connected",
+      "inbound": {
+        "audio": {
+          "packetsReceived": 199,
+          "framesDecoded": 0,
+          "totalSamplesReceived": 350400,
+          "bytesReceived": 16406,
+          "jitter": 0.011,
+          "lastPacketReceivedTimestamp": 1796900868343.521
+        },
+        "video": {
+          "packetsReceived": 89,
+          "framesDecoded": 89,
+          "totalSamplesReceived": 0,
+          "bytesReceived": 4558,
+          "jitter": 0.049,
+          "lastPacketReceivedTimestamp": 1796900868322.141
+        }
+      },
+      "outbound": {
+        "audio": {
+          "packetsSent": 365,
+          "bytesSent": 21846
+        },
+        "video": {
+          "packetsSent": 284,
+          "bytesSent": 250386
+        }
+      },
+      "codecs": [
+        {
+          "payloadType": 102,
+          "mimeType": "video/H264"
+        },
+        {
+          "payloadType": 111,
+          "mimeType": "audio/opus"
+        }
+      ]
+    },
+    {
+      "t": 1796900871526,
+      "connectionState": "connected",
+      "iceConnectionState": "connected",
+      "inbound": {
+        "audio": {
+          "packetsReceived": 281,
+          "framesDecoded": 0,
+          "totalSamplesReceived": 503040,
+          "bytesReceived": 23048,
+          "jitter": 0.021,
+          "lastPacketReceivedTimestamp": 1796900871524.481
+        },
+        "video": {
+          "packetsReceived": 125,
+          "framesDecoded": 125,
+          "totalSamplesReceived": 0,
+          "bytesReceived": 6531,
+          "jitter": 0.053,
+          "lastPacketReceivedTimestamp": 1796900871478.407
+        }
+      },
+      "outbound": {
+        "audio": {
+          "packetsSent": 524,
+          "bytesSent": 31585
+        },
+        "video": {
+          "packetsSent": 431,
+          "bytesSent": 391463
+        }
+      },
+      "codecs": [
+        {
+          "payloadType": 102,
+          "mimeType": "video/H264"
+        },
+        {
+          "payloadType": 111,
+          "mimeType": "audio/opus"
+        }
+      ]
+    }
+  ],
+  "negotiatedCodecs": [
+    {
+      "payloadType": 102,
+      "mimeType": "video/H264"
+    },
+    {
+      "payloadType": 111,
+      "mimeType": "audio/opus"
+    }
+  ],
+  "mdnsCandidatesSkipped": 0
+}

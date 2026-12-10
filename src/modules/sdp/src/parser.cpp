@@ -554,7 +554,16 @@ core::Result<SessionDescription> Parser::parse(std::string_view sdp_text) const 
                 if (cur_media) {
                     MediaDescription::ExtMap em;
                     parse_extmap(drop_prefix(av, 7), em, impl.error_msg);
-                    cur_media->extmap.push_back(em);
+                    // Duplicate extension id: keep the first (RFC 8285
+                    // §6 ids must be unique per media description;
+                    // lookups take the first match, so later duplicates
+                    // would be dead entries shadowing nothing).
+                    const bool dup = std::any_of(
+                        cur_media->extmap.begin(), cur_media->extmap.end(),
+                        [&](const MediaDescription::ExtMap& x) {
+                            return x.id == em.id;
+                        });
+                    if (!dup) cur_media->extmap.push_back(em);
                 }
             } else if (av.starts_with("candidate:")) {
                 if (cur_media) {

@@ -487,14 +487,35 @@ public:
         add_turn_server_with_transport(host, port, username, password, transport);
     }
 
-    /** Add a TURN server with its TLS identity without changing plugin vtables. */
-    void add_turn_server_with_tls_policy(std::string_view host, std::uint16_t port,
+    /** Add a TURN server carrying transport, trust policy and TLS server
+     *  name (SNI) in one virtual dispatch.  A transport that needs the SNI
+     *  overrides this 8-argument form; the default stores all three TLS
+     *  knobs in the protected members and falls back to the 7-argument
+     *  overload, so a 5-argument-only implementer can still read
+     *  `turn_tls_server_name_` instead of the value being silently lost
+     *  in a non-virtual adapter. */
+    virtual void add_turn_server_with_transport(std::string_view host,
+                                                 std::uint16_t port,
+                                                 std::string_view username,
+                                                 std::string_view password,
+                                                 TurnTransport transport,
+                                                 bool turn_tls_verify_peer,
+                                                 std::string_view turn_tls_ca_file,
+                                                 std::string_view turn_tls_server_name) noexcept {
+        turn_tls_server_name_ = std::string(turn_tls_server_name);
+        add_turn_server_with_transport(host, port, username, password, transport,
+                                       turn_tls_verify_peer, turn_tls_ca_file);
+    }
+
+    /** Add a TURN server with its TLS identity.  Virtual: routes through
+     *  the 8-argument overload above so the SNI reaches the concrete
+     *  transport's vtable slot instead of stopping in a base member. */
+    virtual void add_turn_server_with_tls_policy(std::string_view host, std::uint16_t port,
                                          std::string_view username, std::string_view password,
                                          TurnTransport transport, std::string_view server_name,
                                          bool verify_peer, std::string_view ca_file) noexcept {
-        turn_tls_server_name_ = std::string(server_name);
         add_turn_server_with_transport(host, port, username, password, transport,
-                                       verify_peer, ca_file);
+                                       verify_peer, ca_file, server_name);
     }
 
     /** True when the transport can actually speak the given TURN

@@ -311,6 +311,7 @@ core::Result<core::ByteSpan> LibsrtpSessionBackend::unprotect_rtp(
                                           out_buf_.data(),
                                           &out_len);
     if (rc != srtp_err_status_ok) {
+        if (rc == srtp_err_status_replay_fail || rc == srtp_err_status_replay_old) ++replay_dropped_;
         return core::Result<core::ByteSpan>::fail(core::ErrorCode::ProtocolError,
                                                   "SRTP backend: unprotect failed");
     }
@@ -368,6 +369,7 @@ core::Result<core::ByteSpan> LibsrtpSessionBackend::unprotect_rtcp(
                                                 out_buf_.data(),
                                                 &out_len);
     if (rc != srtp_err_status_ok) {
+        if (rc == srtp_err_status_replay_fail || rc == srtp_err_status_replay_old) ++replay_dropped_;
         return core::Result<core::ByteSpan>::fail(core::ErrorCode::ProtocolError,
                                                   "SRTP backend: unprotect_rtcp failed");
     }
@@ -383,6 +385,7 @@ std::uint32_t LibsrtpSessionBackend::current_roc() const noexcept {
 }
 
 void LibsrtpSessionBackend::reset() noexcept {
+    replay_dropped_ = 0;
     if (session_) {
         srtp_dealloc(static_cast<srtp_t>(session_));
         session_ = nullptr;

@@ -221,6 +221,13 @@ struct Bwe::Impl {
         new_rate = std::max(new_rate, config_.min_bitrate_bps);
         new_rate = std::min(new_rate, config_.max_bitrate_bps);
         if (new_rate == current_bps_) {
+            // A decrease that cannot move (at floor) still consumed the
+            // loss event: stamp the change clock so may_change() bounds
+            // the next attempt instead of retrying every feedback.
+            last_change_time_ = now;
+            last_reason_ = reason;
+            decrease_start_ = now;
+            state_ = State::kDecrease;
             return;
         }
         current_bps_    = new_rate;

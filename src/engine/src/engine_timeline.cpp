@@ -135,24 +135,19 @@ void NimRTCEngine::observe_rtp_stream_id(const rtp::PacketView& pv) noexcept {
         return;  // NotFound (the peer sent no stream id) or malformed.
     }
 
-    // The payload is the rid itself: ASCII encoded and *not* null
-    // terminated (RFC 8852 §3.3).  RFC 8852 §3 constrains the value to
-    // alphanumerics, and the one-byte header form caps the element data
-    // at 16 bytes (RFC 8285 §4.2) — the same limit the RFC 8851 §10
-    // rid grammar implies.
+    // RFC 8851 §10 rid grammar: 1*(ALPHA / DIGIT / "-" / "_").
+    // (RFC 8852 §3.3 only says the value is ASCII; the character set
+    // comes from RFC 8851. Earlier code wrongly restricted to alnum
+    // and dropped rids like "layer-1".)
     const core::ByteSpan e = elem.value();
     if (e.empty() || e.size() > rtp::kRtpStreamIdMaxLen) {
         return;
     }
-    // Only alphanumerics are accepted (RFC 8852 §3: "the only allowed
-    // byte values for these IDs are decimal 48 through 57, 65 through 90,
-    // and 97 through 122").  A value with anything else in it is not a
-    // stream id, and recording it would put a non-rid into the stats.
     for (const std::uint8_t c : e) {
-        const bool alnum = (c >= '0' && c <= '9') ||
-                           (c >= 'A' && c <= 'Z') ||
-                           (c >= 'a' && c <= 'z');
-        if (!alnum) return;
+        const bool ok = (c >= '0' && c <= '9') ||
+                        (c >= 'A' && c <= 'Z') ||
+                        (c >= 'a' && c <= 'z') || c == '-' || c == '_';
+        if (!ok) return;
     }
 
     const std::string rid(reinterpret_cast<const char*>(e.data()), e.size());

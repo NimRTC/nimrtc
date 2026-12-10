@@ -1226,6 +1226,20 @@ void IceTransport::add_turn_server_with_transport(std::string_view host,
     }
 }
 
+void IceTransport::add_turn_server_with_transport(std::string_view host,
+                                                 std::uint16_t port,
+                                                 std::string_view username,
+                                                 std::string_view password,
+                                                 plugins::TurnTransport transport,
+                                                 bool turn_tls_verify_peer,
+                                                 std::string_view turn_tls_ca_file,
+                                                 std::string_view turn_tls_server_name) noexcept {
+    turn_tls_verify_peer_ = turn_tls_verify_peer;
+    turn_tls_ca_file_ = std::string(turn_tls_ca_file);
+    turn_tls_server_name_ = std::string(turn_tls_server_name);
+    add_turn_server_with_transport(host, port, username, password, transport);
+}
+
 bool IceTransport::turn_transport_supported(plugins::TurnTransport transport) const noexcept {
     return turn_transport_supported(static_cast<TurnTransport>(transport));
 }

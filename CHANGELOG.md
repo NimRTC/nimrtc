@@ -16,7 +16,7 @@ up is a source of confusion, so the mapping is written down here:
 
 | Scheme | Where it appears | What it is |
 |---|---|---|
-| **Release** — `v1.0.0` … `v1.4.0` | this file's `## [x.y.z]` headings, the git tags `v1.0.0` … `v1.3.1`, `CMakeLists.txt`'s `PROJECT_VERSION` | what a user installs.  SemVer.  The `v1.4.0` tag is **held** (owner decision, 2026-11-26) — see `docs/plan/release-status-v1.4.md` |
+| **Release** — `v1.0.0` … `v1.4.0` | this file's `## [x.y.z]` headings, the git tags `v1.0.0` … `v1.4.0`, `CMakeLists.txt`'s `PROJECT_VERSION` | what a user installs.  SemVer.  The `v1.4.0` tag was cut on 2026-12-09; the GitHub Release publication is pending the CI soak window — see `docs/plan/release-status-v1.4.md` |
 | **Plan version** — `v1` … `v6` | the zelto plan `plan-1795166129234` (`versions/plan-1795166129234.json`), the branches `version/v1` … `version/v6`, the version addresses `plan-1795166129234/v3` … `/v6`, and the slice ids' `v1-`/`v2-`… prefixes | the **waves** one release line is cut from.  `version/v1` is *not* release `v1.0.0`, and `v6` is *not* release `v6.0.0` — there is no release `v2` and there never will be |
 
 **The rule.**  A number in this file's headings is always a release.  A
@@ -30,9 +30,20 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ## [Unreleased]
 
-> Work that lands after `v1.3.1`.  The next release is **`v1.4.0`**
-> (`docs/plan/v1.4-plan.md`, Track N + Track D), so this section is the
-> `v1.4.0` release notes in progress — the tree carries `1.4.0-dev`.
+> Work that lands after `v1.4.0`.
+
+## [1.4.0] - 2026-12-09
+
+### Status: Stable
+
+> The source version is `1.4.0` (`project(VERSION)` in `CMakeLists.txt`,
+> `NIMRTC_API_VERSION` = 10400, `NIMRTC_API_VERSION_PRE_RELEASE` = `""`).
+> All sixteen planned items are signed and merged; Gates A, B and C are
+> closed (Gate B item 3, the archived two-machine run, closed
+> 2026-12-09 17:15 — see `docs/evidence/gate-b-item3-sdk-sample-two-machine-run-2026-12-09.md`).
+> The annotated, SSH-signed `v1.4.0` tag was cut on 2026-12-09 at
+> `9c4a6dff`; the GitHub Release publication is pending the CI soak
+> window (see `docs/plan/release-status-v1.4.md`).
 >
 > **There is no `v1.3.2`.**  The work that landed after `v1.3.1` changed
 > the public surface — `plugins::VideoReceiverConfig` lost

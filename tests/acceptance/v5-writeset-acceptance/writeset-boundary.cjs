@@ -289,6 +289,21 @@ function sliceIdsWithSpecs(root) {
         }
     }
 
+    // 来源 4：独立规格（无验收目录、未进版本计划）里点名了具体文件的
+    // 那一片 —— 兜底。只收 Scope 里含具体文件路径（带后缀、无通配）的：
+    // 基线通配型规格（`src/**` / `tools/**` 这类）不收，收进来等于认领
+    // 整个目录、判据被掏空；具体文件认领则是规格本意。
+    for (const name of fs.readdirSync(specDir)) {
+        if (!name.endsWith('.md')) continue;
+        const id = name.replace(/\.md$/, '');
+        if (out.has(id)) continue;
+        let paths = null;
+        try { paths = own.specScopePaths(root, id); } catch { paths = null; }
+        if (paths && paths.some((p) => !p.includes('*') && /\.[A-Za-z0-9]+$/.test(p))) {
+            out.add(id);
+        }
+    }
+
     return [...out].sort();
 }
 
@@ -685,10 +700,13 @@ function trackedOnTree(root, paths) {
 function evaluateSliceWriteSet({ root, sliceId, baseCommit = null, headRef = 'HEAD' }) {
     const spec = WRITE_SETS[sliceId];
     if (!spec) throw new Error(`evaluateSliceWriteSet: unknown sliceId '${sliceId}'`);
-    // 本片的 allow 清单同时作为**归属**的一部分传下去：本片的文件永远算
-    // 本片的（不被兄弟片抢走），归属过滤因此不放宽本片自己的越界检查。
+    // A5 decoupling: the slice's own allow list is NOT fed into
+    // attribution. Ownership comes only from the independent index
+    // (specs + version plans) built inside collectSliceChanges, so
+    // the judged party cannot widen its own attribution with the
+    // same list it is judged against.
     const { changed, sliceCommits } = collectSliceChanges({
-        root, sliceId, baseCommit, headRef, ownAllow: spec.allow,
+        root, sliceId, baseCommit, headRef,
     });
 
     // 第 1 条：越界检查（改动是否落在写集内）

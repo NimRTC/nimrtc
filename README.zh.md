@@ -1,13 +1,13 @@
 # NimRTC
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v1.3.1-green.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.4.0-green.svg)](CHANGELOG.md)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
 [![Platforms](https://img.shields.io/badge/platforms-Win%20%7C%20Linux%20%7C%20macOS%20%7C%20aarch64-lightgrey.svg)](#平台支持)
 [![CI](https://img.shields.io/badge/CI-4--platform%20matrix-brightgreen.svg)](#构建--ci)
 [![DCO](https://img.shields.io/badge/contrib-DCO--required-blue.svg)](CONTRIBUTING.md)
 
-> **最新发布版**：v1.3.1 稳定版 —— 一个基于 `v1.3.0` 的**补丁版**。它不改公开 API（`NIMRTC_API_VERSION` = 10301），也不改引擎行为：它修正发布流水线里一处 `.sha256` 副本的**行格式**错误，让 README 里写的 `sha256sum -c` 命令在切版当时就能用（而不是手工补丁之后），给发布页面补上每个 bundle 的 SHA-256 / 大小表，并把 `SECURITY.md` 的支持版本表更新到当前情况。
+> **最新发布版**：v1.4.0 稳定版 —— 把整个 `v1`…`v6` 计划范围落到一条发布线上的版本（`NIMRTC_API_VERSION` = 10400，`NIMRTC_API_VERSION_PRE_RELEASE` = `""`）。十六项计划内容全部签核并合并；Gate A、B、C 均已关闭（Gate B 第 3 项双机实跑于 2026-12-09 17:15 关闭，见 `docs/evidence/gate-b-item3-sdk-sample-two-machine-run-2026-12-09.md`）。annotated 且经 SSH 签名的 `v1.4.0` 标签于 2026-12-09 在 `9c4a6dff` 切出；GitHub Release 发布待 CI soak 窗口完成（见 `docs/plan/release-status-v1.4.md`）。发布的 `.sha256` 副本在切版当时即与 `sha256sum -c` 兼容，并由 `tools/check_sha256_sidecars.py` 把关；发布页面带每个 bundle 的 SHA-256 / 大小表。
 >
 > **上一个发布版 `v1.3.0`**：v1.3.0 稳定版 —— 收尾 `v1.3` 计划的发布：**Track Q**（Q1–Q7）全部完成。
 > 本次发布的主张是 `v1.2.0` 明确不声称的那条轴：**在恶劣网络下优雅降级**。
@@ -25,8 +25,8 @@
 > 的祖先，并确认 README 已经描述了正在发布的版本。
 > 见 [CHANGELOG.md](CHANGELOG.md) `## [1.3.1]` 与 `## [1.3.0]`。
 >
-> **当前 `main`（v1.3.1 之后，尚未发版）**：主干处在 **`v1.4.0` 周期**
-> （`NIMRTC_API_VERSION` = 10400，`NIMRTC_API_VERSION_PRE_RELEASE` = `"dev"`），挂着 **v1.4** 计划
+> **当前 `main`（v1.4.0 之后，尚未发版）**：主干已过 **`v1.4.0` 发布**，
+> 挂着 **`v1.4.x`** 后续轨道（`NIMRTC_API_VERSION` = 10400，`NIMRTC_API_VERSION_PRE_RELEASE` = `"dev"`）
 > —— 见 [`docs/plan/v1.4-plan.md`](docs/plan/v1.4-plan.md)。
 >
 > **不会有 `v1.3.2`。** v1.3.1 之后落地的改动动了公开表面：

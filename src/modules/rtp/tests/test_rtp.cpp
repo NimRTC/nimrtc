@@ -541,13 +541,11 @@ TEST(RtpPacketBuilder, AnEmptyStreamIdEmitsNoElement) {
     EXPECT_EQ(buf[0] & 0x10, 0x00);   // the X (extension) bit is clear
 }
 
-TEST(RtpPacketBuilder, AStreamIdLongerThanTheOneByteFormIsTruncated) {
-    // RFC 8285 §4.2 caps the one-byte form's element data at 16 bytes.
-    // The builder truncates rather than emitting a malformed element or
-    // switching the whole block's profile (which would drag the
-    // abs-send-time element into the two-byte form too, RFC 8285
-    // §4.1.2).  RFC 8851 §10's grammar caps a *conforming* rid at what
-    // fits, so a longer value is a caller error.
+TEST(RtpPacketBuilder, AStreamIdLongerThanTheOneByteFormUsesTwoByteForm) {
+    // A rid >16 bytes must NOT be silently truncated (the wire rid
+    // would match no `a=rid` declaration). The composed block switches
+    // to the RFC 8285 §4.3 two-byte form, which carries up to 255
+    // bytes, and the full rid reaches the wire.
     const std::string rid20 = "0123456789abcdefghij";
     auto buf = PacketBuilder()
         .set_ssrc(1)
@@ -557,14 +555,43 @@ TEST(RtpPacketBuilder, AStreamIdLongerThanTheOneByteFormIsTruncated) {
         .set_rtp_stream_id(rid20, 2)
         .set_payload(bspan::of({'p'}))
         .build();
-    // The profile stays the one-byte form.
-    EXPECT_EQ(buf[12], 0xBE);
-    // id=2, len nibble 15 → 16 data bytes.
-    EXPECT_EQ(buf[16], 0x2F);
-    EXPECT_EQ(buf[17], '0');
-    EXPECT_EQ(buf[32], 'f');   // the 16th (last) byte
-    // The 17th byte of the input did NOT make it onto the wire.
-    EXPECT_EQ(buf.size(), 12u + 4u + 20u + 1u);
+    // Two-byte profile 0x1000, one word of elements + padding:
+    // data = 2 (rid hdr) + 20 = 22 -> padded to 24 (6 words).
+    EXPECT_EQ(buf[12], 0x10);
+    EXPECT_EQ(buf[13], 0x00);
+    EXPECT_EQ(buf[16], 2);    // element id
+    EXPECT_EQ(buf[17], 20);   // element length
+    EXPECT_EQ(buf[18], '0');
+    EXPECT_EQ(buf[37], 'j');  // last byte of the full rid
+    EXPECT_EQ(buf.size(), 12u + 4u + 24u + 1u);
+
+    Parser p;
+    auto r = p.parse(ByteSpan{buf.data(), buf.size()});
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    auto rid = find_extension_element(r.value().extension->data,
+                                      r.value().extension->type, 2);
+    ASSERT_TRUE(rid.ok()) << rid.error().message();
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(rid.value().data()),
+                          rid.value().size()),
+              rid20);
+}
+
+TEST(RtpPacketBuilder, ADashUnderscoreStreamIdRoundTrips) {
+    // RFC 8851 §10 grammar allows "-" and "_": "layer-1" must survive.
+    auto buf = PacketBuilder()
+        .set_ssrc(1).set_seq(1).set_timestamp(1).set_payload_type(96)
+        .set_rtp_stream_id("layer-1_x", 2)
+        .set_payload(bspan::of({'p'}))
+        .build();
+    Parser p;
+    auto r = p.parse(ByteSpan{buf.data(), buf.size()});
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    auto rid = find_extension_element(r.value().extension->data,
+                                      r.value().extension->type, 2);
+    ASSERT_TRUE(rid.ok()) << rid.error().message();
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(rid.value().data()),
+                          rid.value().size()),
+              "layer-1_x");
 }
 
 TEST(RtpPacketBuilder, AStreamIdOfSixteenBytesFitsTheOneByteForm) {

@@ -222,12 +222,21 @@ std::string emit_media_attrs(std::string& out, const MediaDescription& m) {
         out += "\r\n";
     }
 
-    // extmap (ascending id)
+    // extmap (ascending id). Duplicate ids are dropped (first wins,
+    // matching the parser's first-match lookup): emitting two
+    // `a=extmap` lines with one id is a protocol error (RFC 8285 §6)
+    // and would make the peer's choice arbitrary.
     auto sorted_ext = m.extmap;
     std::sort(sorted_ext.begin(), sorted_ext.end(),
               [](const MediaDescription::ExtMap& a, const MediaDescription::ExtMap& b) {
                   return a.id < b.id;
               });
+    sorted_ext.erase(std::unique(sorted_ext.begin(), sorted_ext.end(),
+                                 [](const MediaDescription::ExtMap& a,
+                                    const MediaDescription::ExtMap& b) {
+                                     return a.id == b.id;
+                                 }),
+                     sorted_ext.end());
     for (auto& e : sorted_ext) {
         out += "a=extmap:";
         append_int(out, e.id);

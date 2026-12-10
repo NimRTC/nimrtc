@@ -537,4 +537,29 @@ std::optional<Direction> parse_direction(std::string_view s) noexcept {
     return std::nullopt;
 }
 
+// ---------------------------------------------------------------------------
+// RtpRestriction::param / simulcast rid helpers — declared in the header,
+// defined here so the bodies stay in a single TU (same rationale as the
+// enum helpers above).
+// ---------------------------------------------------------------------------
+
+/** First parameter with the given name, or nullopt. */
+std::optional<std::string> MediaDescription::RtpRestriction::param(
+    std::string_view name) const {
+    for (const auto& [n, v] : params) {
+        if (n == name) return v;
+    }
+    return std::nullopt;
+}
+
+/** True when the list entry carries Chrome's "~" pause marker. */
+bool rid_is_paused(std::string_view entry) noexcept {
+    return !entry.empty() && entry.front() == '~';
+}
+
+/** The entry with one leading "~" stripped; the bare id otherwise. */
+std::string_view rid_id(std::string_view entry) noexcept {
+    return rid_is_paused(entry) ? entry.substr(1) : entry;
+}
+
 } // namespace nimrtc::sdp

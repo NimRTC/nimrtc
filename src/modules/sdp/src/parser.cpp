@@ -309,6 +309,37 @@ void parse_extmap(std::string_view value,
     }
 }
 
+/**
+ * Parse an `a=rid` restriction string ("pt=96;max-width=1280") into the
+ * ordered name=value view stored in `RtpRestriction::params`.
+ *
+ * The restrictions text is split on ';' (RFC 8853 §4.1
+ * `rid-restriction = rid-param *( ";" rid-param )`), then each parameter
+ * at the first '='; a parameter without '=' is stored as {"token", ""}.
+ * Trailing/leading whitespace around a parameter is trimmed for the view —
+ * the *original* `restrictions` string is kept untouched for writing, so
+ * this view never changes the wire bytes.
+ */
+[[nodiscard]] std::vector<std::pair<std::string, std::string>>
+parse_rid_params(std::string_view restrictions) noexcept {
+    std::vector<std::pair<std::string, std::string>> out;
+    auto sv = restrictions;
+    while (!sv.empty()) {
+        auto semi = sv.find(';');
+        auto token = (semi == std::string_view::npos) ? sv : sv.substr(0, semi);
+        sv = (semi == std::string_view::npos) ? std::string_view{}
+                                              : sv.substr(semi + 1);
+        token = trim(token);
+        if (token.empty()) continue;
+        auto eq = token.find('=');
+        auto name = eq == std::string_view::npos ? token : token.substr(0, eq);
+        auto value = eq == std::string_view::npos ? std::string_view{}
+                                                  : token.substr(eq + 1);
+        out.emplace_back(std::string(name), std::string(value));
+    }
+    return out;
+}
+
 } // anonymous namespace
 
 // ---------------------------------------------------------------------------
@@ -638,7 +669,8 @@ core::Result<SessionDescription> Parser::parse(std::string_view sdp_text) const 
                 // RFC 8853 §4 — a=rid:<id> <send|recv> [<restrictions>...]
                 // The attribute names one simulcast encoding.  `restrictions`
                 // holds the trailing parameters ("pt=97", "max-width=320", …)
-                // verbatim so the line can round-trip without loss.
+                // verbatim so the line can round-trip without loss; `params`
+                // is the ordered name=value view of it (additive, read-only).
                 if (cur_media) {
                     auto body = drop_prefix(av, 4);  // skip "rid:" (4 chars)
                     auto [id_part, rest] = split_at(body, ' ');
@@ -647,6 +679,7 @@ core::Result<SessionDescription> Parser::parse(std::string_view sdp_text) const 
                     auto [dir_part, params] = split_at(rest, ' ');
                     r.direction = std::string(trim(dir_part));
                     r.restrictions = std::string(trim(params));
+                    r.params = parse_rid_params(r.restrictions);
                     cur_media->rids.push_back(std::move(r));
                 }
             } else if (av.starts_with("simulcast:")) {

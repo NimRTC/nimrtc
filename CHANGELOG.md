@@ -44,6 +44,19 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **Chrome 的 simulcast / rid 方言：`a=rid` 参数表可按名读取、
+  `a=simulcast` 的 `~` 暂停标记有语义命名、answer 的 `recv` 方向有
+  golden 测试（b2-chrome-simulcast-dialect）。**
+  `MediaDescription::RtpRestriction` 新增 `params`（`restrictions` 的
+  有序 `name=value` 解析视图，按名读取 `pt=` / `max-width=` /
+  `max-height=` / `max-fps=` 及未知参数）与 `param(name)` 访问器；
+  新增 `rid_is_paused(entry)` / `rid_id(entry)` 辅助函数解释
+  `a=simulcast` 列表项上的 `~` 暂停标记。写出仍只用 `restrictions`
+  原始字符串与列表项原文，**顺序、空格、大小写、未知参数逐字保留**
+  （RFC 8853 §4.1 要求接收方忽略不认识的 restriction 参数）。
+  **公共面纯 additive**（ADR-015）：字段类型一个没改、一个没删，不升
+  API 版本；不新增公共头，`docs/api/public_headers.manifest` 不变。
+
 - **The SDK sample can be run across two LAN hosts from a standalone
   bundle (`Gate B` item 3 preparation).**  The sample is unchanged in
   scope -- still 199 non-comment lines against the 200 budget -- and

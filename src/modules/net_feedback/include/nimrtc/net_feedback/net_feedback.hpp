@@ -35,6 +35,7 @@
 
 #include <cstdint>
 #include <array>
+#include <deque>
 #include <vector>
 
 #include <nimrtc/core/bytes.hpp>
@@ -164,7 +165,13 @@ private:
     };
 
     /** The contributions of the feedbacks inside the observation window. */
-    std::vector<LossWindowEntry> loss_window_;
+    std::deque<LossWindowEntry> loss_window_;
+
+    /// Hard cap on loss-window entries. Time-based rolling alone is
+    /// unbounded when feedback arrives faster than the window span;
+    /// dropping oldest beyond the cap keeps memory and the O(n) sum
+    /// bounded on long sessions. 4096 at 20 Hz = >200 s of feedback.
+    static constexpr std::size_t kMaxLossWindowEntries = 4096;
 
     /** The smoothed loss ratio (RFC 8698 §5.1.2's p_loss). */
     double smoothed_loss_ratio_ = 0.0;

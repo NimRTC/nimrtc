@@ -173,7 +173,20 @@ public:
         // refused (it is the measurement's finest distinction, i.e.
         // noise by construction) and only a run of losses is congestion.
         if (v.lossy && v.count_known && v.packets_lost < kMinLossPackets) {
-            v.lossy = false;
+            // Single-packet veto must have a time dimension: a link
+            // losing 1 packet in every window (steady 2%) is real
+            // congestion, not jitter. Accumulate consecutive
+            // over-threshold single-loss windows; once the run reaches
+            // kMinLossPackets windows (i.e. >=2 lost packets sustained)
+            // declare lossy. A clean window resets the run.
+            if (++consecutive_single_loss_windows_ >= kMinLossPackets) {
+                consecutive_single_loss_windows_ = 0;
+                // lossy stays true
+            } else {
+                v.lossy = false;
+            }
+        } else {
+            consecutive_single_loss_windows_ = 0;
         }
 
         // The edges.
@@ -194,6 +207,7 @@ public:
     void reset() noexcept {
         last_lossy_ = false;
         last_rate_ = 0.0;
+        consecutive_single_loss_windows_ = 0;
     }
 
     /// The loss ratio above which a loss event is declared.
@@ -227,6 +241,9 @@ private:
 
     /// The ratio the previous verdict was made on.
     double last_rate_ = 0.0;
+
+    /// Consecutive windows vetoed only by the single-packet rule.
+    std::uint32_t consecutive_single_loss_windows_ = 0;
 };
 
 }  // namespace nimrtc::bwe::detail

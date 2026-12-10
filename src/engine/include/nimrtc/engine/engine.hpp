@@ -2107,7 +2107,7 @@ struct NIMRTC_API_STABLE EngineConfig
     // @see `SimulcastConfigKeys`
     // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 
-    // ---- SVC receive (v1.4 R6 — VP9 SVC receive slice) ------------------
+    // ---- SVC (v1.4 R6 receive / v1.4x S2 send negotiation) ---------------
     //
     // The receive-side counterpart of the R4 selection: when a VP9
     // spatial-layer stream (SS structure, RFC 9628 dependency
@@ -2116,19 +2116,29 @@ struct NIMRTC_API_STABLE EngineConfig
     // (pure waste) — switch up/down without a reset, and report the
     // actual decoded layer in the stats.
     //
-    // Both off by default, so a host that never touches them sees exactly
-    // the today's behaviour: every spatial layer is decoded.
+    // The send side (slice s2-svc-negotiation): `svc_send_layers` names
+    // the number of spatial layers the VP9 sender declares.  0/off
+    // keeps today's single-layer send; set ≥ 2 and the engine forwards
+    // the count to the encoder's SVC send-control surface.  The
+    // negotiation is a downward gate only — an answer that does not
+    // carry the SVC metadata back still negotiates single-layer, never
+    // erroring and never half-opening.
     //
-    // The keys themselves (`svc_receive_enabled`, `svc_max_layer`) live in
-    // **`SvcConfigKeys`** (`nimrtc/engine/svc_config.hpp`) since v1.4x
-    // V5 — this struct inherits from it, so
-    // `cfg.svc_receive_enabled = true` is unchanged for callers.  Only
-    // the *declaration* moved; that is what lets a slice touch SVC
-    // receive's configuration without naming `engine.hpp` in its write
-    // set.
+    // All off by default, so a host that never touches them sees exactly
+    // the today's behaviour: every spatial layer is decoded, and the
+    // sender emits a single layer.
+    //
+    // The keys themselves (`svc_receive_enabled`, `svc_max_layer`,
+    // `svc_send_layers`) live in **`SvcConfigKeys`**
+    // (`nimrtc/engine/svc_config.hpp`) since v1.4x V5 — this struct
+    // inherits from it, so `cfg.svc_receive_enabled = true` is
+    // unchanged for callers.  Only the *declaration* moved; that is
+    // what lets a slice touch SVC's configuration without naming
+    // `engine.hpp` in its write set.
     //
     // @see `SvcConfigKeys`
     // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
+    // @see `specs/slices/s2-svc-negotiation.md`
 };
 // ---------------------------------------------------------------------------
 // Public callbacks

@@ -266,20 +266,16 @@ file(WRITE "${_cfg}"
 #define CONFIG_MULTI_RES_ENCODING 0
 #define CONFIG_OS_SUPPORT 0
 
-#define HAVE_MMX 1
-#define HAVE_SSE 1
-#define HAVE_SSE2 1
-#define HAVE_SSE3 1
-#define HAVE_SSSE3 1
-#define HAVE_SSE4_1 1
+#define HAVE_MMX 0
+#define HAVE_SSE 0
+#define HAVE_SSE2 0
+#define HAVE_SSE3 0
+#define HAVE_SSSE3 0
+#define HAVE_SSE4_1 0
 #define HAVE_X86_ASM 0
-#define HAVE_X86_64 1
+#define HAVE_X86_64 0
 #define VPX_ARCH_X86 0
-#if defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__)
-#define VPX_ARCH_X86_64 1
-#else
 #define VPX_ARCH_X86_64 0
-#endif
 
 #define HAVE_STDINT_H 1
 #define HAVE_STDLIB_H 1

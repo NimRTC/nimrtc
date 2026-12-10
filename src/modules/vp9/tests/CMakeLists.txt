@@ -82,3 +82,69 @@ if(COMMAND gtest_discover_tests)
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
+
+# -----------------------------------------------------------------------------
+# test_vp9_svc_send — the slice s1-vp9-svc-send wire writer (RFC 9559
+# payload descriptor + SS writer) round-tripping field-equal through the
+# receive-side parser, plus the real libvpx output: at least two spatial
+# layers with the SS in every descriptor (acceptance criteria 1–3).  The
+# libvpx cases skip when the vendored build is not compiled in; the
+# synthetic round-trips always run.
+# -----------------------------------------------------------------------------
+add_executable(test_vp9_svc_send test_vp9_svc_send.cpp)
+
+set_target_properties(test_vp9_svc_send PROPERTIES
+    VS_LINK_LIBRARY_DEPENDENCIES TRUE)
+
+nimrtc_apply_options(test_vp9_svc_send LENIENT)
+
+target_link_libraries(test_vp9_svc_send PRIVATE
+    nimrtc::vp9
+    nimrtc::video_frame
+    nimrtc::core
+    nimrtc::plugins
+    GTest::gtest_main
+    GTest::gtest)
+
+add_test(NAME modules_vp9_tests_test_vp9_svc_send
+         COMMAND test_vp9_svc_send)
+set_tests_properties(modules_vp9_tests_test_vp9_svc_send PROPERTIES TIMEOUT 30)
+
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_vp9_svc_send
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()
+
+# -----------------------------------------------------------------------------
+# test_vp9_svc_send_switch — the slice s1-vp9-svc-send switching behaviour:
+# switching the emitted layer 1↔0↔1 reinitialises neither the encoder nor
+# the send-control surface, requests no key frame, and `encoded_layer`
+# follows the active-layer request while `layers_encoded[]` stays
+# monotonic (acceptance criteria 4–5).  Skips when libvpx is not compiled
+# in.
+# -----------------------------------------------------------------------------
+add_executable(test_vp9_svc_send_switch test_vp9_svc_send_switch.cpp)
+
+set_target_properties(test_vp9_svc_send_switch PROPERTIES
+    VS_LINK_LIBRARY_DEPENDENCIES TRUE)
+
+nimrtc_apply_options(test_vp9_svc_send_switch LENIENT)
+
+target_link_libraries(test_vp9_svc_send_switch PRIVATE
+    nimrtc::vp9
+    nimrtc::video_frame
+    nimrtc::core
+    nimrtc::plugins
+    GTest::gtest_main
+    GTest::gtest)
+
+add_test(NAME modules_vp9_tests_test_vp9_svc_send_switch
+         COMMAND test_vp9_svc_send_switch)
+set_tests_properties(modules_vp9_tests_test_vp9_svc_send_switch PROPERTIES TIMEOUT 30)
+
+if(COMMAND gtest_discover_tests)
+    gtest_discover_tests(test_vp9_svc_send_switch
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 10)
+endif()

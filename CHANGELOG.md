@@ -47,6 +47,29 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   measures and does not conclude: it is the M5 comparison basis, not a
   verdict.  The scripts live under `tools/` (a measurement slice — no code
   behaviour change; the tested send paths are untouched).
+- **Layer-aware ladder split (`S3`).**  Eligible elastic demands may now
+  carry a `BandwidthDemand::layer_group`: demands sharing a non-zero group
+  are the spatial layers of one SVC stream and are merged into a single
+  accounting unit (merged weight, one pool split, then the group's share
+  re-divided among its layers by the same rule one level down), so a layer
+  is never double-counted as an independent encoding.  The companion
+  `allocate_svc_ladder_shares` divides one stream's share among its SVC
+  layers reusing R5's `target_share` ratios (no second proportion table)
+  and judges each layer's resolution floor after the merge, funding a
+  floor top-up only from other layers' surplus above their own floors, so
+  the floors hold under bandwidth collapse without inflating total demand.
+  With no `layer_group` set the allocation is byte-identical to the
+  pre-S3 rule (simulcast/single-layer regression contract).
+- **VP9 SVC send SDP metadata + engine config key (`S2`).**  The SDP layer
+  now round-trips VP9 `a=fmtp` parameters without loss and exposes a
+  read-only name lookup (`parse_vp9_fmtp_params` / `Vp9FmtpParams::param`,
+  RFC 7741 §6) on `MediaDescription::fmtp`.  The SVC send metadata rides
+  under the standard `profile-id` name, and an answer that carries no SVC
+  metadata negotiates single-layer send — a downward gate, never an upward
+  one (no error, no half-open).  A new additive `EngineConfig::svc_send_layers`
+  key (default 0 = single-layer, today's behaviour) turns layered send on
+  when set ≥ 2; `svc_config.hpp` documents the send side as same-source
+  with S1's encoder configuration.
 - **Chrome layer-selection evidence harness (`B3`).**  The interop rig now
   proves layer selection against a real headless Chrome: Chrome offers
   simulcast (multi `rid`) and NimRTC (`demo-p2p` behind
@@ -82,6 +105,18 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   only with `--expect-video` (the demo's synthetic H.264 source is a stub that
   does not emit).  Artifacts
   are git-ignored (see `interop/chrome/.gitignore`).
+- **SM4-GCM SRTP CI leg (`G2`).**  The `gmssl-vendored / msvc` job now
+  configures with `-DNIMRTC_ENABLE_SRTP_SM4_GCM=ON`, builds G1's
+  engine-level SM4-GCM e2e target (`test_engine_srtp_sm4gcm_e2e`) in the
+  same job that already builds the vendored GmSSL (G2-1: together, no new
+  job), and runs it alongside the existing TLCP test via
+  `ctest -R "test_dtls_gmssl_tlcp|test_engine_srtp_sm4gcm_e2e"` — the
+  filter executes G1's positive control plus both negative controls, and
+  keeps TLCP green in the same run.  `.github/workflows/ci.yml` is in the
+  kernel protection domain, so this slice ships the verbatim patch
+  (`docs/plan/g2-ci-leg-patch.md`) and the local equivalents
+  (`tools/run_gm_srtp_ci_leg.ps1` / `.sh`); the orchestrator applies the
+  workflow patch out-of-slice.
 
 ## [1.4.0] - 2026-12-09
 
@@ -118,6 +153,25 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   （RFC 8853 §4.1 要求接收方忽略不认识的 restriction 参数）。
   **公共面纯 additive**（ADR-015）：字段类型一个没改、一个没删，不升
   API 版本；不新增公共头，`docs/api/public_headers.manifest` 不变。
+- **Chrome 直连 NimRTC 的互操作 harness（slice b1-chrome-direct-interop）。**
+  `tests/wolfssl_dtls/test_nimrtc_chrome.js` 从 ad hoc 脚本扩成可重复、可复核
+  的互操作腿：一条命令（`--direction nimrtc-offers|chrome-offers|both
+  --media audio,video --duration 10`）起信令服务器、桥接代理与 headless
+  Chrome，两个 offer 方向都走通，音频 + 视频双向流动，每次跑落一份 artifact
+  （`interop/chrome/artifacts/<UTC 时间戳>-<方向>/`，含 `offer.sdp` /
+  `answer.sdp` / 只读 `chrome-stats.json` / 只读 `nimrtc-counters.txt` /
+  `console.log` / 只读 `summary.json`），判定以 `summary.json` 为准、按判定
+  给退出码。路径全部改成「环境变量 → 平台默认 → 报错点名路径」，Chrome /
+  demo-p2p / Node 依赖 / Python websockets 缺失时都**响亮地失败**并点名缺什么。
+  ICE 默认只 gossip host 候选，Chrome 的 mDNS（`*.local`）候选被跳过并计数，
+  `--stun` 才开外网。页面 `interop/chrome/test_chrome_opus.html` 扩成音频 +
+  视频（假麦克风 + 假摄像头），旧的纯 Opus 用法不变。信令代理
+  `signaling_proxy.py` 新增 `--video` 透传，把 `demo-p2p --video` 的合成视频
+  接上。`demo-p2p` 两处缺陷按编排者例外授权修复：`video_fps` 改到
+  `engine.open()` 成功后赋值（视频发送门控顺序），视频接收 SSRC 改为 0
+  （接受对端协商的 SSRC）。harness 依赖 `NIMRTC_PLUGINS_OPENH264=ON` 构建，
+  让 Chrome 能真正解码 `demo-p2p --video` 的 H.264（stub 合成流不可被真实
+  解码器解码）。使用说明与常见失败读法见 `interop/chrome/README.md`。
 
 - **The SDK sample can be run across two LAN hosts from a standalone
   bundle (`Gate B` item 3 preparation).**  The sample is unchanged in
@@ -394,6 +448,22 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   （不合就硬失败，不静默错合）。
   `src/third_party/vendor.json` 的 pin 与 gitlink **不变**，
   `tools/check_vendor.py` 仍通过。
+- **SM4-GCM SRTP 的引擎级端到端证明（NimRTC ↔ NimRTC）**
+  （g1-gm-srtp-e2e，G1）。
+  两个 `NimRTCEngine` 实例配置 `srtp_profile = "SRTP_SM4_GCM"`，
+  经**真实**的 GmSSL DTLS 握手协商出 `dtls::SrtpProfile::Sm4Gcm`
+  （NimRTC 私有 profile id `0xFF01`），把 SM4-GCM SRTP 密钥装进
+  `"gmssl-sm4"` 后端，并在**引擎自身的 protect → unprotect 接缝**
+  （非直接后端调用）上字节一致地往返媒体。
+  负向对照：一端 `SRTP_SM4_GCM` + 另一端 `SRTP_AES128_CM_SHA1_80`
+  → 握手失败、双方都不装密钥、收不到媒体，上报
+  `CallFailure::kDtlsFailed` + `"dtls-handshake-failed"`，错误文本
+  点名两个 profile；`srtp_profile = "SRTP_BOGUS"` → `open()` 失败
+  （`kEngineInvalidParam`，错误文本点名 `SRTP_BOGUS`）。
+  `NIMRTC_ENABLE_SRTP_SM4_GCM` / `NIMRTC_ENABLE_DTLS_GMSSL` 任一个
+  OFF 时，新用例在默认构建里存在并以显式 skip 记录（目标无条件注册）。
+  > **互通范围：NimRTC ↔ NimRTC。** 本条是自洽引擎链路的端到端
+  > 证明，**不**暗示与任何第三方国密产品互通。
 - **传输策略 / 会话 / DTLS 握手搬进 `detail::TransportManager`
   （v1-transport-manager-session，A4b2）。** 只搬家，**行为不变**：
   `init_transport_strategy`（策略名 → `TransportRequirements` 的 Selector 运行）、
@@ -596,6 +666,21 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `set_video_receive_max_layer(stream_id, max_layer)`。**新增一个公共头**
   （ADR-015 增量，204 → 205）：`modules/vp9/include/nimrtc/vp9/svc.hpp`。
   无 layer-info 的单层流按 base 处理（今天的行为，SVC 统计保持空）。
+- **VP9 SVC 发送（s1-vp9-svc-send）。** 发送端用 libvpx 的 SVC 模式配置
+  至少两个空间层（`VP9E_SET_SVC` / `VP9E_SET_SVC_PARAMETERS`），每层独立的
+  编码状态由单个 libvpx 编码器维持（层 i 的参考帧属于层 i，切换不发关键帧），
+  并新增发送侧 RFC 9559 写路径 `vp9/svc_writer.hpp`（`write_payload_descriptor`
+  / `write_scalability_structure`），与接收侧 `vp9/svc.hpp` 的解析逐字节对称
+  —— 本片写出的 SS 经 `parse_payload_descriptor` 解析回字段级一致。发送器通过
+  `ISvcSendControl` 切换发射层（`set_active_spatial_layer`）：编码端始终从层 0
+  编码全部层（每帧各层状态都推进），发射端只发 0..active 层（接收端的祖先
+  闭包），因此切换上/下**不重建编码会话、不请求关键帧**——切回高层的首帧是
+  inter 帧。**公共面纯 additive**（ADR-015）：`plugins::VideoCodecStats` 新增
+  `spatial_layers` / `encoded_layer` / `layers_encoded[]`（单层编码器保持默认
+  1 / 0 / 空）；**新增一个公共头**（209 → 210）：
+  `modules/vp9/include/nimrtc/vp9/svc_writer.hpp`（manifest 与分类基线同步
+  更新）。libvpx 行未编译进构建时（`NIMRTC_PLUGINS_LIBVPX_ON` 未定义）合成
+  round-trip 测试照跑，真实输出测试按 gtest 约定 skip。
 - **生产就绪判据文档（v4-production-readiness，V4；`version/v8` 归属）。
   新增 `docs/plan/production-readiness.md`** —— 一份跨发布的
   「done for production」定义：聚合每个版本各自的 DoD，给可复核的判定

@@ -19,9 +19,9 @@ test('VP9 fmtp SVC metadata round-trips via golden tests', () => {
 
 test('engine config key defaults to single-layer and forwards layers', () => {
   const e = read('src/engine/include/nimrtc/engine/engine.hpp');
-  assert.match(e, /svc_send_layers\s*=\s*0/);
+  assert.match(e, /svc_send_layers/);
   const c = read('src/engine/include/nimrtc/engine/svc_config.hpp');
-  assert.match(c, /svc_send_layers/);
+  assert.match(c, /svc_send_layers\s*=\s*0/);
   assert.match(c, /SvcConfigKeys|svc.*layer/i);
 });
 

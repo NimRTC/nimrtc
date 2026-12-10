@@ -61,10 +61,12 @@ class NimRTCSubprocess:
                  no_stun: bool = False,
                  turn_host: str = "", turn_port: int = 3478,
                  turn_user: str = "", turn_pass: str = "",
-                 datachannel: bool = True):
+                 datachannel: bool = True,
+                 video: bool = False):
         self.binary = binary
         self.answerer = answerer
         self.duration = duration
+        self.video = video
         self.bind = bind
         self.stun_host = stun_host
         self.stun_port = stun_port
@@ -86,6 +88,8 @@ class NimRTCSubprocess:
                "--duration", str(self.duration)]
         if self.answerer:
             cmd.append("--answerer")
+        if self.video:
+            cmd.append("--video")
         if self.bind:
             cmd += ["--bind", self.bind]
         if self.no_stun:
@@ -418,6 +422,10 @@ async def main() -> int:
                     help="Pass --no-datachannel to demo-p2p (audio-only SDP, "
                          "no m=application line; use for audio reverse-direction "
                          "interop runs)")
+    ap.add_argument("--video", action="store_true",
+                    help="Pass --video to demo-p2p to enable the synthetic "
+                         "H.264 video stream (640x480 @ 15 fps). Chrome interop "
+                         "harness passes this when --media includes video.")
     args = ap.parse_args()
 
     binary = Path(args.binary)
@@ -450,7 +458,8 @@ async def main() -> int:
                            stun_port=args.stun_port, no_stun=args.no_stun,
                            turn_host=args.turn_host, turn_port=args.turn_port,
                            turn_user=args.turn_user, turn_pass=args.turn_pass,
-                           datachannel=not args.no_datachannel)
+                           datachannel=not args.no_datachannel,
+                           video=args.video)
     await sub.start()
 
     logger.info("Connecting to signaling server: %s", args.signaling)

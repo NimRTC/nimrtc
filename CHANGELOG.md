@@ -44,6 +44,26 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **Chrome 直连 NimRTC 的互操作 harness（slice b1-chrome-direct-interop）。**
+  `tests/wolfssl_dtls/test_nimrtc_chrome.js` 从 ad hoc 脚本扩成可重复、可复核
+  的互操作腿：一条命令（`--direction nimrtc-offers|chrome-offers|both
+  --media audio,video --duration 10`）起信令服务器、桥接代理与 headless
+  Chrome，两个 offer 方向都走通，音频 + 视频双向流动，每次跑落一份 artifact
+  （`interop/chrome/artifacts/<UTC 时间戳>-<方向>/`，含 `offer.sdp` /
+  `answer.sdp` / 只读 `chrome-stats.json` / 只读 `nimrtc-counters.txt` /
+  `console.log` / 只读 `summary.json`），判定以 `summary.json` 为准、按判定
+  给退出码。路径全部改成「环境变量 → 平台默认 → 报错点名路径」，Chrome /
+  demo-p2p / Node 依赖 / Python websockets 缺失时都**响亮地失败**并点名缺什么。
+  ICE 默认只 gossip host 候选，Chrome 的 mDNS（`*.local`）候选被跳过并计数，
+  `--stun` 才开外网。页面 `interop/chrome/test_chrome_opus.html` 扩成音频 +
+  视频（假麦克风 + 假摄像头），旧的纯 Opus 用法不变。信令代理
+  `signaling_proxy.py` 新增 `--video` 透传，把 `demo-p2p --video` 的合成视频
+  接上。`demo-p2p` 两处缺陷按编排者例外授权修复：`video_fps` 改到
+  `engine.open()` 成功后赋值（视频发送门控顺序），视频接收 SSRC 改为 0
+  （接受对端协商的 SSRC）。harness 依赖 `NIMRTC_PLUGINS_OPENH264=ON` 构建，
+  让 Chrome 能真正解码 `demo-p2p --video` 的 H.264（stub 合成流不可被真实
+  解码器解码）。使用说明与常见失败读法见 `interop/chrome/README.md`。
+
 - **The SDK sample can be run across two LAN hosts from a standalone
   bundle (`Gate B` item 3 preparation).**  The sample is unchanged in
   scope -- still 199 non-comment lines against the 200 budget -- and

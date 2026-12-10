@@ -297,8 +297,10 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   > **NimRTC 私有**的 DTLS-SRTP profile id（`0xFF01`）——
   > SM4-GCM 在 IANA 的 SRTP Protection Profile 注册表里**没有 id**。
   > 它只在 NimRTC 自己的 `use_srtp` 协商层上协商得出来，
-  > **不**与 wolfSSL / Chrome / Firefox 互通。AES-* 各 profile 的
-  > 互通性不变。
+  > **不**与 wolfSSL / Chrome / Firefox 互通；与 wolfSSL / Chrome /
+  > Firefox 的互通使用**标准 SRTP profile**（AES-CM / AES-GCM），
+  > 这是 B1–B4 的**单独断言**，**不使用 SM4-GCM**。AES-* 各 profile
+  > 的互通性不变。
 - **DTLS 握手里的 SRTP 保护 profile 现在是真的「协商出来」的**
   （v1-gm-srtp-negotiation，A8a；ADR-082）。
   GmSSL 3.x 在 `tls_extension_name(14)` 里认得 `"use_srtp"` 这个名字，

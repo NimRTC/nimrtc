@@ -161,7 +161,7 @@
 #include <nimrtc/engine/fec_config.hpp>          // v1.4 R2 — FEC protection
 #include <nimrtc/engine/redundancy_config.hpp>   // v1.4 R1 — RFC 2198 RED
 #include <nimrtc/engine/simulcast_config.hpp>    // v1.4 R4 — RFC 8853 simulcast
-#include <nimrtc/engine/svc_config.hpp>          // v1.4 R6 — VP9 SVC receive
+#include <nimrtc/engine/svc_config.hpp>          // v1.4 R6 — VP9 SVC receive + send-layer
 
 // Forward declarations of concrete module types — full definitions live
 // in module headers (e.g. <nimrtc/dtls/dtls.hpp>) and are pulled in by
@@ -2107,7 +2107,7 @@ struct NIMRTC_API_STABLE EngineConfig
     // @see `SimulcastConfigKeys`
     // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5
 
-    // ---- SVC receive (v1.4 R6 — VP9 SVC receive slice) ------------------
+    // ---- SVC (v1.4 R6 receive + slice s3 send-layer) ---------------------
     //
     // The receive-side counterpart of the R4 selection: when a VP9
     // spatial-layer stream (SS structure, RFC 9628 dependency
@@ -2116,16 +2116,23 @@ struct NIMRTC_API_STABLE EngineConfig
     // (pure waste) — switch up/down without a reset, and report the
     // actual decoded layer in the stats.
     //
-    // Both off by default, so a host that never touches them sees exactly
-    // the today's behaviour: every spatial layer is decoded.
+    // The send-side `svc_send_layers` says how many spatial layers each
+    // SVC stream carries: when >= 2, the stream's encodings are the
+    // layers of **one** SVC stream, and the bandwidth split merges them
+    // into a single accounting unit instead of treating each layer as
+    // an independent encoding (slice s3-svc-ladder-split).
     //
-    // The keys themselves (`svc_receive_enabled`, `svc_max_layer`) live in
-    // **`SvcConfigKeys`** (`nimrtc/engine/svc_config.hpp`) since v1.4x
-    // V5 — this struct inherits from it, so
-    // `cfg.svc_receive_enabled = true` is unchanged for callers.  Only
-    // the *declaration* moved; that is what lets a slice touch SVC
-    // receive's configuration without naming `engine.hpp` in its write
-    // set.
+    // All off by default, so a host that never touches them sees exactly
+    // the today's behaviour: every spatial layer is decoded, and a
+    // stream's encodings are split as independent encodings.
+    //
+    // The keys themselves (`svc_receive_enabled`, `svc_max_layer`,
+    // `svc_send_layers`) live in **`SvcConfigKeys`**
+    // (`nimrtc/engine/svc_config.hpp`) since v1.4x V5 — this struct
+    // inherits from it, so `cfg.svc_receive_enabled = true` is unchanged
+    // for callers.  Only the *declaration* moved; that is what lets a
+    // slice touch SVC's configuration without naming `engine.hpp` in its
+    // write set.
     //
     // @see `SvcConfigKeys`
     // @see `docs/plan/v1.4x-loss-layers-plan.md` §2 V5

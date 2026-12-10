@@ -34,6 +34,19 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **Layer-aware ladder split (`S3`).**  Eligible elastic demands may now
+  carry a `BandwidthDemand::layer_group`: demands sharing a non-zero group
+  are the spatial layers of one SVC stream and are merged into a single
+  accounting unit (merged weight, one pool split, then the group's share
+  re-divided among its layers by the same rule one level down), so a layer
+  is never double-counted as an independent encoding.  The companion
+  `allocate_svc_ladder_shares` divides one stream's share among its SVC
+  layers reusing R5's `target_share` ratios (no second proportion table)
+  and judges each layer's resolution floor after the merge, funding a
+  floor top-up only from other layers' surplus above their own floors, so
+  the floors hold under bandwidth collapse without inflating total demand.
+  With no `layer_group` set the allocation is byte-identical to the
+  pre-S3 rule (simulcast/single-layer regression contract).
 - **VP9 SVC send SDP metadata + engine config key (`S2`).**  The SDP layer
   now round-trips VP9 `a=fmtp` parameters without loss and exposes a
   read-only name lookup (`parse_vp9_fmtp_params` / `Vp9FmtpParams::param`,

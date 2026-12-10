@@ -282,21 +282,22 @@ PacketBuilder& PacketBuilder::set_rtp_stream_id(std::string_view rid,
         return *this;
     }
 
-    // RFC 8285 §4.2: the one-byte header form carries at most 16 bytes
-    // of element data.  A longer rid cannot ride in that form, so it is
-    // truncated to the form's limit rather than emitted malformed: the
-    // two-byte form *could* carry it, but the block's profile is decided
-    // by the *other* elements too (RFC 8285 §4.1.2 forbids mixing the
-    // forms in one packet), so a rid that does not fit the one-byte form
-    // would force the whole block into the two-byte form — including the
-    // abs-send-time element, whose id Chrome has used for years.
-    //
-    // The truncation is a *defensive* measure: RFC 8851 §10's grammar
-    // (`1*(alpha-numeric / "-" / "_")`) already caps a conforming
-    // rid-id at what fits, so a longer value is a caller error and the
-    // engine never produces one.
-    const std::size_t n =
-        (rid.size() < kRtpStreamIdMaxLen) ? rid.size() : kRtpStreamIdMaxLen;
+    // RFC 8285 §4.2 caps the one-byte form at 16 bytes of element
+    // data; the two-byte form (§4.3) carries up to 255. A rid longer
+    // than 16 bytes is carried in full via the two-byte form (the
+    // composed block shares one profile, §4.1.2) — it must NOT be
+    // silently truncated, which would put a rid on the wire that
+    // matches no `a=rid` declaration in the SDP. Only a rid longer
+    // than the two-byte form can hold (>255) is refused, by emitting
+    // no element at all (visible via rtp_stream_id(), not a silent
+    // mismatch). The rid is application-supplied, so "caller error"
+    // truncation is not acceptable here.
+    if (rid.size() > kRtpStreamIdMaxLen) {
+        rid_len_ = 0;
+        rid_id_  = 0;
+        return *this;
+    }
+    const std::size_t n = rid.size();
     for (std::size_t i = 0; i < n; ++i) {
         rid_[i] = rid[i];
     }

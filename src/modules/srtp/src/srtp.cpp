@@ -323,6 +323,7 @@ core::Result<core::ByteSpan> SrtpSession::unprotect_rtp(
                          static_cast<std::uint32_t>(d[7]);
     }
     auto rc = impl_->backend->unprotect_rtp(srtp_packet);
+    impl_->stats_.replay_attacks_dropped = impl_->backend->replay_attacks_dropped();
     if (!rc) {
         ++impl_->stats_.decryption_failures;
         return core::Result<core::ByteSpan>::fail(
@@ -352,6 +353,7 @@ core::Result<core::ByteSpan> SrtpSession::unprotect_rtcp(core::ByteSpan srtcp_pa
         return core::Result<core::ByteSpan>::ok(srtcp_packet);
     }
     auto rc = impl_->backend->unprotect_rtcp(srtcp_packet);
+    impl_->stats_.replay_attacks_dropped = impl_->backend->replay_attacks_dropped();
     if (!rc) {
         return core::Result<core::ByteSpan>::fail(
             core::ErrorCode::ProtocolError,

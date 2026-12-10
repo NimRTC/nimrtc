@@ -90,10 +90,14 @@ public:
 
     std::uint32_t current_roc() const noexcept override;
     void reset() noexcept override;
+    std::uint64_t replay_attacks_dropped() const noexcept override {
+        return replay_dropped_;
+    }
 
 private:
     void*                    session_ = nullptr;
     std::uint32_t            suite_id_ = 0;
+    std::uint64_t            replay_dropped_ = 0;
 
     /// Scratch buffer for the *protect* direction.
     ///

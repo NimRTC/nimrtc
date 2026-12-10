@@ -1056,25 +1056,31 @@ int agent_is_selected_path_relayed(juice_agent_t *agent) {
 	return relayed;
 }
 
-// Compare two transport addresses by IP only, folding an IPv4-mapped IPv6
+// Compare two transport addresses by IP:port, folding an IPv4-mapped IPv6
 // address down to its IPv4 form.  libjuice learns the entry that carries the
 // media from the socket that received it, which may be a dual-stack IPv6
 // socket while the TURN server was resolved as IPv4; comparing the raw
 // sockaddr family first would call two spellings of 172.16.33.240 different.
-static bool gateb_same_ip(const addr_record_t *a, const addr_record_t *b) {
+// Comparing the port too matters for the Gate B verdict: several TURN
+// allocations (or several TURN servers) can share one public IP, and
+// IP-only equality would call a direct path to that IP "relayed".
+static bool gateb_same_addr(const addr_record_t *a, const addr_record_t *b) {
 	static const unsigned char v4mapped_prefix[12] = {0, 0, 0, 0, 0, 0,
 	                                                  0, 0, 0, 0, 0xff, 0xff};
 	const struct sockaddr *sa = (const struct sockaddr *)&a->addr;
 	const struct sockaddr *sb = (const struct sockaddr *)&b->addr;
 	unsigned char ab[16] = {0}, bb[16] = {0};
 	int alen = 0, blen = 0;
+	uint16_t aport = 0, bport = 0;
 
 	if (sa->sa_family == AF_INET) {
 		memcpy(ab, &((const struct sockaddr_in *)sa)->sin_addr, 4);
 		alen = 4;
+		aport = ntohs(((const struct sockaddr_in *)sa)->sin_port);
 	} else if (sa->sa_family == AF_INET6) {
 		const unsigned char *p =
 		    (const unsigned char *)&((const struct sockaddr_in6 *)sa)->sin6_addr;
+		aport = ntohs(((const struct sockaddr_in6 *)sa)->sin6_port);
 		if (memcmp(p, v4mapped_prefix, 12) == 0) {
 			memcpy(ab, p + 12, 4);
 			alen = 4;
@@ -1086,9 +1092,11 @@ static bool gateb_same_ip(const addr_record_t *a, const addr_record_t *b) {
 	if (sb->sa_family == AF_INET) {
 		memcpy(bb, &((const struct sockaddr_in *)sb)->sin_addr, 4);
 		blen = 4;
+		bport = ntohs(((const struct sockaddr_in *)sb)->sin_port);
 	} else if (sb->sa_family == AF_INET6) {
 		const unsigned char *p =
 		    (const unsigned char *)&((const struct sockaddr_in6 *)sb)->sin6_addr;
+		bport = ntohs(((const struct sockaddr_in6 *)sb)->sin6_port);
 		if (memcmp(p, v4mapped_prefix, 12) == 0) {
 			memcpy(bb, p + 12, 4);
 			blen = 4;
@@ -1097,7 +1105,7 @@ static bool gateb_same_ip(const addr_record_t *a, const addr_record_t *b) {
 			blen = 16;
 		}
 	}
-	return alen != 0 && alen == blen && memcmp(ab, bb, alen) == 0;
+	return alen != 0 && alen == blen && aport == bport && memcmp(ab, bb, alen) == 0;
 }
 
 void agent_update_selected_path_relayed(juice_agent_t *agent) {
@@ -1146,9 +1154,10 @@ void agent_update_selected_path_relayed(juice_agent_t *agent) {
 	// receiving side learns the source as a peer-reflexive entry whose
 	// port belongs to the server, not to the peer.
 	//
-	// The test is: a relay candidate of the peer shares the entry's IP
-	// (so the entry lives on the relay host) and the entry is not one of
-	// the peer's own HOST/SRFLX candidates (so the path is not direct).
+	// The test is: a relay candidate of the peer shares the entry's
+	// IP:port (so the entry sits on the peer's relay allocation) and
+	// the entry is not one of the peer's own HOST/SRFLX candidates
+	// (so the path is not direct).
 	// PEER_REFLEXIVE candidates are deliberately excluded from the veto:
 	// they are what the ICE thread learned *from* the traffic, so using
 	// them as evidence of a direct path would make this test circular.
@@ -1157,7 +1166,7 @@ void agent_update_selected_path_relayed(juice_agent_t *agent) {
 		for (int j = 0; j < agent->remote.candidates_count; ++j) {
 			ice_candidate_t *peer = agent->remote.candidates + j;
 			if (peer->type != ICE_CANDIDATE_TYPE_RELAYED) continue;
-			if (gateb_same_ip(&peer->resolved, &entry->record)) {
+			if (gateb_same_addr(&peer->resolved, &entry->record)) {
 				to_turn_server = 1;
 				break;
 			}
@@ -1176,28 +1185,33 @@ void agent_update_selected_path_relayed(juice_agent_t *agent) {
 		}
 	}
 
-	if (JLOG_INFO_ENABLED) {
-		char entry_str[ADDR_MAX_STRING_LEN];
-		addr_record_to_string(&entry->record, entry_str, sizeof(entry_str));
-		JLOG_INFO("relayed verdict: entry=%s own_relay=%d peer_relay=%d turn_server=%d",
-		          entry_str, via_own_relay, to_peer_relay, to_turn_server);
-		for (int k = 0; k < agent->entries_count; ++k) {
-			char s[ADDR_MAX_STRING_LEN];
-			addr_record_to_string(&agent->entries[k].record, s, sizeof(s));
-			JLOG_INFO("  entry[%d] type=%d turn=%d relay=%d record=%s", k,
-			          (int)agent->entries[k].type, agent->entries[k].turn != NULL,
-			          agent->entries[k].relay_entry != NULL, s);
+	{
+		int verdict = (via_own_relay || to_peer_relay || to_turn_server) ? 1 : 0;
+		int previous = atomic_load(&agent->selected_path_relayed);
+		// Only snapshot the full candidate walk when the verdict flips:
+		// this runs on every bookkeeping pass and every remote-candidate
+		// add, so unconditional logging drowned the real signals.
+		if (verdict != previous && JLOG_INFO_ENABLED) {
+			char entry_str[ADDR_MAX_STRING_LEN];
+			addr_record_to_string(&entry->record, entry_str, sizeof(entry_str));
+			JLOG_INFO("relayed verdict: entry=%s own_relay=%d peer_relay=%d turn_server=%d",
+			          entry_str, via_own_relay, to_peer_relay, to_turn_server);
+			for (int k = 0; k < agent->entries_count; ++k) {
+				char s[ADDR_MAX_STRING_LEN];
+				addr_record_to_string(&agent->entries[k].record, s, sizeof(s));
+				JLOG_INFO("  entry[%d] type=%d turn=%d relay=%d record=%s", k,
+				          (int)agent->entries[k].type, agent->entries[k].turn != NULL,
+				          agent->entries[k].relay_entry != NULL, s);
+			}
+			for (int k = 0; k < agent->remote.candidates_count; ++k) {
+				char s[ADDR_MAX_STRING_LEN];
+				addr_record_to_string(&agent->remote.candidates[k].resolved, s, sizeof(s));
+				JLOG_INFO("  remote[%d] type=%d addr=%s", k,
+				          (int)agent->remote.candidates[k].type, s);
+			}
 		}
-		for (int k = 0; k < agent->remote.candidates_count; ++k) {
-			char s[ADDR_MAX_STRING_LEN];
-			addr_record_to_string(&agent->remote.candidates[k].resolved, s, sizeof(s));
-			JLOG_INFO("  remote[%d] type=%d addr=%s", k,
-			          (int)agent->remote.candidates[k].type, s);
-		}
+		atomic_store(&agent->selected_path_relayed, verdict);
 	}
-
-	atomic_store(&agent->selected_path_relayed,
-	             (via_own_relay || to_peer_relay || to_turn_server) ? 1 : 0);
 
 	conn_unlock(agent);
 }

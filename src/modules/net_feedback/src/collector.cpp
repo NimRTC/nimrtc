@@ -451,7 +451,10 @@ void Collector::update_loss_window(core::TimePoint now,
         now - config_.loss_observation_window;
     while (loss_window_.size() > 1 &&
            loss_window_.front().at < cutoff) {
-        loss_window_.erase(loss_window_.begin());
+        loss_window_.pop_front();
+    }
+    while (loss_window_.size() > kMaxLossWindowEntries) {
+        loss_window_.pop_front();
     }
 
     std::uint32_t window_received = 0;
@@ -462,6 +465,17 @@ void Collector::update_loss_window(core::TimePoint now,
     }
     const std::uint32_t window_total = window_received + window_lost;
     if (window_total == 0) {
+        // Empty window: publish a clean, current snapshot instead of
+        // leaving `snap_`/`has_full_loss_window_` at last round's
+        // values (callers would read numbers matching no measurement).
+        has_full_loss_window_ = false;
+        has_smoothed_loss_ratio_ = false;
+        smoothed_loss_ratio_ = 0.0;
+        snap_.has_tc_loss_ratio = false;
+        snap_.tc_loss_ratio = 0.0;
+        snap_.tc_window_packets_lost = 0;
+        snap_.tc_window_packets_total = 0;
+        loss_window_.clear();
         return;
     }
 

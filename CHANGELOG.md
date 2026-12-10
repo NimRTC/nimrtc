@@ -16,7 +16,7 @@ up is a source of confusion, so the mapping is written down here:
 
 | Scheme | Where it appears | What it is |
 |---|---|---|
-| **Release** — `v1.0.0` … `v1.4.0` | this file's `## [x.y.z]` headings, the git tags `v1.0.0` … `v1.3.1`, `CMakeLists.txt`'s `PROJECT_VERSION` | what a user installs.  SemVer.  The `v1.4.0` tag is **held** (owner decision, 2026-11-26) — see `docs/plan/release-status-v1.4.md` |
+| **Release** — `v1.0.0` … `v1.4.0` | this file's `## [x.y.z]` headings, the git tags `v1.0.0` … `v1.4.0`, `CMakeLists.txt`'s `PROJECT_VERSION` | what a user installs.  SemVer.  The `v1.4.0` tag was cut on 2026-12-09; the GitHub Release publication is pending the CI soak window — see `docs/plan/release-status-v1.4.md` |
 | **Plan version** — `v1` … `v6` | the zelto plan `plan-1795166129234` (`versions/plan-1795166129234.json`), the branches `version/v1` … `version/v6`, the version addresses `plan-1795166129234/v3` … `/v6`, and the slice ids' `v1-`/`v2-`… prefixes | the **waves** one release line is cut from.  `version/v1` is *not* release `v1.0.0`, and `v6` is *not* release `v6.0.0` — there is no release `v2` and there never will be |
 
 **The rule.**  A number in this file's headings is always a release.  A
@@ -30,9 +30,70 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ## [Unreleased]
 
-> Work that lands after `v1.3.1`.  The next release is **`v1.4.0`**
-> (`docs/plan/v1.4-plan.md`, Track N + Track D), so this section is the
-> `v1.4.0` release notes in progress — the tree carries `1.4.0-dev`.
+> Work that lands after `v1.4.0`.
+
+### Added
+
+- **Chrome layer-selection evidence harness (`B3`).**  The interop rig now
+  proves layer selection against a real headless Chrome: Chrome offers
+  simulcast (multi `rid`) and NimRTC (`demo-p2p` behind
+  `interop/signaling/signaling_proxy.py`) answers with a recv-direction rid
+  request (proxy-injected `a=rid:<rid> recv` + `a=simulcast:recv` carrying
+  **every** send layer — Chrome deactivates any encoding absent from the
+  answer's recv list and drops it from `RTCRtpSender.getParameters()`, which
+  would make a later `setParameters` switch back to it impossible).
+  `tests/wolfssl_dtls/test_nimrtc_chrome.js` (new `--scenario simulcast-recv`
+  mode) drives the requested layer 0→1→0 *through the existing R4-2 hysteresis
+  rule* (replicated in the driver from
+  `src/engine/src/video_simulcast_negotiation.hpp`), applies each request via
+  `RTCRtpSender.setParameters` (the only non-renegotiation mid-call switch),
+  and observes Chrome's actual sent layer via per-encoding outbound-rtp
+  `framesSent`.  Every run writes
+  `interop/chrome/artifacts/<stamp>-simulcast-recv/` with the SDP pair,
+  both-sides stats, the switch log, a freeze-gap record (the engine's existing
+  `freeze_threshold_ms` = 150 ms), and a `RERUN.txt` rerun command (DoD).
+  The new `interop/chrome/test_chrome_simulcast.html` page and the proxy's
+  `--video` / `--recv-rids` flags back the scenario.
+- **A CI-runnable Chrome interop harness with a recorded artifact per run
+  (`B4`).**  The ad-hoc Opus-only script (`tests/wolfssl_dtls/test_nimrtc_chrome.js`)
+  is now a headless-Chrome harness driver that starts the local signalling
+  shim (`interop/signaling/`), drives `interop/chrome/test_chrome_bidirectional.html`
+  (audio + video, both offer directions) against `demo-p2p`, and writes one
+  artifact directory per run under `interop/chrome/artifacts/` — offer SDP,
+  answer SDP, both-sides `getStats`, decoded-frame evidence, the run log and
+  `meta.json` (Chrome version, timestamp, command).  Broken signalling makes
+  the run exit non-zero while still producing the artifacts, and a missing
+  Chrome/`demo-p2p` is a hard failure rather than a silent green.  The B1 PASS gate
+  asserts the full SDP exchange, ICE and bidirectional *audio*; video is measured
+  and recorded on every run (RTP packets, decoded frames) and becomes a hard gate
+  only with `--expect-video` (the demo's synthetic H.264 source is a stub that
+  does not emit).  Artifacts
+  are git-ignored (see `interop/chrome/.gitignore`).
+- **SM4-GCM SRTP CI leg (`G2`).**  The `gmssl-vendored / msvc` job now
+  configures with `-DNIMRTC_ENABLE_SRTP_SM4_GCM=ON`, builds G1's
+  engine-level SM4-GCM e2e target (`test_engine_srtp_sm4gcm_e2e`) in the
+  same job that already builds the vendored GmSSL (G2-1: together, no new
+  job), and runs it alongside the existing TLCP test via
+  `ctest -R "test_dtls_gmssl_tlcp|test_engine_srtp_sm4gcm_e2e"` — the
+  filter executes G1's positive control plus both negative controls, and
+  keeps TLCP green in the same run.  `.github/workflows/ci.yml` is in the
+  kernel protection domain, so this slice ships the verbatim patch
+  (`docs/plan/g2-ci-leg-patch.md`) and the local equivalents
+  (`tools/run_gm_srtp_ci_leg.ps1` / `.sh`); the orchestrator applies the
+  workflow patch out-of-slice.
+
+## [1.4.0] - 2026-12-09
+
+### Status: Stable
+
+> The source version is `1.4.0` (`project(VERSION)` in `CMakeLists.txt`,
+> `NIMRTC_API_VERSION` = 10400, `NIMRTC_API_VERSION_PRE_RELEASE` = `""`).
+> All sixteen planned items are signed and merged; Gates A, B and C are
+> closed (Gate B item 3, the archived two-machine run, closed
+> 2026-12-09 17:15 — see `docs/evidence/gate-b-item3-sdk-sample-two-machine-run-2026-12-09.md`).
+> The annotated, SSH-signed `v1.4.0` tag was cut on 2026-12-09 at
+> `9c4a6dff`; the GitHub Release publication is pending the CI soak
+> window (see `docs/plan/release-status-v1.4.md`).
 >
 > **There is no `v1.3.2`.**  The work that landed after `v1.3.1` changed
 > the public surface — `plugins::VideoReceiverConfig` lost
@@ -44,6 +105,18 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **Chrome 的 simulcast / rid 方言：`a=rid` 参数表可按名读取、
+  `a=simulcast` 的 `~` 暂停标记有语义命名、answer 的 `recv` 方向有
+  golden 测试（b2-chrome-simulcast-dialect）。**
+  `MediaDescription::RtpRestriction` 新增 `params`（`restrictions` 的
+  有序 `name=value` 解析视图，按名读取 `pt=` / `max-width=` /
+  `max-height=` / `max-fps=` 及未知参数）与 `param(name)` 访问器；
+  新增 `rid_is_paused(entry)` / `rid_id(entry)` 辅助函数解释
+  `a=simulcast` 列表项上的 `~` 暂停标记。写出仍只用 `restrictions`
+  原始字符串与列表项原文，**顺序、空格、大小写、未知参数逐字保留**
+  （RFC 8853 §4.1 要求接收方忽略不认识的 restriction 参数）。
+  **公共面纯 additive**（ADR-015）：字段类型一个没改、一个没删，不升
+  API 版本；不新增公共头，`docs/api/public_headers.manifest` 不变。
 - **Chrome 直连 NimRTC 的互操作 harness（slice b1-chrome-direct-interop）。**
   `tests/wolfssl_dtls/test_nimrtc_chrome.js` 从 ad hoc 脚本扩成可重复、可复核
   的互操作腿：一条命令（`--direction nimrtc-offers|chrome-offers|both
@@ -306,8 +379,10 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   > **NimRTC 私有**的 DTLS-SRTP profile id（`0xFF01`）——
   > SM4-GCM 在 IANA 的 SRTP Protection Profile 注册表里**没有 id**。
   > 它只在 NimRTC 自己的 `use_srtp` 协商层上协商得出来，
-  > **不**与 wolfSSL / Chrome / Firefox 互通。AES-* 各 profile 的
-  > 互通性不变。
+  > **不**与 wolfSSL / Chrome / Firefox 互通；与 wolfSSL / Chrome /
+  > Firefox 的互通使用**标准 SRTP profile**（AES-CM / AES-GCM），
+  > 这是 B1–B4 的**单独断言**，**不使用 SM4-GCM**。AES-* 各 profile
+  > 的互通性不变。
 - **DTLS 握手里的 SRTP 保护 profile 现在是真的「协商出来」的**
   （v1-gm-srtp-negotiation，A8a；ADR-082）。
   GmSSL 3.x 在 `tls_extension_name(14)` 里认得 `"use_srtp"` 这个名字，

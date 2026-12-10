@@ -412,6 +412,24 @@ struct DtlsSessionGmSSL::Impl {
     // SRTP keying material (filled after handshake)
     std::optional<SrtpKeyingMaterial> srtp_keys_;
 
+    // Decrypted ApplicationData records awaiting take_app_data().
+    std::vector<std::vector<uint8_t>> inbound_app_;
+
+    // Drain decrypted app records from GMSSL (post-handshake only).
+    void drain_app_data() {
+        if (!conn_inited_ || state != DtlsState::Connected) return;
+        uint8_t buf[16384];
+        for (;;) {
+            size_t recvlen = 0;
+            int ret = tls_recv(conn_, buf, sizeof(buf), &recvlen);
+            if (ret == 1) {
+                if (recvlen > 0) inbound_app_.emplace_back(buf, buf + recvlen);
+                continue;
+            }
+            break;  // RECV_AGAIN / SEND_AGAIN / closed / error: stop
+        }
+    }
+
     Stats         stats_instance{};
     std::chrono::steady_clock::time_point handshake_start_{};
 
@@ -1175,6 +1193,8 @@ std::size_t DtlsSessionGmSSL::feed_inbound(
         if (pump_pass >= 1 && impl_->inbound_pending_.empty()) break;
     }
 
+    impl_->drain_app_data();
+
     return bytes.size();
 }
 
@@ -1200,6 +1220,7 @@ std::vector<DtlsRecord> DtlsSessionGmSSL::take_outbound() noexcept {
             }
         }
     }
+    impl_->drain_app_data();
     return recs;
 }
 
@@ -1214,6 +1235,35 @@ void DtlsSessionGmSSL::tick() noexcept {
     // inbound data arrives) and take_outbound() (which has its own
     // 8-pass pump loop).  Calling pump here as well would spin on
     // RECV_AGAIN without advancing state.
+    impl_->drain_app_data();
+}
+
+plugins::Status DtlsSessionGmSSL::send_app_data(
+    std::span<const std::uint8_t> bytes) noexcept {
+    if (!impl_->conn_inited_ || impl_->state != DtlsState::Connected) {
+        return plugins::kErrNotReady;
+    }
+    if (bytes.empty()) return plugins::kOk;
+    size_t sent = 0;
+    int ret = tls_send(impl_->conn_, bytes.data(), bytes.size(), &sent);
+    if (ret == TLS_ERROR_SEND_AGAIN || ret == TLS_ERROR_RECV_AGAIN) {
+        return plugins::kErrNotReady;  // caller retries same bytes
+    }
+    if (ret != 1) {
+        ++impl_->stats_instance.errors;
+        nimrtc::core::log::Logger::instance().error(
+            std::string("gmssl: tls_send(app data) failed: ") + gmssl_err());
+        return plugins::kErrInternal;
+    }
+    if (sent != bytes.size()) return plugins::kErrBufferTooSmall;
+    return plugins::kOk;
+}
+
+std::vector<std::vector<std::uint8_t>> DtlsSessionGmSSL::take_app_data() noexcept {
+    impl_->drain_app_data();
+    auto out = std::move(impl_->inbound_app_);
+    impl_->inbound_app_.clear();
+    return out;
 }
 
 DtlsState DtlsSessionGmSSL::state() const noexcept {

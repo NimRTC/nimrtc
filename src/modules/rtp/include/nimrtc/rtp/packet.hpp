@@ -86,12 +86,12 @@ NIMRTC_API_STABLE inline constexpr std::uint16_t kRtpStreamIdDefaultLocalId = 2;
 
 /** The longest rid an RTP Stream Identifier element may carry.
  *
- *  RFC 8852 §3.3: the identifier is ASCII encoded, and the one-byte
- *  header form carries at most 16 bytes of element data (RFC 8285
- *  §4.2).  RFC 8851 §10 restricts the rid-id to
- *  `1*(alpha-numeric / "-" / "_")`, so a conforming rid is at most 16
- *  characters long. */
-NIMRTC_API_STABLE inline constexpr std::size_t kRtpStreamIdMaxLen = 16;
+ *  RFC 8851 §10 grammar: `1*(alpha-numeric / "-" / "_")` — no length
+ *  cap in the grammar itself.  The element data limit is set by the
+ *  header form: the one-byte form (RFC 8285 §4.2) carries at most 16
+ *  bytes, the two-byte form (§4.3) at most 255.  255 is the storage
+ *  bound; rids longer than 16 simply force the two-byte form. */
+NIMRTC_API_STABLE inline constexpr std::size_t kRtpStreamIdMaxLen = 255;
 
 /** Locate the RFC 5285 / RFC 8285 extension element carrying `id` inside a
  *  parsed RTP header-extension block.

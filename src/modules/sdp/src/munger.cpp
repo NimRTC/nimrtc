@@ -222,12 +222,21 @@ std::string emit_media_attrs(std::string& out, const MediaDescription& m) {
         out += "\r\n";
     }
 
-    // extmap (ascending id)
+    // extmap (ascending id). Duplicate ids are dropped (first wins,
+    // matching the parser's first-match lookup): emitting two
+    // `a=extmap` lines with one id is a protocol error (RFC 8285 §6)
+    // and would make the peer's choice arbitrary.
     auto sorted_ext = m.extmap;
     std::sort(sorted_ext.begin(), sorted_ext.end(),
               [](const MediaDescription::ExtMap& a, const MediaDescription::ExtMap& b) {
                   return a.id < b.id;
               });
+    sorted_ext.erase(std::unique(sorted_ext.begin(), sorted_ext.end(),
+                                 [](const MediaDescription::ExtMap& a,
+                                    const MediaDescription::ExtMap& b) {
+                                     return a.id == b.id;
+                                 }),
+                     sorted_ext.end());
     for (auto& e : sorted_ext) {
         out += "a=extmap:";
         append_int(out, e.id);
@@ -535,6 +544,31 @@ std::optional<Direction> parse_direction(std::string_view s) noexcept {
     if (s == "recvonly") return Direction::RecvOnly;
     if (s == "inactive") return Direction::Inactive;
     return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------
+// RtpRestriction::param / simulcast rid helpers — declared in the header,
+// defined here so the bodies stay in a single TU (same rationale as the
+// enum helpers above).
+// ---------------------------------------------------------------------------
+
+/** First parameter with the given name, or nullopt. */
+std::optional<std::string> MediaDescription::RtpRestriction::param(
+    std::string_view name) const {
+    for (const auto& [n, v] : params) {
+        if (n == name) return v;
+    }
+    return std::nullopt;
+}
+
+/** True when the list entry carries Chrome's "~" pause marker. */
+bool rid_is_paused(std::string_view entry) noexcept {
+    return !entry.empty() && entry.front() == '~';
+}
+
+/** The entry with one leading "~" stripped; the bare id otherwise. */
+std::string_view rid_id(std::string_view entry) noexcept {
+    return rid_is_paused(entry) ? entry.substr(1) : entry;
 }
 
 } // namespace nimrtc::sdp

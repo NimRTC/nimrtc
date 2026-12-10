@@ -480,7 +480,17 @@ public:
                                         std::string_view password,
                                         plugins::TurnTransport transport) noexcept override;
 
-    // The seam declares TWO overloads of `add_turn_server_with_transport`:
+    /** @override plugins::IICETransport (8-argument SNI form) */
+    void add_turn_server_with_transport(std::string_view host,
+                                        std::uint16_t port,
+                                        std::string_view username,
+                                        std::string_view password,
+                                        plugins::TurnTransport transport,
+                                        bool turn_tls_verify_peer,
+                                        std::string_view turn_tls_ca_file,
+                                        std::string_view turn_tls_server_name) noexcept override;
+
+    // The seam declares overloads of `add_turn_server_with_transport`:
     // the 5-argument one above and the 7-argument one that carries the
     // TURN/TLS trust policy (ADR-037).  Declaring an overload with the
     // 5-argument signature in a derived class would *hide* the

@@ -1,0 +1,1502 @@
+NimRTC demo-p2p
+[demo-p2p] video: enabled (640x480 @ 15 fps, H.264 stub)
+[demo-p2p] audio codec: opus (NIMRTC_HAS_OPUS)
+[info] nimrtc::srtp: default SRTP backend registered (id=libsrtp)
+[info] nimrtc::dtls: default plugin registered (id=wolfssl, via Slice 8 typed registry hook + legacy test_only slot)
+[info] nimrtc::dtls: GMSSL plugin registered (id=gmssl)
+[info] nimrtc::transport: shell stack factory registered (id="default", via Slice 8 typed registry hook; shell impl — real ICE/DTLS/RTP/SCTP composition lands in Slice 7.5)
+[info] nimrtc::transport: WebRtcClassicStackFactory registered (id="webrtc-classic"), via Slice 7.5; real ICE/DTLS/RTP/SCTP composition —  SCTP is the stub backend; the production data plane is WebTransport/QUIC)
+[info] nimrtc::transport: RawUdpArqStackFactory registered (id="raw-udp-arq"), via Slice 7.6; control-plane ARQ bypass; ICE/DTLS/RTP/SCTP accessors return null instances
+[info] engine: SRTP profile resolved: SRTP_AES128_CM_SHA1_80 (backend=libsrtp)
+[info] transport: WebRtcClassicStackFactory resolved ICE: ice
+[info] transport: WebRtcClassicStackFactory resolved DTLS: wolfssl
+[debug] engine: srtp_ created (backend=libsrtp), about to open dtls_
+[info] wolfSSL: SRTP profile set: SRTP_AES128_CM_SHA1_80
+[debug] engine: dtls_->open() returned ok
+[demo-p2p] offer SDP len=2218:
+[demo-p2p] >> offer
+[demo-p2p] >> candidate
+[demo-p2p] >> candidate
+[demo-p2p] >> candidate
+[demo-p2p] >> candidate
+[demo-p2p] >> candidate
+[demo-p2p] >> candidate
+[demo-p2p] >> candidate
+[demo-p2p] << answer
+[demo-p2p] got answer SDP len=1512 full=v=0
+[info] process_remote_sdp: media ice_ufrag='nR2N' ice_pwd.len=24 candidates=0 dtls_setup='active'
+[info] process_remote_sdp: media ice_ufrag='nR2N' ice_pwd.len=24 candidates=0 dtls_setup='active'
+[info] process_remote_sdp: dtls role resolved peer_setup='active' local_setup='passive' role=Server
+[demo-p2p] process_remote_sdp(answer) OK
+[demo-p2p] << candidate
+[demo-p2p] added remote candidate
+[demo-p2p] << candidate
+[demo-p2p] added remote candidate
+[demo-p2p] << candidate
+[demo-p2p] added remote candidate
+[demo-p2p] << candidate
+[demo-p2p] added remote candidate
+[demo-p2p] << candidate
+[demo-p2p] added remote candidate
+[demo-p2p] << candidate
+[demo-p2p] added remote candidate
+[info] engine[dtls]: state transition Closed → HelloSent
+[demo-p2p] ICE completed
+[datachannel] ICE connected — creating 4 DC variants
+[error 0x1FFF] create_data_channel(): web_transport_peer_host is empty (no QUIC peer; skipping session creation so tick keeps draining DTLS)
+[error 0x1FFF] create_data_channel(): web_transport_peer_host is empty (no QUIC peer; skipping session creation so tick keeps draining DTLS)
+[error 0x1FFF] create_data_channel(): web_transport_peer_host is empty (no QUIC peer; skipping session creation so tick keeps draining DTLS)
+[error 0x1FFF] create_data_channel(): web_transport_peer_host is empty (no QUIC peer; skipping session creation so tick keeps draining DTLS)
+[info] engine[dtls]: rx dtls ct=22 len=1200 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=263 state=HelloSent
+[info] engine[dtls]: rx dtls ct=22 len=579 state=HelloSent
+[info] wolfSSL DTLS handshake complete in 240 ms
+[info] wolfSSL: SRTP needs 60 bytes
+[info] wolfSSL: SRTP keying material exported (60 bytes)
+[info] engine[dtls]: state transition HelloSent → Connected
+[info] engine[dtls→srtp]: DTLS reached Connected, calling maybe_install_srtp_keys()
+[info] engine[dtls→srtp]: derived keying material:
+[info]   - dtls role      = Server
+[info] SRTP context: derived INBOUND keys (suite=0)
+[info] SRTP context: derived OUTBOUND keys (suite=0)
+[info] engine[dtls→srtp]: SRTP keys INSTALLED ✓ (state=Open) — RTP from peer will now be unprotectable
+[info] engine[dtls→srtp]: armed the video encoder for an IDR — the first frame on the wire will carry the parameter sets
+[debug] libsrtp2 initialised
+[debug] engine[dtls→srtp]: already installed, skipping
+[info] engine[dtls]: rx dtls ct=22 len=579 state=Connected
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=50 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=75 samples=72000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=79
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=30 (rx_nals=43)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=100 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=181 samples=173760 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=89
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=60 (rx_nals=89)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=150 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=286 samples=274560 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=85
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=90 (rx_nals=137)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=200 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=358 samples=343680 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=76
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=250 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=454 samples=435840 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=97
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=120 (rx_nals=190)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=300 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=350 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=150 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=400 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=180 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=450 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=500 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=210 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=550 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=600 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=240 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=650 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=700 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=270 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=750 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=300 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=800 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=850 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=330 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=900 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=950 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=360 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=1000 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=390 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=1050 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=1100 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=420 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=1150 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=1200 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=450 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=1250 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] video frames sent=480 (rx_nals=204)
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[demo-p2p] audio frames sent=1300 (sample_rate=48000) rc=0x0
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[debug] engine[dtls→srtp]: already installed, skipping
+[info] engine[ice]: connected->failed, arming DTLS rehandshake on next reconnect
+[info] nimrtc::ice: ICE restart requested, rebuilding agent
+[info] nimrtc::ice: ICE restart done, new local ufrag=L84F
+[info] engine[ice-recovery]: ICE restarted after ice-failed (restarts this window: 1)
+[info] engine[ice]: connected->connecting, arming DTLS rehandshake on next reconnect
+[demo-p2p] audio frames sent=1350 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=510 (rx_nals=204)
+[demo-p2p] audio frames sent=1400 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=540 (rx_nals=204)
+[demo-p2p] audio frames sent=1450 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=1500 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=570 (rx_nals=204)
+[demo-p2p] audio frames sent=1550 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=1600 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=600 (rx_nals=204)
+[demo-p2p] audio frames sent=1650 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=1700 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=630 (rx_nals=204)
+[demo-p2p] audio frames sent=1750 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=1800 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=660 (rx_nals=204)
+[demo-p2p] audio frames sent=1850 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=1900 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=690 (rx_nals=204)
+[demo-p2p] audio frames sent=1950 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=2000 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=720 (rx_nals=204)
+[demo-p2p] audio frames sent=2050 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=750 (rx_nals=204)
+[demo-p2p] audio frames sent=2100 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=2150 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=2200 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=780 (rx_nals=204)
+[demo-p2p] audio frames sent=2250 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=2300 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=810 (rx_nals=204)
+[demo-p2p] audio frames sent=2350 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] audio frames sent=2400 (sample_rate=48000) rc=0x1002
+[demo-p2p] audio-rx frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0 jitter_ms=0 playout_ms=91
+[demo-p2p] video frames sent=840 (rx_nals=204)
+[demo-p2p] audio-rx summary frames=525 samples=504000 concealed=0 fec=0 lost=0 errors=0
+[state] closed

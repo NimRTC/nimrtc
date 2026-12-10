@@ -2679,6 +2679,12 @@ jobs:
       - name: Install export check (NimRTCConfig.cmake.in)
         run: python3 tools/check_install_export.py
 
+      - name: SDK sample tools self-test
+        # The bridge/packager are Gate B evidence-chain links (the bridge's
+        # str-into-binary-socket bug caused the callee crash); pin byte
+        # forwarding, summary verdicts and bundle refusal behaviour.
+        run: python3 tools/test_sdk_sample_tools.py
+
       - name: Unused-const gate self-test
         # The gate below only reports what its scanner recognizes.  The
         # self-test pins that behavior: an unused internal-linkage

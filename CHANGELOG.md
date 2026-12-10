@@ -54,6 +54,21 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `freeze_threshold_ms` = 150 ms), and a `RERUN.txt` rerun command (DoD).
   The new `interop/chrome/test_chrome_simulcast.html` page and the proxy's
   `--video` / `--recv-rids` flags back the scenario.
+- **A CI-runnable Chrome interop harness with a recorded artifact per run
+  (`B4`).**  The ad-hoc Opus-only script (`tests/wolfssl_dtls/test_nimrtc_chrome.js`)
+  is now a headless-Chrome harness driver that starts the local signalling
+  shim (`interop/signaling/`), drives `interop/chrome/test_chrome_bidirectional.html`
+  (audio + video, both offer directions) against `demo-p2p`, and writes one
+  artifact directory per run under `interop/chrome/artifacts/` — offer SDP,
+  answer SDP, both-sides `getStats`, decoded-frame evidence, the run log and
+  `meta.json` (Chrome version, timestamp, command).  Broken signalling makes
+  the run exit non-zero while still producing the artifacts, and a missing
+  Chrome/`demo-p2p` is a hard failure rather than a silent green.  The B1 PASS gate
+  asserts the full SDP exchange, ICE and bidirectional *audio*; video is measured
+  and recorded on every run (RTP packets, decoded frames) and becomes a hard gate
+  only with `--expect-video` (the demo's synthetic H.264 source is a stub that
+  does not emit).  Artifacts
+  are git-ignored (see `interop/chrome/.gitignore`).
 
 ## [1.4.0] - 2026-12-09
 

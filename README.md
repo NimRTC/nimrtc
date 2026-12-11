@@ -1,14 +1,17 @@
 # NimRTC
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v1.4.0-green.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.4.1-green.svg)](CHANGELOG.md)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
 [![Platforms](https://img.shields.io/badge/platforms-Win%20%7C%20Linux%20%7C%20macOS%20%7C%20aarch64-lightgrey.svg)](#platform-support)
 [![CI](https://img.shields.io/badge/CI-4--platform%20matrix-brightgreen.svg)](#build--ci)
 [![DCO](https://img.shields.io/badge/contrib-DCO--required-blue.svg)](CONTRIBUTING.md)
 
-> **Latest release:** v1.4.0 (Stable) — the release that lands the whole
-> `v1`…`v6` plan range on one line (`NIMRTC_API_VERSION` = 10400,
+> **Latest release:** v1.4.1 (Stable) — the first release on the 1.4.x line
+> after `v1.4.0`, carrying the post-tag wave (VP9 SVC send, SM4-GCM SRTP
+> end to end, direct headless-Chrome interop) on top of the release that
+> landed the whole `v1`…`v6` plan range on one line
+> (`NIMRTC_API_VERSION` = 10401,
 > `NIMRTC_API_VERSION_PRE_RELEASE` = `""`). All sixteen planned items are
 > signed and merged; Gates A, B and C are closed (Gate B item 3, the archived
 > two-machine run, closed 2026-12-09 17:15 — see
@@ -23,13 +26,13 @@
 > `114154CFEC3F5EE5A8D2D313BEACFBB55871CC06`), and the tag verifies with
 > `tools/verify_tag_signature.py`. Public API frozen per
 > [ADR-015](docs/adr/ADR-015-api-stability-policy.md).
-> See [CHANGELOG.md](CHANGELOG.md) `## [1.4.0]`.
+> See [CHANGELOG.md](CHANGELOG.md) `## [1.4.1]` and `## [1.4.0]`.
 >
 > **The `v1.3.0` release** — the one that closes the `v1.3` plan: **Track Q** (Q1, Q2, Q3, Q4, Q5, Q6, Q7) is complete. The release's headline is that the engine now **degrades gracefully under a hostile network** — the axis `v1.2.0` explicitly did not claim: a mid-stream parameter-set change is *proven* to decode on its own (Q1/Q1b, H.264 software and H.265 NVDEC), the audio jitter buffer's memory is **bounded** and the bound is **reported** (Q2), retransmissions travel on their own RFC 4588 stream (Q3), the receiver's RTCP feedback is **bounded** and its two doors are **countable** (Q4), the soak can now **impair the network** *and* drive the engine across a simulated NAT with the 24 h window archived and its netem parameters (Q5), the picture is aligned to the sound (Q6, the video half of R3 — the audio half shipped in `v1.2.0`), and the hardware codec path is exercised end-to-end by a re-runnable job on a self-hosted GPU runner (Q7). `NIMRTC_API_VERSION` = 10300, `NIMRTC_API_VERSION_PRE_RELEASE` = `""`. Chrome ↔ NimRTC data exchange (DC-1) via the Chrome WebTransport JS API (`new WebTransport(url)`, not `RTCPeerConnection.createDataChannel()`) over QUIC **PASS E1–E6** via `tests/chrome_interop_harness/run_webtransport_harness.py` + `interop/chrome/test_chrome_webtransport.html` against `examples/demo-wtserver` (datagram + bidi-stream echo). `EngineConfig::datachannel_backend` defaults to `"web_transport"`; the `"sctp"` backend was retired from the public selectors in v1.2.0 (it was an in-process loopback socket that could never reach a peer). See [CHANGELOG.md](CHANGELOG.md) `## [1.3.0]` and [docs/plan/v1.3-plan.md](docs/plan/v1.3-plan.md).
 >
-> **Current `main` (post-v1.4.0, unreleased):** the trunk is past the
-> **`v1.4.0` release** and carries the **`v1.4.x`** follow-on track
-> (`NIMRTC_API_VERSION` = 10400, `NIMRTC_API_VERSION_PRE_RELEASE` = `"dev"`)
+> **Current `main` (post-v1.4.1, unreleased):** the trunk is past the
+> **`v1.4.1` release** and carries the **`v1.4.x`** follow-on track
+> (`NIMRTC_API_VERSION` = 10401, `NIMRTC_API_VERSION_PRE_RELEASE` = `"dev"`)
 > — see [`docs/plan/v1.4-plan.md`](docs/plan/v1.4-plan.md).
 >
 > **There is no `v1.3.2`.**  The work that landed after `v1.3.1` changed the public

@@ -66,7 +66,7 @@ nd::MediaDescription simulcast_video_media() {
 nd::MediaDescription offer_media_from(const ned::VideoSimulcastNegotiation& n) {
     nd::MediaDescription m = simulcast_video_media();
     for (const auto& rid : n.offer_rids) {
-        m.rids.push_back({rid, "send", ""});
+        m.rids.push_back({rid, "send", "", {}});
     }
     nd::MediaDescription::Simulcast sim;
     sim.send_rids = n.offer_rids;
@@ -78,7 +78,7 @@ nd::MediaDescription offer_media_from(const ned::VideoSimulcastNegotiation& n) {
  *  and as the sole simulcast:recv entry. */
 nd::MediaDescription answer_media_from(const ned::VideoSimulcastNegotiation& n) {
     nd::MediaDescription m = simulcast_video_media();
-    m.rids.push_back({n.requested_rid, "recv", ""});
+    m.rids.push_back({n.requested_rid, "recv", "", {}});
     nd::MediaDescription::Simulcast sim;
     sim.recv_rids = {n.requested_rid};
     m.simulcast = std::move(sim);

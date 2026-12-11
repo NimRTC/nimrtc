@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NimRTC ↔ Chrome bidirectional media harness page</title>
+<style>
+  body { font-family: monospace; background: #111; color: #ddd; padding: 16px; }
+  h1 { font-size: 16px; }
+  #status { color: #8f8; font-weight: bold; }
+  #log { white-space: pre-wrap; background: #000; border: 1px solid #333;
+         padding: 8px; height: 50vh; overflow-y: auto; font-size: 11px; }
+  .ok { color: #8f8; } .bad { color: #f88; }
+</style>
+</head>
+<body>
+<h1>NimRTC ↔ Chrome — bidirectional media harness</h1>
+<div id="status">initializing…</div>
+<video id="remoteVideo" autoplay playsinline style="width:240px;height:180px;background:#000"></video>
+<div id="log"></div>
+
+<script>
+/**
+ * @file interop/chrome/test_chrome_bidirectional.html
+ * @brief Successor of test_chrome_opus.html for the B4 chrome-harness slice.
+ *
+ * Drives a single RTCPeerConnection against the NimRTC engine (via a local
+ * signalling shim) with audio AND video, in either offer direction, and
+ * records:
+ *
+ *   - the offer / answer SDP (full text),
+ *   - both-sides getStats (final snapshot),
+ *   - decoded-frame evidence (audio: jitterBufferEmittedCount, video:
+ *     framesDecoded) sampled during the run,
+ *   - Chrome's user agent (the driver reads it for meta.json).
+ *
+ * The driver script (tests/wolfssl_dtls/test_nimrtc_chrome.js) launches this
+ * page in headless Chrome, reads `window._interopResults` and writes the
+ * run's artifact directory.
+ *
+ * Query parameters:
+ *   room=<name>     Signalling room (default: interop)
+ *   ws=<url>        WebSocket signalling shim URL (default: ws://localhost:8765/<room>)
+ *   offerer=1       Chrome creates the offer (NimRTC answers)
+ *   sendAudio=1     Attach the fake microphone and send audio to NimRTC
+ *   sendVideo=1     Attach the fake camera and send video to NimRTC
+ *   timeout=<ms>    Wait after ICE connects before publishing results
+ *   noStun=1        Do not configure any STUN server (pure loopback)
+ */
+"use strict";
+
+const PARAMS = new URLSearchParams(window.location.search);
+const ROOM       = PARAMS.get("room")       || "interop";
+const WS_URL     = PARAMS.get("ws")         || "ws://localhost:8765/" + ROOM;
+const OFFERER    = PARAMS.get("offerer")    === "1";
+const SEND_AUDIO = PARAMS.get("sendAudio")  === "1";
+const SEND_VIDEO = PARAMS.get("sendVideo")  === "1";
+const NO_STUN    = PARAMS.get("noStun")     === "1";
+const TIMEOUT_MS = parseInt(PARAMS.get("timeout") || "10000", 10);
+
+// ---------------------------------------------------------------------------
+// Results surface — read by the driver after the run.
+// ---------------------------------------------------------------------------
+window._interopResults = {
+    wsConnected:      false,
+    sdpOfferSeen:     false,
+    sdpAnswerSent:    false,
+    iceConnected:     false,
+    audioReceived:    false,
+    videoReceived:    false,
+    audioSent:        false,
+    videoSent:        false,
+    rtpAudioPackets:  0,
+    rtpVideoPackets:  0,
+    decodedAudioFrames: 0,   // audio: jitterBufferEmittedCount
+    decodedVideoFrames: 0,   // video: framesDecoded
+    offerSdp:         null,
+    answerSdp:        null,
+    stats:            null,   // final getStats snapshot (JSON-safe)
+    frameLog:         [],     // [{ t, kind, decoded, packets }]
+    chromeVersion:    navigator.userAgent,
+    errors:           [],
+    exitCode:         0,
+    mode:             OFFERER ? "chrome-offers" : "nimrtc-offers",
+};
+
+let pc = null;
+let ws = null;
+let pendingCandidates = [];
+let statsTimer = null;
+let ended = false;
+
+function log(tag, msg) {
+    const line = `[${new Date().toISOString()}] [${tag}] ${msg}`;
+    console.log(line);
+    const el = document.getElementById("log");
+    if (el) {
+        el.textContent += line + "\n";
+        el.scrollTop = el.scrollHeight;
+    }
+}
+
+function setStatus(s, cls) {
+    const el = document.getElementById("status");
+    if (el) {
+        el.textContent = s;
+        el.className = cls || "";
+    }
+}
+
+function reportError(code, msg) {
+    window._interopResults.errors.push({ code, msg });
+    window._interopResults.exitCode = code;
+    log("ERROR", `code=0x${code.toString(16)} ${msg}`);
+}
+
+// ---------------------------------------------------------------------------
+// RTCPeerConnection
+// ---------------------------------------------------------------------------
+
+function makePc() {
+    const config = { iceServers: [] };
+    if (!NO_STUN) {
+        config.iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
+    }
+    log("RTC", "Creating RTCPeerConnection: " + JSON.stringify(config));
+    const peer = new RTCPeerConnection(config);
+
+    peer.oniceconnectionstatechange = () => {
+        log("ICE", `state=${peer.iceConnectionState}`);
+        if (peer.iceConnectionState === "connected" ||
+            peer.iceConnectionState === "completed") {
+            window._interopResults.iceConnected = true;
+            setStatus("ICE Connected ✓", "ok");
+            startStatsSampler();
+            scheduleEndCheck();
+        } else if (peer.iceConnectionState === "failed") {
+            reportError(0x10, "ICE connection failed");
+        }
+    };
+    peer.onconnectionstatechange = () => log("CONN", `state=${peer.connectionState}`);
+    peer.oniceconnectionerror = (e) => log("ICE_ERR", JSON.stringify(e));
+    peer.onsignalingstatechange = () => log("SIGNAL", `state=${peer.signalingState}`);
+
+    peer.onicecandidate = (event) => {
+        if (event.candidate === null) {
+            log("ICE", "ICE gathering complete (null candidate)");
+            return;
+        }
+        const candStr = event.candidate.candidate;
+        if (!candStr) return;
+        log("ICE", "candidate: " + candStr);
+        sendWs({ type: "candidate", candidate: candStr });
+    };
+
+    peer.ontrack = (event) => {
+        log("RTP", `ontrack: ${event.track.kind} id=${event.track.id}`);
+        if (event.track.kind === "audio") {
+            const el = document.getElementById("audioEl") ||
+                Object.assign(document.createElement("audio"), { id: "audioEl" });
+            el.srcObject = new MediaStream([event.track]);
+            el.autoplay = false;
+            document.body.appendChild(el);
+            log("RTP", "Audio track attached");
+        } else if (event.track.kind === "video") {
+            const el = document.getElementById("remoteVideo");
+            el.srcObject = new MediaStream([event.track]);
+            log("RTP", "Video track attached to #remoteVideo");
+        }
+    };
+
+    return peer;
+}
+
+function addPendingCandidates() {
+    for (const c of pendingCandidates) {
+        pc.addIceCandidate(c).catch(e => log("ICE", "addIceCandidate error: " + e));
+    }
+    pendingCandidates = [];
+}
+
+// ---------------------------------------------------------------------------
+// Local media (the Chrome → NimRTC direction)
+// ---------------------------------------------------------------------------
+
+async function prepareLocalMedia() {
+    const wantSend = SEND_AUDIO || SEND_VIDEO;
+    if (!wantSend) {
+        // Pure receiver: add transceivers so the SDP carries media sections.
+        try { pc.addTransceiver("audio", { direction: "recvonly" }); } catch (_) {}
+        try { pc.addTransceiver("video", { direction: "recvonly" }); } catch (_) {}
+        return;
+    }
+    const constraints = {};
+    if (SEND_AUDIO) constraints.audio = true;
+    if (SEND_VIDEO) constraints.video = true;
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (SEND_AUDIO) {
+            const track = stream.getAudioTracks()[0];
+            if (track) {
+                pc.addTrack(track, stream);
+                log("MIC", `fake mic track added (id=${track.id})`);
+            }
+        }
+        if (SEND_VIDEO) {
+            const track = stream.getVideoTracks()[0];
+            if (track) {
+                pc.addTrack(track, stream);
+                log("CAM", `fake camera track added (id=${track.id})`);
+            }
+        }
+    } catch (e) {
+        reportError(0x24, "getUserMedia failed: " + e);
+    }
+}
+
+async function createAndSendOffer() {
+    await prepareLocalMedia();
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    window._interopResults.offerSdp = pc.localDescription.sdp;
+    log("SDP_OFFER_FULL", pc.localDescription.sdp);
+    window._interopResults.sdpOfferSeen = true;
+    sendWs({ type: "offer", sdp: offer.sdp });
+    setStatus("SDP Offer sent, waiting for answer…");
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket signalling shim
+// ---------------------------------------------------------------------------
+
+function sendWs(msg) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(msg));
+    }
+}
+
+function connectWs() {
+    log("WS", "Connecting to " + WS_URL);
+    ws = new WebSocket(WS_URL);
+
+    ws.onopen = () => {
+        log("WS", "Connected");
+        window._interopResults.wsConnected = true;
+        setStatus("WS Connected");
+        if (OFFERER) {
+            createAndSendOffer().catch(e => reportError(0x26, "createOffer failed: " + e));
+        } else {
+            setStatus("Waiting for SDP offer from NimRTC…");
+        }
+    };
+
+    ws.onmessage = async (evt) => {
+        let msg;
+        try {
+            msg = JSON.parse(evt.data);
+        } catch (e) {
+            log("WS", "Invalid JSON: " + evt.data);
+            return;
+        }
+        const t = msg.type;
+        log("WS", `→ ${t}`);
+
+        if (t === "offer") {
+            window._interopResults.sdpOfferSeen = true;
+            window._interopResults.offerSdp = msg.sdp;
+            log("SDP", `offer received (len=${msg.sdp.length})`);
+            setStatus("Processing SDP offer…");
+            try {
+                await prepareLocalMedia();
+                await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+                log("SDP", "setRemoteDescription(offer) OK");
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                window._interopResults.answerSdp = pc.localDescription.sdp;
+                log("SDP_ANSWER_FULL", pc.localDescription.sdp);
+                window._interopResults.sdpAnswerSent = true;
+                sendWs({ type: "answer", sdp: answer.sdp });
+                setStatus("SDP Answer sent, waiting for ICE…");
+                addPendingCandidates();
+            } catch (e) {
+                reportError(0x21, "setRemoteDescription/createAnswer failed: " + e);
+            }
+        } else if (t === "answer") {
+            log("SDP", "answer received");
+            window._interopResults.answerSdp = msg.sdp;
+            window._interopResults.sdpAnswerSent = true;
+            log("SDP_ANSWER_FULL", msg.sdp);
+            if (pc.signalingState === "have-local-offer") {
+                try {
+                    await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+                    log("SDP", "setRemoteDescription(answer) OK");
+                    addPendingCandidates();
+                } catch (e) {
+                    reportError(0x22, "setRemoteDescription(answer) failed: " + e);
+                }
+            }
+        } else if (t === "candidate") {
+            const cand = msg.candidate;
+            let sdpMid = msg.sdpMid;
+            let sdpMLineIndex = (typeof msg.sdpMLineIndex === "number")
+                ? msg.sdpMLineIndex : null;
+            if (sdpMid == null || sdpMLineIndex == null) {
+                const parsed = parseCandidate(cand);
+                if (parsed.sdpMid) sdpMid = parsed.sdpMid;
+                if (parsed.sdpMLineIndex != null) sdpMLineIndex = parsed.sdpMLineIndex;
+            }
+            if (sdpMid != null && sdpMLineIndex != null) {
+                const rtcCand = { candidate: cand, sdpMid, sdpMLineIndex };
+                if (pc.remoteDescription && pc.remoteDescription.sdp) {
+                    pc.addIceCandidate(rtcCand).catch(e =>
+                        log("ICE", "addIceCandidate error: " + e));
+                } else {
+                    pendingCandidates.push(rtcCand);
+                }
+            } else {
+                log("ICE", "skip candidate without sdpMid/sdpMLineIndex: " + cand);
+            }
+        } else {
+            log("WS", "Unknown message type: " + t);
+        }
+    };
+
+    ws.onerror = () => {
+        reportError(0x11, "WebSocket error");
+        log("WS", "WebSocket error");
+    };
+
+    ws.onclose = (e) => {
+        log("WS", "WebSocket closed: code=" + e.code + " reason=" + e.reason);
+        if (!window._interopResults.iceConnected && !ended) {
+            reportError(0x12, "WebSocket closed before ICE connected");
+        }
+    };
+}
+
+function parseCandidate(cand) {
+    const parts = cand.split(" ");
+    let sdpMid = null, sdpMLineIndex = null;
+    for (let i = 0; i < parts.length; i++) {
+        if (parts[i] === "mid" && i + 1 < parts.length) sdpMid = parts[i + 1];
+        if (parts[i] === "mled" && i + 1 < parts.length) {
+            sdpMLineIndex = parseInt(parts[i + 1], 10);
+        }
+    }
+    return { sdpMid, sdpMLineIndex };
+}
+
+// ---------------------------------------------------------------------------
+// Both-sides stats sampler — decoded-frame evidence + final snapshot
+// ---------------------------------------------------------------------------
+
+function startStatsSampler() {
+    if (statsTimer) return;
+    log("STATS", "starting both-sides stats sampler");
+    statsTimer = setInterval(() => {
+        if (!pc) { clearInterval(statsTimer); statsTimer = null; return; }
+        pc.getStats().then(collectStats).catch(e => log("STATS", "getStats error: " + e));
+    }, 500);
+}
+
+async function collectStats() {
+    const r = window._interopResults;
+    let stats;
+    try {
+        stats = await pc.getStats();
+    } catch (e) {
+        log("STATS", "getStats error: " + e);
+        return;
+    }
+
+    const inbound = { audio: {}, video: {} };
+    const outbound = { audio: {}, video: {} };
+    let transport = {};
+
+    stats.forEach(report => {
+        if (report.type === "inbound-rtp") {
+            const kind = report.kind;
+            if (kind === "audio") {
+                inbound.audio = {
+                    packetsReceived: report.packetsReceived || 0,
+                    payloadType: report.payloadType,
+                    jitterBufferEmittedCount: report.jitterBufferEmittedCount || 0,
+                    jitter: report.jitter || 0,
+                };
+                if (report.packetsReceived > 0) r.audioReceived = true;
+                if (report.packetsReceived > r.rtpAudioPackets) {
+                    r.rtpAudioPackets = report.packetsReceived;
+                }
+                r.decodedAudioFrames = Math.max(
+                    r.decodedAudioFrames, report.jitterBufferEmittedCount || 0);
+            } else if (kind === "video") {
+                inbound.video = {
+                    packetsReceived: report.packetsReceived || 0,
+                    payloadType: report.payloadType,
+                    framesDecoded: report.framesDecoded || 0,
+                    framesReceived: report.framesReceived || 0,
+                    jitter: report.jitter || 0,
+                };
+                if (report.packetsReceived > 0) r.videoReceived = true;
+                if (report.packetsReceived > r.rtpVideoPackets) {
+                    r.rtpVideoPackets = report.packetsReceived;
+                }
+                r.decodedVideoFrames = Math.max(
+                    r.decodedVideoFrames, report.framesDecoded || 0);
+            }
+        } else if (report.type === "outbound-rtp") {
+            const kind = report.kind;
+            if (kind === "audio") {
+                outbound.audio = {
+                    packetsSent: report.packetsSent || 0,
+                    bytesSent: report.bytesSent || 0,
+                    payloadType: report.payloadType,
+                };
+                if (report.packetsSent > 0) r.audioSent = true;
+            } else if (kind === "video") {
+                outbound.video = {
+                    packetsSent: report.packetsSent || 0,
+                    bytesSent: report.bytesSent || 0,
+                    payloadType: report.payloadType,
+                    framesEncoded: report.framesEncoded || 0,
+                    framesSent: report.framesSent || 0,
+                };
+                if (report.packetsSent > 0) r.videoSent = true;
+            }
+        } else if (report.type === "transport") {
+            transport = {
+                bytesReceived: report.bytesReceived || 0,
+                bytesSent: report.bytesSent || 0,
+                packetsReceived: report.packetsReceived || 0,
+                packetsSent: report.packetsSent || 0,
+                dtlsState: report.dtlsState,
+            };
+        }
+    });
+
+    r.stats = {
+        inbound,
+        outbound,
+        transport,
+        capturedAtMs: Date.now(),
+    };
+
+    // Append one frame-evidence sample per kind for the frames.log artifact.
+    const now = Date.now();
+    const audioSample = { t: now, kind: "audio", decoded: r.decodedAudioFrames,
+                          packets: r.rtpAudioPackets };
+    const videoSample = { t: now, kind: "video", decoded: r.decodedVideoFrames,
+                          packets: r.rtpVideoPackets };
+    const last = r.frameLog[r.frameLog.length - 1];
+    if (!last || last.decoded !== audioSample.decoded ||
+        last.packets !== audioSample.packets ||
+        last.kind !== audioSample.kind) {
+        r.frameLog.push(audioSample);
+    }
+    if (!last || last.decoded !== videoSample.decoded ||
+        last.packets !== videoSample.packets ||
+        last.kind !== videoSample.kind) {
+        r.frameLog.push(videoSample);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// End check
+// ---------------------------------------------------------------------------
+
+function scheduleEndCheck() {
+    setTimeout(() => {
+        if (ended) return;
+        ended = true;
+        if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+        // Final stats pass so the snapshot is as fresh as possible.
+        if (pc) pc.getStats().then(collectStats).catch(() => {});
+        log("RESULT", "=== Interop Verification Results ===");
+        log("RESULT", `wsConnected:        ${window._interopResults.wsConnected}`);
+        log("RESULT", `sdpOfferSeen:       ${window._interopResults.sdpOfferSeen}`);
+        log("RESULT", `sdpAnswerSent:      ${window._interopResults.sdpAnswerSent}`);
+        log("RESULT", `iceConnected:       ${window._interopResults.iceConnected}`);
+        log("RESULT", `audioReceived:      ${window._interopResults.audioReceived}`);
+        log("RESULT", `videoReceived:      ${window._interopResults.videoReceived}`);
+        log("RESULT", `audioSent:          ${window._interopResults.audioSent}`);
+        log("RESULT", `videoSent:          ${window._interopResults.videoSent}`);
+        log("RESULT", `rtpAudioPackets:    ${window._interopResults.rtpAudioPackets}`);
+        log("RESULT", `rtpVideoPackets:    ${window._interopResults.rtpVideoPackets}`);
+        log("RESULT", `decodedAudioFrames: ${window._interopResults.decodedAudioFrames}`);
+        log("RESULT", `decodedVideoFrames: ${window._interopResults.decodedVideoFrames}`);
+        log("RESULT", `errors:             ${JSON.stringify(window._interopResults.errors)}`);
+        log("RESULT", `exitCode:           ${window._interopResults.exitCode}`);
+        if (window._interopResults.iceConnected) {
+            log("RESULT", "HARNESS_PAGE_DONE");
+        } else {
+            log("RESULT", "HARNESS_PAGE_DONE_FAILED");
+        }
+    }, TIMEOUT_MS);
+}
+
+// ---------------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------------
+
+window.addEventListener("load", () => {
+    log("INIT", `ROOM=${ROOM} WS=${WS_URL} OFFERER=${OFFERER} ` +
+                `SEND_AUDIO=${SEND_AUDIO} SEND_VIDEO=${SEND_VIDEO} NO_STUN=${NO_STUN}`);
+    pc = makePc();
+    window.pc = pc;
+    connectWs();
+});
+</script>
+</body>
+</html>

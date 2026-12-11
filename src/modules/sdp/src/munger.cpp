@@ -330,6 +330,21 @@ std::string emit_media_attrs(std::string& out, const MediaDescription& m) {
     return {};
 }
 
+/** Strip surrounding whitespace (space, tab, CR, LF) off a parameter
+ *  token.  Used by `parse_vp9_fmtp_params`; the parser.cpp `trim` lives
+ *  in that TU, so this one is kept local to the munger. */
+inline std::string_view trim(std::string_view sv) noexcept {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' ||
+                           sv.front() == '\r' || sv.front() == '\n')) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' ||
+                           sv.back() == '\r' || sv.back() == '\n')) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
 } // anonymous namespace
 
 // ---------------------------------------------------------------------------
@@ -543,6 +558,71 @@ std::optional<Direction> parse_direction(std::string_view s) noexcept {
     if (s == "sendonly") return Direction::SendOnly;
     if (s == "recvonly") return Direction::RecvOnly;
     if (s == "inactive") return Direction::Inactive;
+    return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------
+// RtpRestriction::param / simulcast rid helpers — declared in the header,
+// defined here so the bodies stay in a single TU (same rationale as the
+// enum helpers above).
+// ---------------------------------------------------------------------------
+
+/** First parameter with the given name, or nullopt. */
+std::optional<std::string> MediaDescription::RtpRestriction::param(
+    std::string_view name) const {
+    for (const auto& [n, v] : params) {
+        if (n == name) return v;
+    }
+    return std::nullopt;
+}
+
+/** True when the list entry carries Chrome's "~" pause marker. */
+bool rid_is_paused(std::string_view entry) noexcept {
+    return !entry.empty() && entry.front() == '~';
+}
+
+/** The entry with one leading "~" stripped; the bare id otherwise. */
+std::string_view rid_id(std::string_view entry) noexcept {
+    return rid_is_paused(entry) ? entry.substr(1) : entry;
+}
+
+// ---------------------------------------------------------------------------
+// VP9 fmtp parameter view — declared in the header, defined here so the
+// bodies stay in a single TU (same rationale as the enum helpers above).
+// ---------------------------------------------------------------------------
+
+/** Split a ';'-separated fmtp parameter list into ordered name=value
+ *  pairs (RFC 7741 §6): each parameter at its first '='; a parameter
+ *  without '=' is stored as {"token", ""}.  Leading/trailing whitespace
+ *  around a parameter is trimmed for the view — the *original* fmtp
+ *  string is kept untouched for writing, so this view never changes the
+ *  wire bytes.  Mirrors `parse_rid_params` in parser.cpp (the two SDP
+ *  parameter lists share their split grammar). */
+Vp9FmtpParams parse_vp9_fmtp_params(std::string_view raw) noexcept {
+    Vp9FmtpParams out;
+    auto sv = raw;
+    while (!sv.empty()) {
+        auto semi = sv.find(';');
+        auto token = (semi == std::string_view::npos) ? sv : sv.substr(0, semi);
+        sv = (semi == std::string_view::npos) ? std::string_view{}
+                                              : sv.substr(semi + 1);
+        token = trim(token);
+        if (token.empty()) continue;
+        auto eq = token.find('=');
+        auto name = eq == std::string_view::npos ? token : token.substr(0, eq);
+        auto value = eq == std::string_view::npos ? std::string_view{}
+                                                  : token.substr(eq + 1);
+        out.params.emplace_back(std::string(name), std::string(value));
+    }
+    return out;
+}
+
+/** First parameter with the given name, or nullopt. */
+std::optional<std::string> Vp9FmtpParams::param(
+    std::string_view name) const {
+    for (const auto& [n, v] : params) {
+        if (n == name) return v;
+    }
     return std::nullopt;
 }
 

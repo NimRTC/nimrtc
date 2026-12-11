@@ -83,9 +83,9 @@
 #define NIMRTC_API_VERSION_MINOR 4
 
 /// Patch version number of the NimRTC public API.
-#define NIMRTC_API_VERSION_PATCH 0
+#define NIMRTC_API_VERSION_PATCH 1
 
-/// Pre-release identifier for the v1.4.0 release.  Empty string for
+/// Pre-release identifier for the v1.4.1 release.  Empty string for
 /// final releases.
 ///
 /// The label tracks the release stage of the current cycle
@@ -95,7 +95,7 @@
 #define NIMRTC_API_VERSION_PRE_RELEASE ""
 
 /// Encoded integer version for compile-time comparisons.
-/// Format: MAJOR*10000 + MINOR*100 + PATCH.  v1.4.0 = 10400.
+/// Format: MAJOR*10000 + MINOR*100 + PATCH.  v1.4.1 = 10401.
 #define NIMRTC_API_VERSION \
     (NIMRTC_API_VERSION_MAJOR * 10000 + NIMRTC_API_VERSION_MINOR * 100 + NIMRTC_API_VERSION_PATCH)
 

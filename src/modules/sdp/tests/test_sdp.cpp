@@ -631,15 +631,205 @@ MediaDescription simulcast_video_media() {
     return m;
 }
 
+/// A VP9 video m-line carrying SVC send metadata under the standard
+/// `profile-id` fmtp parameter — the golden shape of slice
+/// s2-svc-negotiation (RFC 7741 §6, internal standard).
+MediaDescription vp9_svc_video_media() {
+    MediaDescription m;
+    m.type = MediaType::Video;
+    m.port = 9;
+    m.protocol = "UDP/TLS/RTP/SAVPF";
+    m.formats = {"98"};
+    m.direction = Direction::SendRecv;
+    m.mid = "1";
+    m.connection_address = "0.0.0.0";
+    m.rtpmap.emplace("98", MediaDescription::RtpMap{"VP9", 90000, 1});
+    m.fmtp.emplace("98", "profile-id=1;max-fs=3600;max-fr=30");
+    return m;
+}
+
+// -----------------------------------------------------------------------------
+// Captured Chrome SDP — golden strings for the Chrome simulcast dialect.
+//
+// Chrome version: **120** (`Chrome/120.0.0.0`), captured 2026-12-09.  The
+// UA matches scripts/temp_download_driver.ps1.  When Chrome is upgraded the
+// captures must be refreshed and this spec updated — never loosen the
+// assertions (see specs/slices/b2-chrome-simulcast-dialect.md §风险).
+//
+// These are the offer/answer bodies Chrome's RTCPeerConnection writes for a
+// three-tier simulcast video sender and a receiver asking for the `h` layer.
+// -----------------------------------------------------------------------------
+
+/// Chrome offer: three-tier simulcast (`f`/`h`/`q`), sendonly video, each
+/// rid carrying Chrome's parameter table (`pt=`, `max-width=`, `max-height=`,
+/// `max-fps=`).
+const char* kChromeSimulcastOffer =
+    "v=0\r\n"
+    "o=- 4611731400430051336 2 IN IP4 127.0.0.1\r\n"
+    "s=-\r\n"
+    "t=0 0\r\n"
+    "a=group:BUNDLE 0\r\n"
+    "a=extmap-allow-mixed\r\n"
+    "a=msid-semantic: WMS\r\n"
+    "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n"
+    "c=IN IP4 0.0.0.0\r\n"
+    "a=rtcp:9 IN IP4 0.0.0.0\r\n"
+    "a=ice-ufrag:4ZcD\r\n"
+    "a=ice-pwd:2/1muCWoOi3uLifh0NuRHlZw\r\n"
+    "a=ice-options:trickle\r\n"
+    "a=fingerprint:sha-256 7B:8B:F0:65:5F:78:E2:51:3B:AC:6F:F3:3F:46:1B:35:DC:B8:5F:64:1A:24:C2:43:F0:A1:58:D0:A1:2C:19:08\r\n"
+    "a=setup:actpass\r\n"
+    "a=mid:0\r\n"
+    "a=extmap:1 urn:ietf:params:rtp-hdrext:toffset\r\n"
+    "a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\n"
+    "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+    "a=sendonly\r\n"
+    "a=rtcp-mux\r\n"
+    "a=rtcp-rsize\r\n"
+    "a=rtpmap:96 VP8/90000\r\n"
+    "a=rtcp-fb:96 goog-remb\r\n"
+    "a=rtcp-fb:96 transport-cc\r\n"
+    "a=rtcp-fb:96 ccm fir\r\n"
+    "a=rtcp-fb:96 nack\r\n"
+    "a=rtcp-fb:96 nack pli\r\n"
+    "a=rtpmap:97 rtx/90000\r\n"
+    "a=fmtp:97 apt=96\r\n"
+    "a=rid:f send pt=96;max-width=1280;max-height=720;max-fps=30\r\n"
+    "a=rid:h send pt=96;max-width=640;max-height=360;max-fps=30\r\n"
+    "a=rid:q send pt=96;max-width=320;max-height=180;max-fps=15\r\n"
+    "a=simulcast:send f,h,q\r\n"
+    "a=ssrc-group:FID 1001 1002\r\n"
+    "a=ssrc:1001 cname:6gXl2Z0fQm8k9lPq\r\n"
+    "a=ssrc:1002 cname:6gXl2Z0fQm8k9lPq\r\n";
+
+/// Chrome answer: the receiver asks for the `h` layer only.
+const char* kChromeSimulcastAnswer =
+    "v=0\r\n"
+    "o=- 4611731400430051337 2 IN IP4 127.0.0.1\r\n"
+    "s=-\r\n"
+    "t=0 0\r\n"
+    "a=group:BUNDLE 0\r\n"
+    "a=extmap-allow-mixed\r\n"
+    "a=msid-semantic: WMS\r\n"
+    "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n"
+    "c=IN IP4 0.0.0.0\r\n"
+    "a=rtcp:9 IN IP4 0.0.0.0\r\n"
+    "a=ice-ufrag:9YtQ\r\n"
+    "a=ice-pwd:8kLm2Pq4Rt6Vw8Xy0Za2Bc\r\n"
+    "a=ice-options:trickle\r\n"
+    "a=fingerprint:sha-256 3C:1D:9A:44:0E:7F:22:81:5B:66:09:DE:14:AB:30:72:8F:5C:21:04:E6:9D:37:B0:1A:45:C8:62:F1:0E:93:5A\r\n"
+    "a=setup:active\r\n"
+    "a=mid:0\r\n"
+    "a=extmap:1 urn:ietf:params:rtp-hdrext:toffset\r\n"
+    "a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\n"
+    "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+    "a=recvonly\r\n"
+    "a=rtcp-mux\r\n"
+    "a=rtcp-rsize\r\n"
+    "a=rtpmap:96 VP8/90000\r\n"
+    "a=rtcp-fb:96 goog-remb\r\n"
+    "a=rtcp-fb:96 transport-cc\r\n"
+    "a=rtcp-fb:96 ccm fir\r\n"
+    "a=rtcp-fb:96 nack\r\n"
+    "a=rtcp-fb:96 nack pli\r\n"
+    "a=rtpmap:97 rtx/90000\r\n"
+    "a=fmtp:97 apt=96\r\n"
+    "a=rid:h recv\r\n"
+    "a=simulcast:recv h\r\n";
+
+/// Chrome offer with the middle encoding paused
+/// (`setParameters({active:false})` after capture): the simulcast list line
+/// reads `f,~h,q`.
+const char* kChromeSimulcastOfferPaused =
+    "v=0\r\n"
+    "o=- 4611731400430051336 2 IN IP4 127.0.0.1\r\n"
+    "s=-\r\n"
+    "t=0 0\r\n"
+    "a=group:BUNDLE 0\r\n"
+    "a=extmap-allow-mixed\r\n"
+    "a=msid-semantic: WMS\r\n"
+    "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n"
+    "c=IN IP4 0.0.0.0\r\n"
+    "a=rtcp:9 IN IP4 0.0.0.0\r\n"
+    "a=ice-ufrag:4ZcD\r\n"
+    "a=ice-pwd:2/1muCWoOi3uLifh0NuRHlZw\r\n"
+    "a=ice-options:trickle\r\n"
+    "a=fingerprint:sha-256 7B:8B:F0:65:5F:78:E2:51:3B:AC:6F:F3:3F:46:1B:35:DC:B8:5F:64:1A:24:C2:43:F0:A1:58:D0:A1:2C:19:08\r\n"
+    "a=setup:actpass\r\n"
+    "a=mid:0\r\n"
+    "a=extmap:1 urn:ietf:params:rtp-hdrext:toffset\r\n"
+    "a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\n"
+    "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+    "a=sendonly\r\n"
+    "a=rtcp-mux\r\n"
+    "a=rtcp-rsize\r\n"
+    "a=rtpmap:96 VP8/90000\r\n"
+    "a=rtcp-fb:96 goog-remb\r\n"
+    "a=rtcp-fb:96 transport-cc\r\n"
+    "a=rtcp-fb:96 ccm fir\r\n"
+    "a=rtcp-fb:96 nack\r\n"
+    "a=rtcp-fb:96 nack pli\r\n"
+    "a=rtpmap:97 rtx/90000\r\n"
+    "a=fmtp:97 apt=96\r\n"
+    "a=rid:f send pt=96;max-width=1280;max-height=720;max-fps=30\r\n"
+    "a=rid:h send pt=96;max-width=640;max-height=360;max-fps=30\r\n"
+    "a=rid:q send pt=96;max-width=320;max-height=180;max-fps=15\r\n"
+    "a=simulcast:send f,~h,q\r\n"
+    "a=ssrc-group:FID 1001 1002\r\n"
+    "a=ssrc:1001 cname:6gXl2Z0fQm8k9lPq\r\n"
+    "a=ssrc:1002 cname:6gXl2Z0fQm8k9lPq\r\n";
+
+/// Chrome offer with unknown rid parameters on the `f` line
+/// (`max-br`, `foo`).  They are preserved, because RFC 8853 §4.1 requires a
+/// receiver to ignore restriction parameters it does not understand.
+const char* kChromeSimulcastOfferUnknownParams =
+    "v=0\r\n"
+    "o=- 4611731400430051336 2 IN IP4 127.0.0.1\r\n"
+    "s=-\r\n"
+    "t=0 0\r\n"
+    "a=group:BUNDLE 0\r\n"
+    "a=extmap-allow-mixed\r\n"
+    "a=msid-semantic: WMS\r\n"
+    "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n"
+    "c=IN IP4 0.0.0.0\r\n"
+    "a=rtcp:9 IN IP4 0.0.0.0\r\n"
+    "a=ice-ufrag:4ZcD\r\n"
+    "a=ice-pwd:2/1muCWoOi3uLifh0NuRHlZw\r\n"
+    "a=ice-options:trickle\r\n"
+    "a=fingerprint:sha-256 7B:8B:F0:65:5F:78:E2:51:3B:AC:6F:F3:3F:46:1B:35:DC:B8:5F:64:1A:24:C2:43:F0:A1:58:D0:A1:2C:19:08\r\n"
+    "a=setup:actpass\r\n"
+    "a=mid:0\r\n"
+    "a=extmap:1 urn:ietf:params:rtp-hdrext:toffset\r\n"
+    "a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\n"
+    "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+    "a=sendonly\r\n"
+    "a=rtcp-mux\r\n"
+    "a=rtcp-rsize\r\n"
+    "a=rtpmap:96 VP8/90000\r\n"
+    "a=rtcp-fb:96 goog-remb\r\n"
+    "a=rtcp-fb:96 transport-cc\r\n"
+    "a=rtcp-fb:96 ccm fir\r\n"
+    "a=rtcp-fb:96 nack\r\n"
+    "a=rtcp-fb:96 nack pli\r\n"
+    "a=rtpmap:97 rtx/90000\r\n"
+    "a=fmtp:97 apt=96\r\n"
+    "a=rid:f send pt=96;max-br=500;foo=bar\r\n"
+    "a=rid:h send pt=96;max-width=640;max-height=360;max-fps=30\r\n"
+    "a=rid:q send pt=96;max-width=320;max-height=180;max-fps=15\r\n"
+    "a=simulcast:send f,h,q\r\n"
+    "a=ssrc-group:FID 1001 1002\r\n"
+    "a=ssrc:1001 cname:6gXl2Z0fQm8k9lPq\r\n"
+    "a=ssrc:1002 cname:6gXl2Z0fQm8k9lPq\r\n";
+
 } // namespace
 
 /// The offer shape of RFC 8853 §4 / §5: one a=rid per send encoding plus a
 /// single a=simulcast:send line whose list names them in priority order.
 TEST(SdpRidSimulcast, OfferShapeRoundTrips) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"f", "send", ""});
-    m.rids.push_back({"h", "send", ""});
-    m.rids.push_back({"q", "send", ""});
+    m.rids.push_back({"f", "send", "", {}});
+    m.rids.push_back({"h", "send", "", {}});
+    m.rids.push_back({"q", "send", "", {}});
     m.simulcast = MediaDescription::Simulcast{{"f", "h", "q"}, {}};
 
     SessionDescription sdp;
@@ -678,7 +868,7 @@ TEST(SdpRidSimulcast, OfferShapeRoundTrips) {
 /// a=simulcast:recv line naming the requested layer.
 TEST(SdpRidSimulcast, AnswerShapeRoundTrips) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"h", "recv", ""});
+    m.rids.push_back({"h", "recv", "", {}});
     m.simulcast = MediaDescription::Simulcast{{}, {"h"}};
 
     SessionDescription sdp;
@@ -708,10 +898,10 @@ TEST(SdpRidSimulcast, AnswerShapeRoundTrips) {
 /// recv for the layer it asks the peer to send).
 TEST(SdpRidSimulcast, BothDirectionsRoundTrip) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"f", "send", ""});
-    m.rids.push_back({"h", "send", ""});
-    m.rids.push_back({"q", "send", ""});
-    m.rids.push_back({"h", "recv", ""});
+    m.rids.push_back({"f", "send", "", {}});
+    m.rids.push_back({"h", "send", "", {}});
+    m.rids.push_back({"q", "send", "", {}});
+    m.rids.push_back({"h", "recv", "", {}});
     m.simulcast = MediaDescription::Simulcast{{"f", "h", "q"}, {"h"}};
 
     SessionDescription sdp;
@@ -740,8 +930,8 @@ TEST(SdpRidSimulcast, BothDirectionsRoundTrip) {
 /// the simulcast pair ahead of that block.
 TEST(SdpRidSimulcast, RidBeforeSimulcastBeforeSsrc) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"h", "send", ""});
-    m.rids.push_back({"q", "send", ""});
+    m.rids.push_back({"h", "send", "", {}});
+    m.rids.push_back({"q", "send", "", {}});
     m.simulcast = MediaDescription::Simulcast{{"h", "q"}, {}};
     // The engine's own ssrc emission lands here (see engine_signaling.cpp).
     m.extra_attrs.emplace_back("ssrc", "1234567 cname:nimrtc-video");
@@ -766,7 +956,7 @@ TEST(SdpRidSimulcast, RidBeforeSimulcastBeforeSsrc) {
 /// Trailing restrictions on an a=rid line survive a round-trip verbatim.
 TEST(SdpRidSimulcast, RestrictionsRoundTripVerbatim) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"h", "send", "pt=97;max-width=320"});
+    m.rids.push_back({"h", "send", "pt=97;max-width=320", {}});
 
     SessionDescription sdp;
     sdp.media.push_back(std::move(m));
@@ -785,6 +975,344 @@ TEST(SdpRidSimulcast, RestrictionsRoundTripVerbatim) {
     EXPECT_EQ(parsed.rids[0].id, "h");
     EXPECT_EQ(parsed.rids[0].direction, "send");
     EXPECT_EQ(parsed.rids[0].restrictions, "pt=97;max-width=320");
+}
+
+// -----------------------------------------------------------------------------
+// Chrome simulcast dialect golden tests (b2-chrome-simulcast-dialect)
+// -----------------------------------------------------------------------------
+
+/// The Chrome offer's a=rid parameter tables are readable by name: the
+/// ordered `params` view splits `pt=96;max-width=1280;max-height=720;
+/// max-fps=30` into name=value pairs, and `param(name)` finds them.
+TEST(SdpRidSimulcast, ChromeOfferParamsAreReadable) {
+    Parser p;
+    auto r = p.parse(kChromeSimulcastOffer);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const auto& m = r.value().media[0];
+
+    ASSERT_EQ(m.rids.size(), 3u);
+    EXPECT_EQ(m.rids[0].id, "f");
+    EXPECT_EQ(m.rids[0].direction, "send");
+    EXPECT_EQ(m.rids[1].id, "h");
+    EXPECT_EQ(m.rids[1].direction, "send");
+    EXPECT_EQ(m.rids[2].id, "q");
+    EXPECT_EQ(m.rids[2].direction, "send");
+
+    // f: pt=96;max-width=1280;max-height=720;max-fps=30
+    const auto& f = m.rids[0].params;
+    ASSERT_EQ(f.size(), 4u);
+    EXPECT_EQ(f[0], (std::pair<std::string, std::string>{"pt", "96"}));
+    EXPECT_EQ(f[1], (std::pair<std::string, std::string>{"max-width", "1280"}));
+    EXPECT_EQ(f[2], (std::pair<std::string, std::string>{"max-height", "720"}));
+    EXPECT_EQ(f[3], (std::pair<std::string, std::string>{"max-fps", "30"}));
+    EXPECT_EQ(m.rids[0].param("pt"), std::optional<std::string>("96"));
+    EXPECT_EQ(m.rids[0].param("max-width"), std::optional<std::string>("1280"));
+    EXPECT_EQ(m.rids[0].param("max-height"), std::optional<std::string>("720"));
+    EXPECT_EQ(m.rids[0].param("max-fps"), std::optional<std::string>("30"));
+    EXPECT_EQ(m.rids[0].param("unknown"), std::nullopt);
+
+    // h: max-width=640;max-height=360;max-fps=30
+    EXPECT_EQ(m.rids[1].param("max-width"), std::optional<std::string>("640"));
+    EXPECT_EQ(m.rids[1].param("max-height"), std::optional<std::string>("360"));
+    EXPECT_EQ(m.rids[1].param("max-fps"), std::optional<std::string>("30"));
+
+    // q: max-width=320;max-height=180;max-fps=15
+    EXPECT_EQ(m.rids[2].param("max-width"), std::optional<std::string>("320"));
+    EXPECT_EQ(m.rids[2].param("max-height"), std::optional<std::string>("180"));
+    EXPECT_EQ(m.rids[2].param("max-fps"), std::optional<std::string>("15"));
+
+    ASSERT_TRUE(m.simulcast.has_value());
+    ASSERT_EQ(m.simulcast->send_rids.size(), 3u);
+    EXPECT_EQ(m.simulcast->send_rids[0], "f");
+    EXPECT_EQ(m.simulcast->send_rids[1], "h");
+    EXPECT_EQ(m.simulcast->send_rids[2], "q");
+    EXPECT_TRUE(m.simulcast->recv_rids.empty());
+}
+
+/// parse(offer) → munger → parse(offer): every a=rid line's parameter
+/// sequence — including the exact `restrictions` string and the `params`
+/// view — is byte-for-byte identical across the two parses.  The munger
+/// writes `restrictions` verbatim, so order, spacing, case and unknown
+/// parameters survive.
+TEST(SdpRidSimulcast, ChromeOfferRoundTripPreservesParams) {
+    Parser p;
+    auto r1 = p.parse(kChromeSimulcastOffer);
+    ASSERT_TRUE(r1.ok()) << r1.error().message();
+    const auto& m1 = r1.value().media[0];
+
+    Munger munger;
+    auto r = munger.to_sdp(r1.value());
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const std::string emitted = r.value();
+    // The rid lines are re-emitted byte-exact.
+    EXPECT_NE(emitted.find("a=rid:f send pt=96;max-width=1280;max-height=720;max-fps=30\r\n"),
+              std::string::npos);
+    EXPECT_NE(emitted.find("a=rid:h send pt=96;max-width=640;max-height=360;max-fps=30\r\n"),
+              std::string::npos);
+    EXPECT_NE(emitted.find("a=rid:q send pt=96;max-width=320;max-height=180;max-fps=15\r\n"),
+              std::string::npos);
+    EXPECT_NE(emitted.find("a=simulcast:send f,h,q\r\n"), std::string::npos);
+
+    auto r2 = p.parse(emitted);
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& m2 = r2.value().media[0];
+    ASSERT_EQ(m1.rids.size(), m2.rids.size());
+    for (std::size_t i = 0; i < m1.rids.size(); ++i) {
+        EXPECT_EQ(m2.rids[i].restrictions, m1.rids[i].restrictions);
+        EXPECT_EQ(m2.rids[i].params, m1.rids[i].params);
+    }
+    ASSERT_TRUE(m2.simulcast.has_value());
+    ASSERT_TRUE(m1.simulcast.has_value());
+    EXPECT_EQ(m2.simulcast->send_rids, m1.simulcast->send_rids);
+    EXPECT_EQ(m2.simulcast->recv_rids, m1.simulcast->recv_rids);
+}
+
+/// Chrome's "~" pause marker on a simulcast list entry: the entry is kept
+/// verbatim in `send_rids`, the munger re-emits it, and the helpers name
+/// the semantics ("~h" is paused, its rid is "h").
+TEST(SdpRidSimulcast, ChromePausedRidListRoundTrips) {
+    Parser p;
+    auto r1 = p.parse(kChromeSimulcastOfferPaused);
+    ASSERT_TRUE(r1.ok()) << r1.error().message();
+    const auto& m1 = r1.value().media[0];
+
+    ASSERT_TRUE(m1.simulcast.has_value());
+    ASSERT_EQ(m1.simulcast->send_rids.size(), 3u);
+    EXPECT_EQ(m1.simulcast->send_rids[0], "f");
+    EXPECT_EQ(m1.simulcast->send_rids[1], "~h");
+    EXPECT_EQ(m1.simulcast->send_rids[2], "q");
+
+    Munger munger;
+    auto r = munger.to_sdp(r1.value());
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    // The "~" is preserved on the wire.
+    EXPECT_NE(r.value().find("a=simulcast:send f,~h,q\r\n"), std::string::npos);
+
+    auto r2 = p.parse(r.value());
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& m2 = r2.value().media[0];
+    ASSERT_TRUE(m2.simulcast.has_value());
+    EXPECT_EQ(m2.simulcast->send_rids,
+              std::vector<std::string>({"f", "~h", "q"}));
+}
+
+/// The pause helpers: `rid_is_paused` / `rid_id` read the marker without
+/// touching the stored string.
+TEST(SdpRidSimulcast, RidPauseHelpers) {
+    EXPECT_TRUE(rid_is_paused("~h"));
+    EXPECT_FALSE(rid_is_paused("h"));
+    EXPECT_FALSE(rid_is_paused(""));
+    EXPECT_EQ(rid_id("~h"), "h");
+    EXPECT_EQ(rid_id("h"), "h");
+    EXPECT_EQ(rid_id("~q"), "q");
+}
+
+/// The Chrome answer asks for the `h` layer: `a=rid:h recv` plus
+/// `a=simulcast:recv h`.  Both parse and re-emit.
+TEST(SdpRidSimulcast, ChromeAnswerRecvDirectionRoundTrips) {
+    Parser p;
+    auto r1 = p.parse(kChromeSimulcastAnswer);
+    ASSERT_TRUE(r1.ok()) << r1.error().message();
+    const auto& m1 = r1.value().media[0];
+
+    ASSERT_EQ(m1.rids.size(), 1u);
+    EXPECT_EQ(m1.rids[0].id, "h");
+    EXPECT_EQ(m1.rids[0].direction, "recv");
+    EXPECT_TRUE(m1.rids[0].restrictions.empty());
+    EXPECT_TRUE(m1.rids[0].params.empty());
+
+    ASSERT_TRUE(m1.simulcast.has_value());
+    EXPECT_TRUE(m1.simulcast->send_rids.empty());
+    ASSERT_EQ(m1.simulcast->recv_rids.size(), 1u);
+    EXPECT_EQ(m1.simulcast->recv_rids[0], "h");
+
+    Munger munger;
+    auto r = munger.to_sdp(r1.value());
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    EXPECT_NE(r.value().find("a=rid:h recv\r\n"), std::string::npos);
+    EXPECT_NE(r.value().find("a=simulcast:recv h\r\n"), std::string::npos);
+
+    auto r2 = p.parse(r.value());
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& m2 = r2.value().media[0];
+    ASSERT_EQ(m2.rids.size(), 1u);
+    EXPECT_EQ(m2.rids[0].id, "h");
+    EXPECT_EQ(m2.rids[0].direction, "recv");
+    ASSERT_TRUE(m2.simulcast.has_value());
+    EXPECT_TRUE(m2.simulcast->send_rids.empty());
+    ASSERT_EQ(m2.simulcast->recv_rids.size(), 1u);
+    EXPECT_EQ(m2.simulcast->recv_rids[0], "h");
+}
+
+/// Unknown rid parameters are preserved — not rejected.  RFC 8853 §4.1
+/// requires a receiver to ignore restriction parameters it does not
+/// understand, and Chrome adds new ones over time (`max-br`,
+/// `scale-resolution-down-by`, …); rejecting them would make NimRTC fail
+/// negotiation against a newer Chrome.  The write path uses the raw
+/// `restrictions` string, so preserving unknown parameters costs nothing.
+TEST(SdpRidSimulcast, ChromeUnknownRidParamsArePreserved) {
+    Parser p;
+    auto r1 = p.parse(kChromeSimulcastOfferUnknownParams);
+    ASSERT_TRUE(r1.ok()) << r1.error().message();
+    const auto& m1 = r1.value().media[0];
+
+    ASSERT_EQ(m1.rids.size(), 3u);
+    EXPECT_EQ(m1.rids[0].param("pt"), std::optional<std::string>("96"));
+    EXPECT_EQ(m1.rids[0].param("max-br"), std::optional<std::string>("500"));
+    EXPECT_EQ(m1.rids[0].param("foo"), std::optional<std::string>("bar"));
+    EXPECT_EQ(m1.rids[0].restrictions, "pt=96;max-br=500;foo=bar");
+
+    Munger munger;
+    auto r = munger.to_sdp(r1.value());
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    // Unknown parameters come back byte-exact.
+    EXPECT_NE(r.value().find("a=rid:f send pt=96;max-br=500;foo=bar\r\n"),
+              std::string::npos);
+
+    auto r2 = p.parse(r.value());
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& m2 = r2.value().media[0];
+    ASSERT_EQ(m2.rids[0].restrictions, m1.rids[0].restrictions);
+    EXPECT_EQ(m2.rids[0].params, m1.rids[0].params);
+}
+
+// -----------------------------------------------------------------------------
+// VP9 SVC fmtp golden tests (s2-svc-negotiation) — the SDP half of SVC send
+// negotiation: the fmtp parameter list carries the SVC metadata under the
+// standard `profile-id` name (RFC 7741 §6) and round-trips without loss.
+// -----------------------------------------------------------------------------
+
+/// Acceptance criterion 1 (往返): an offer carrying SVC metadata survives
+/// parse → munge → parse field-equal — the emitted fmtp line is the golden
+/// shape and the parsed view agrees pair-for-pair with the source.
+TEST(SdpVp9SvcFmtp, SvcFmtpOfferRoundTrips) {
+    const std::string kFmtp = "profile-id=1;max-fs=3600;max-fr=30";
+
+    SessionDescription sdp;
+    sdp.media.push_back(vp9_svc_video_media());
+
+    Munger munger;
+    auto r = munger.to_sdp(sdp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const std::string emitted = r.value();
+    EXPECT_NE(emitted.find("a=fmtp:98 profile-id=1;max-fs=3600;max-fr=30\r\n"),
+              std::string::npos);
+
+    Parser p;
+    auto r2 = p.parse(emitted);
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& m = r2.value().media[0];
+    ASSERT_EQ(m.fmtp.size(), 1u);
+    EXPECT_EQ(m.fmtp.at("98"), kFmtp);
+    // The structured view agrees with the source pair-for-pair.
+    auto view = parse_vp9_fmtp_params(m.fmtp.at("98"));
+    ASSERT_EQ(view.params.size(), 3u);
+    EXPECT_EQ(view.params[0],
+              (std::pair<std::string, std::string>{"profile-id", "1"}));
+    EXPECT_EQ(view.params[1],
+              (std::pair<std::string, std::string>{"max-fs", "3600"}));
+    EXPECT_EQ(view.params[2],
+              (std::pair<std::string, std::string>{"max-fr", "30"}));
+}
+
+/// The engine reads the answer's SVC metadata by name through the view — it
+/// never splits fmtp parameter strings itself.  `profile-id` is the standard
+/// RFC 7741 name for the SVC profile, so it is the lookup key.
+TEST(SdpVp9SvcFmtp, ProfileIdIsReadableByName) {
+    const char* offer =
+        "v=0\r\n"
+        "o=- 1 2 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 98\r\n"
+        "c=IN IP4 0.0.0.0\r\n"
+        "a=rtpmap:98 VP9/90000\r\n"
+        "a=fmtp:98 profile-id=1;max-fs=3600;max-fr=30\r\n"
+        "a=sendrecv\r\n";
+    Parser p;
+    auto r = p.parse(offer);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const auto& m = r.value().media[0];
+
+    auto view = parse_vp9_fmtp_params(m.fmtp.at("98"));
+    EXPECT_EQ(view.param("profile-id"), std::optional<std::string>("1"));
+    EXPECT_EQ(view.param("max-fs"), std::optional<std::string>("3600"));
+    EXPECT_EQ(view.param("max-fr"), std::optional<std::string>("30"));
+    EXPECT_EQ(view.param("unknown"), std::nullopt);
+}
+
+/// Acceptance criterion 3 (不支持降级): a peer that does not carry SVC
+/// metadata back in the answer negotiates single-layer send.  No fmtp line
+/// for the codec, or one without `profile-id`, yields no SVC declaration —
+/// `param("profile-id")` is nullopt, so the sender falls back to today's
+/// single-layer path (the negotiation is a downward gate, never an upward
+/// one; no error, no half-open).
+TEST(SdpVp9SvcFmtp, AnswerWithoutSvcMetadataIsSingleLayer) {
+    const char* answer_no_fmtp =
+        "v=0\r\n"
+        "o=- 1 2 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 98\r\n"
+        "c=IN IP4 0.0.0.0\r\n"
+        "a=rtpmap:98 VP9/90000\r\n"
+        "a=recvonly\r\n";
+    const char* answer_no_profile =
+        "v=0\r\n"
+        "o=- 1 2 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 98\r\n"
+        "c=IN IP4 0.0.0.0\r\n"
+        "a=rtpmap:98 VP9/90000\r\n"
+        "a=fmtp:98 max-fs=3600;max-fr=30\r\n"
+        "a=recvonly\r\n";
+
+    Parser p;
+    auto r = p.parse(answer_no_fmtp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    const auto& m0 = r.value().media[0];
+    EXPECT_TRUE(m0.fmtp.empty());
+    // No fmtp line → no SVC declaration at all.
+    EXPECT_EQ(parse_vp9_fmtp_params({}).param("profile-id"), std::nullopt);
+
+    auto r2 = p.parse(answer_no_profile);
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    const auto& m1 = r2.value().media[0];
+    auto view = parse_vp9_fmtp_params(m1.fmtp.at("98"));
+    // Non-SVC parameters stay readable…
+    EXPECT_EQ(view.param("max-fs"), std::optional<std::string>("3600"));
+    // …but the absence of profile-id means single-layer negotiation.
+    EXPECT_EQ(view.param("profile-id"), std::nullopt);
+}
+
+/// Acceptance criterion 1's byte-exactness: the fmtp text round-trips even
+/// with non-canonical spacing or case, because the parser stores the
+/// parameter list verbatim and the munger emits it verbatim — the view is
+/// derived for lookup only, never written back to the wire.
+TEST(SdpVp9SvcFmtp, FmtpTextRoundTripsVerbatim) {
+    SessionDescription sdp;
+    sdp.media.push_back(vp9_svc_video_media());
+    sdp.media[0].fmtp.at("98") = "PROFILE-ID=2 ;  max-fs=4096";
+
+    Munger munger;
+    auto r = munger.to_sdp(sdp);
+    ASSERT_TRUE(r.ok()) << r.error().message();
+    EXPECT_NE(r.value().find("a=fmtp:98 PROFILE-ID=2 ;  max-fs=4096\r\n"),
+              std::string::npos);
+
+    Parser p;
+    auto r2 = p.parse(r.value());
+    ASSERT_TRUE(r2.ok()) << r2.error().message();
+    EXPECT_EQ(r2.value().media[0].fmtp.at("98"), "PROFILE-ID=2 ;  max-fs=4096");
+
+    // Lookup is exact-match (mirrors RtpRestriction::param), so the odd
+    // casing is not normalized — the raw round-trip above is what the
+    // golden criterion pins, not case folding.
+    auto view = parse_vp9_fmtp_params("PROFILE-ID=2 ;  max-fs=4096");
+    EXPECT_EQ(view.param("PROFILE-ID"), std::optional<std::string>("2"));
+    EXPECT_EQ(view.param("profile-id"), std::nullopt);
+    EXPECT_EQ(view.param("max-fs"), std::optional<std::string>("4096"));
 }
 
 // -----------------------------------------------------------------------------

@@ -30,6 +30,25 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ## [Unreleased]
 
+> Work that lands after v1.4.1.
+
+## [1.4.1] - 2026-12-11
+
+### Status: Stable
+
+> 1.4.1 is the first release on the 1.4.x line after v1.4.0. It carries the
+> whole post-tag feature wave: Track R loss-and-layers work already on the
+> line (RED/FEC, layering model, simulcast, ladder split, VP9 SVC receive,
+> measurement), Lane V (SVT-AV1 software encoder, dav1d default posture,
+> production-readiness judgement, parallel-enablement refactor), the BWE
+> loss-window measurement, and the v10 wave — VP9 SVC send with SDP
+> negotiation and layer-aware ladder split plus its three-baseline
+> measurement (S1-S4), national-crypto SM4-GCM SRTP end to end with a CI
+> leg and honest docs (G1-G3), and direct headless-Chrome interop including
+> the simulcast/rid dialect, layer selection and the bidirectional harness
+> (B1-B4). All public changes are additive; no ABI break.
+
+
 > Work that lands after `v1.4.0`.
 
 ### Added
@@ -47,6 +66,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   measures and does not conclude: it is the M5 comparison basis, not a
   verdict.  The scripts live under `tools/` (a measurement slice — no code
   behaviour change; the tested send paths are untouched).
+
 - **Layer-aware ladder split (`S3`).**  Eligible elastic demands may now
   carry a `BandwidthDemand::layer_group`: demands sharing a non-zero group
   are the spatial layers of one SVC stream and are merged into a single
@@ -60,6 +80,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   the floors hold under bandwidth collapse without inflating total demand.
   With no `layer_group` set the allocation is byte-identical to the
   pre-S3 rule (simulcast/single-layer regression contract).
+
 - **VP9 SVC send SDP metadata + engine config key (`S2`).**  The SDP layer
   now round-trips VP9 `a=fmtp` parameters without loss and exposes a
   read-only name lookup (`parse_vp9_fmtp_params` / `Vp9FmtpParams::param`,
@@ -70,6 +91,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   key (default 0 = single-layer, today's behaviour) turns layered send on
   when set ≥ 2; `svc_config.hpp` documents the send side as same-source
   with S1's encoder configuration.
+
 - **Chrome layer-selection evidence harness (`B3`).**  The interop rig now
   proves layer selection against a real headless Chrome: Chrome offers
   simulcast (multi `rid`) and NimRTC (`demo-p2p` behind
@@ -90,6 +112,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `freeze_threshold_ms` = 150 ms), and a `RERUN.txt` rerun command (DoD).
   The new `interop/chrome/test_chrome_simulcast.html` page and the proxy's
   `--video` / `--recv-rids` flags back the scenario.
+
 - **A CI-runnable Chrome interop harness with a recorded artifact per run
   (`B4`).**  The ad-hoc Opus-only script (`tests/wolfssl_dtls/test_nimrtc_chrome.js`)
   is now a headless-Chrome harness driver that starts the local signalling
@@ -105,6 +128,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   only with `--expect-video` (the demo's synthetic H.264 source is a stub that
   does not emit).  Artifacts
   are git-ignored (see `interop/chrome/.gitignore`).
+
 - **SM4-GCM SRTP CI leg (`G2`).**  The `gmssl-vendored / msvc` job now
   configures with `-DNIMRTC_ENABLE_SRTP_SM4_GCM=ON`, builds G1's
   engine-level SM4-GCM e2e target (`test_engine_srtp_sm4gcm_e2e`) in the
@@ -3855,7 +3879,6 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   wiring: `GET /actions/runners` returned `total_count: 0`, so the record
   was produced by the same recorder and the same harness, driven by hand
   on the GPU host.  See `docs/plan/v1.3-plan.md` §9.
-
 
 
 

@@ -83,10 +83,10 @@
  * - SM4-GCM has no IANA profile id; the private id is 0xFF01, so this
  *   proof is NimRTC ↔ NimRTC only.  Third-party interop is out of scope
  *   (§与其它片的边界).
- * - If the e2e run exposes a defect in `src/modules/srtp/**` (key
+ * - If the e2e run exposes a defect under `src/modules/srtp/` (key
  *   direction, salt length, nonce construction), the spec says record
  *   it, let the test stay red, and fix it in a SEPARATE slice — this
- *   slice's write set does not include `src/modules/srtp/**`.
+ *   slice's write set does not include `src/modules/srtp/`.
  *
  * ## Implementation findings (this slice, recorded for §实施发现)
  *
@@ -100,7 +100,7 @@
  *   real GmSSL session with the Client role (the same mechanism the
  *   backend's own module test uses: role in `Config` before `open()`).
  *   This is a discovered DTLS-backend divergence, not fixed here
- *   (`src/modules/dtls/**` is out of this slice's write set).
+ *   (`src/modules/dtls/` is out of this slice's write set).
  * - **An empty `srtp_backend_name` means "the host drives SRTP"** in the
  *   engine (transport_manager.cpp), so the profile's own backend would
  *   never be resolved; `sm4_engine_config()` names `"gmssl-sm4"` so the

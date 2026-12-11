@@ -1981,4 +1981,77 @@ TEST(GoogCcBweTest, APathChangeDoesNotLockTheEstimateAtTheFloor) {
     EXPECT_GT(bwe.estimate().target_bitrate_bps, 30'000u);
 }
 
+// ---------------------------------------------------------------------------
+// The startup probe (Hystart-lite, C4)
+// ---------------------------------------------------------------------------
+
+namespace {
+Config startup_config(double factor) {
+    Config cfg;
+    cfg.initial_bitrate_bps = 1'000'000;
+    cfg.min_bitrate_bps = 30'000;
+    cfg.max_bitrate_bps = 10'000'000;
+    cfg.change_interval = core::Milliseconds{100};
+    cfg.startup_probe_factor = factor;
+    return cfg;
+}
+}  // namespace
+
+TEST(GoogCcBweTest, TheStartupProbeDefaultsToOff) {
+    // The field's default is 1.0: an estimator that never sets it must
+    // behave exactly as before, so the startup branch is dead code.
+    EXPECT_DOUBLE_EQ(Config{}.startup_probe_factor, 1.0);
+
+    GoogCcBwe bwe(startup_config(1.0));
+    const auto t0 = core::SteadyClock::now();
+    for (int i = 0; i <= 10; ++i) {
+        bwe.on_feedback(no_loss(t0 + std::chrono::milliseconds(i * 100),
+                                100, core::Milliseconds{50}));
+    }
+    // The ordinary 5 %/s probe: one second of elapsed time is +5 %.
+    EXPECT_LE(bwe.estimate().target_bitrate_bps, 1'060'000u);
+}
+
+TEST(GoogCcBweTest, TheStartupProbeGrowsFasterThanTheOrdinaryProbe) {
+    GoogCcBwe slow(startup_config(1.0));
+    GoogCcBwe fast(startup_config(1.25));
+    const auto t0 = core::SteadyClock::now();
+    for (int i = 0; i <= 20; ++i) {
+        const auto t = t0 + std::chrono::milliseconds(i * 100);
+        slow.on_feedback(no_loss(t, 100, core::Milliseconds{50}));
+        fast.on_feedback(no_loss(t, 100, core::Milliseconds{50}));
+    }
+    EXPECT_GT(fast.estimate().target_bitrate_bps,
+              slow.estimate().target_bitrate_bps);
+    // 1.25 per second, compounded over two seconds, then EMA-smoothed:
+    // comfortably above the ordinary probe's ~1.1 M.
+    EXPECT_GT(fast.estimate().target_bitrate_bps, 1'300'000u);
+}
+
+TEST(GoogCcBweTest, ALossEndsTheStartupPhaseForGood) {
+    GoogCcBwe bwe(startup_config(1.25));
+    const auto t0 = core::SteadyClock::now();
+
+    // A clean second of startup.
+    for (int i = 0; i <= 10; ++i) {
+        bwe.on_feedback(no_loss(t0 + std::chrono::milliseconds(i * 100),
+                                100, core::Milliseconds{50}));
+    }
+    const std::uint32_t before_loss = bwe.estimate().target_bitrate_bps;
+
+    // One lossy report ends the startup phase.
+    bwe.on_feedback(with_loss(0.10, t0 + std::chrono::milliseconds(1100),
+                              5, 100));
+    const std::uint32_t after_loss = bwe.estimate().target_bitrate_bps;
+    EXPECT_LT(after_loss, before_loss);
+
+    // The link is clean again, but startup does not restart: the growth
+    // is the ordinary probe, which is far slower than 1.25/s.
+    for (int i = 12; i <= 22; ++i) {
+        bwe.on_feedback(no_loss(t0 + std::chrono::milliseconds(i * 100),
+                                100, core::Milliseconds{50}));
+    }
+    EXPECT_LT(bwe.estimate().target_bitrate_bps, after_loss * 1.10);
+}
+
 // -----------------------------------------------------------------------------

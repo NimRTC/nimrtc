@@ -83,6 +83,26 @@ struct NIMRTC_API_STABLE BweConfig {
 
     /** Exponential moving average alpha (0 = no smoothing, 1 = no change). */
     double smoothing_alpha = 0.1;
+
+    // ---------------------------------------------------------------------
+    // v1.4.x Track C (C4) — additive field.  Everything above keeps its
+    // meaning and its layout; an estimator that ignores this field
+    // behaves exactly as before.
+    // ---------------------------------------------------------------------
+
+    /** Startup probe factor (Hystart-lite), 1.0 = off.
+     *
+     *  While the link has shown no congestion signal yet, a clean
+     *  report may grow the target multiplicatively at this factor per
+     *  second instead of the ordinary additive / 5 %-per-second probe.
+     *  The first loss event or delay overuse ends the startup phase
+     *  permanently.
+     *
+     *  The default 1.0 disables the behaviour, so a host that never
+     *  touches it sees exactly today's estimates.  Opt in through the
+     *  `"goog-cc-startup"` plugin id (or by setting this on a
+     *  `GoogCcBwe` directly). */
+    double startup_probe_factor = 1.0;
 };
 
 // ---------------------------------------------------------------------------

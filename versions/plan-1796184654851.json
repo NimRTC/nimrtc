@@ -386,8 +386,9 @@
         }
       ],
       "integrationTestDir": "tests/version/v10",
-      "status": "integrated",
-      "baseCommit": "ed1e5d4bc2d895e8dc4e252c5df8af9a2bb3af68"
+      "status": "delivered",
+      "baseCommit": "ed1e5d4bc2d895e8dc4e252c5df8af9a2bb3af68",
+      "tag": "plan-1796184654851/v10"
     }
   ],
   "status": "confirmed",

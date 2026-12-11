@@ -473,12 +473,14 @@ sections 3.5 (security audit) and 3.6 (external comms window) are skipped.
     catch it. The same rule the `api-symbols` check uses for a missing
     `node`.
 
-    > **The `hardware` job has never completed successfully.** All 22
-    > of its runs so far failed — most at the checkout stage, on the
-    > runner's link dropping long transfers. That is why the check is
-    > here: until the job runs green on the tree being tagged, the
-    > hardware claim is unproven, and the release must say so rather
-    > than quietly ship without it.
+    > **The `hardware` job's history.** Through `v1.4.0` every run of
+    > the job had failed, most at the checkout stage on the runner's
+    > link. The first green run was on 2026-12-11 (`v1.4.1`), after the
+    > checkout's submodule recursion and the runner's environment were
+    > fixed (see `docs/guides/self-hosted-runner-environment.md`). The
+    > check stays in the checklist regardless: a green run is per-commit
+    > evidence, and a missing or stale record still means the hardware
+    > claim is unproven at tag-cut time.
 
 13. The push triggers `.github/workflows/release.yml` which:
     - Builds the four-platform release artefacts (`nimrtc-{windows,linux,linux-aarch64,macos}.tar.xz`

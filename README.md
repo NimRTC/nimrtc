@@ -477,8 +477,9 @@ above L0 is replaceable through a plugin interface — that’s why a fork-free 
 a HW 3A backend is a one-CMake-option change.
 
 Detailed design: [`docs/zh/architecture.md`](docs/zh/architecture.md) (canonical, Chinese) ·
-see [ADR-012](docs/adr/ADR-012-zh-docs-layout.md) for the docs-layout decision. English
-technical deep-dives are on the roadmap.
+see [ADR-012](docs/adr/ADR-012-zh-docs-layout.md) for the docs-layout decision.
+English technical deep-dives are on the roadmap; the first one is
+[`docs/en/architecture.md`](docs/en/architecture.md) (layers, plugin seam, data path).
 
 ---
 

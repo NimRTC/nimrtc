@@ -158,12 +158,12 @@ using nimrtc::dtls::SrtpProfile;
 using Clk = std::chrono::steady_clock;
 
 /** Where `gmssl.exe` lands after a build with NIMRTC_ENABLE_DTLS_GMSSL=ON. */
-constexpr const char* kGmsslBinDir = "build/gmssl-bin/Debug";
+[[maybe_unused]] constexpr const char* kGmsslBinDir = "build/gmssl-bin/Debug";
 
 // The Opus media clock / frame shape the engine's audio pipeline uses.
-constexpr std::uint32_t kClockRate = 48000;
-constexpr std::size_t kFrameSamples = 960;   // one 20 ms Opus frame @ 48 kHz
-constexpr std::uint8_t kOpusPt = 111;
+[[maybe_unused]] constexpr std::uint32_t kClockRate = 48000;
+[[maybe_unused]] constexpr std::size_t kFrameSamples = 960;   // one 20 ms Opus frame @ 48 kHz
+[[maybe_unused]] constexpr std::uint8_t kOpusPt = 111;
 
 #if defined(NIMRTC_HAS_DTLS_GMSSL) && defined(NIMRTC_HAS_SRTP_SM4_GCM)
 

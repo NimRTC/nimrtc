@@ -268,6 +268,15 @@ cmake --build build --config Debug -j
 
 > **Preset reference:** see [`CMakePresets.json`](CMakePresets.json). The `dev.*` presets are hidden and inherited by visible ones; use `debug.msvc` / `release.msvc` / `debug.aarch64` / `release.aarch64` etc.
 
+> **Real video:** the codec plugins are **OFF by default** (binary size is the selling point). For a build with actual media, use the `full` preset (Linux) or `full.msvc` (Windows) — it turns on OpenH264 + dav1d + the examples:
+>
+> ```bash
+> cmake --preset full            # or: full.msvc
+> cmake --build build --config Release -j
+> ```
+>
+> The defaults stay OFF; `full` is a variant, not a new default.
+
 ### Run tests
 
 ```bash

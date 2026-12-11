@@ -116,6 +116,36 @@
       }
     },
     {
+      "name": "full",
+      "displayName": "Full media (GCC/Clang, Linux)",
+      "description": "Release build with the real codecs on: OpenH264 (H.264) + dav1d (AV1) + examples. The *defaults* stay OFF (binary size is the selling point) — this preset is the documented variant for 'I want real video'.",
+      "inherits": ["dev.gcc"],
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "ON",
+        "NIMRTC_PLUGINS_OPENH264": "ON",
+        "NIMRTC_PLUGINS_DAV1D": "ON",
+        "NIMRTC_BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
+      "name": "full.msvc",
+      "displayName": "Full media (MSVC, Windows)",
+      "description": "Release build with the real codecs on: OpenH264 (H.264) + dav1d (AV1) + examples. The *defaults* stay OFF (binary size is the selling point) — this preset is the documented variant for 'I want real video'.",
+      "inherits": ["dev.msvc"],
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "ON",
+        "NIMRTC_PLUGINS_OPENH264": "ON",
+        "NIMRTC_PLUGINS_DAV1D": "ON",
+        "NIMRTC_BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
       "name": "debug.aarch64",
       "displayName": "Debug (GCC/Clang, aarch64-Linux)",
       "description": "Debug build targeting aarch64-linux-gnu (cross or native arm64)",
@@ -322,6 +352,16 @@
       "name": "debug.macos",
       "displayName": "Build: Debug (Apple Clang, macOS)",
       "configurePreset": "debug.macos"
+    },
+    {
+      "name": "full",
+      "displayName": "Build: Full media (Linux)",
+      "configurePreset": "full"
+    },
+    {
+      "name": "full.msvc",
+      "displayName": "Build: Full media (MSVC, Windows)",
+      "configurePreset": "full.msvc"
     },
     {
       "name": "debug.aarch64",

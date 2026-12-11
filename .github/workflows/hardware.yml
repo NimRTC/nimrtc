@@ -233,7 +233,24 @@ jobs:
             }
             Write-Host "using the local mirror $m at $have"
             git init
-            git fetch --no-tags "$m" "$have"
+            # `--no-recurse-submodules` is not an optimisation, it is the
+            # difference between this step succeeding and the job falling
+            # through to the network.  `git fetch` defaults to
+            # `fetch.recurseSubmodules=on-demand`: any submodule whose
+            # object is already in `$GITHUB_WORKSPACE/.git/modules` (which
+            # on this runner it always is, from the previous job) is
+            # fetched *during this fetch*, over the network, one HTTPS
+            # connection per submodule.  That produced thirteen fetches,
+            # each waiting twenty-one seconds for github.com:443 before
+            # failing -- and, the fetch returning non-zero because of
+            # them, the working mirror was reported as "the fetch failed"
+            # and the step went to the eight-attempt network path for a
+            # commit it already had on disk.  Submodules are the *next*
+            # step's job (`tools/fetch_submodules.py`, which uses the
+            # local object cache first); this fetch only has to move the
+            # superproject.
+            git -c fetch.recurseSubmodules=no fetch --no-tags `
+                --no-recurse-submodules "$m" "$have"
             if ($LASTEXITCODE -ne 0) {
               Write-Host ("mirror {0}: the fetch failed" -f $m)
               continue
@@ -284,7 +301,8 @@ jobs:
             Write-Host "fetch attempt $i/$attempts"
             git -c http.version=HTTP/1.1 `
                 -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=120 `
-                fetch --depth 1 --no-tags origin $ref
+                -c fetch.recurseSubmodules=no `
+                fetch --depth 1 --no-tags --no-recurse-submodules origin $ref
             if ($LASTEXITCODE -eq 0) {
               git checkout --force FETCH_HEAD
               git submodule sync --recursive

@@ -45,3 +45,17 @@ dump) stays unambiguous.
 
 `nimrtc_stage_runtime()` stages the msquic DLL and the Chrome-friendly DTLS
 certificate next to the binary, the same as the other engine examples.
+
+## Viewer
+
+`viewer/index.html` renders a dump as time-series charts (the
+`chrome://webrtc-internals` idea, one file).  It is a static page with no
+dependencies: open it in a browser, pick a `.jsonl` file, tick the fields.
+
+The parsing and the chart data live in `viewer/series.mjs` (pure, no DOM), so
+they run under node too:
+
+```bash
+node --test examples/stats-dump/viewer/series.test.mjs
+```
+

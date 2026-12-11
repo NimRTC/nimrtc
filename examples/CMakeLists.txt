@@ -108,6 +108,11 @@ nimrtc_stage_runtime(device-call-evidence)
 # demo-agent-gateway: PCM tap → streaming ASR → LLM mock flow demo.
 add_subdirectory(demo-agent-gateway)
 
+# stats-dump: the stats-snapshot JSONL producer (slice c1-stats-inspector) —
+# the consumer half of the v1.2 Track S observability surface.  Guarded by
+# NIMRTC_BUILD_EXAMPLES inside its own CMakeLists.txt.
+add_subdirectory(stats-dump)
+
 # demo-agent-realtime: real-time AI game decision processing demo
 # (slice v2-ai-decision) — >=3 strategies, <=50ms decisions, >=90% accuracy,
 # debug decision trace.  Self-contained; registers a self-test ctest case.

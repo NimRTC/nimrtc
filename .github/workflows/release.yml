@@ -315,6 +315,19 @@ jobs:
       # self-guarding.
       - name: Release freeze checklist (pre-tag guardrail)
         shell: bash
+        # `GH_TOKEN` is what lets the checklist's `hardware` item read the
+        # archived `hardware.yml` run: `tools/read_hardware_evidence.py`
+        # shells out to `gh api`, and a `gh` with no token -- and no
+        # `~/.config/gh/hosts.yml`, which a hosted runner does not have --
+        # refuses to run at all ("To get started with GitHub CLI, please
+        # run: gh auth login", exit 4), which the reader reports as
+        # "gh could not list the hardware runs (auth or network)".  The
+        # `actions: read` permission alone is not enough: the permission
+        # authorises the token, but something has to *give* the token to
+        # `gh`.  Observed at the v1.4.1 cut, run 48758113706, after the
+        # `actions: read` grant had already merged.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: sh scripts/check-release-freeze.sh --final-tag
 
       # Tag-signature shape check (v1.1 plan Track C, item C4).

@@ -32,6 +32,31 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after v1.4.1.
 
+### Fixed
+
+- **The `hardware.yml` checkout no longer recurses into submodules.**
+  `git fetch` defaults to `fetch.recurseSubmodules=on-demand`, and on
+  the self-hosted GPU runner the submodule object cache is always
+  populated, so the superproject fetch was also fetching every vendored
+  submodule over the network -- thirteen HTTPS connections, each
+  burning its own 21 s connect timeout, and the superproject fetch
+  returning non-zero because of them.  The step now passes
+  `--no-recurse-submodules`; submodules remain the next step's job
+  (`tools/fetch_submodules.py`).  PR #228.
+- **The release freeze checklist gets a `GH_TOKEN`.**  Its `hardware`
+  item reads the archived `hardware.yml` run through
+  `tools/read_hardware_evidence.py`, which shells out to `gh api`; with
+  no token (and no `gh` login on a hosted runner) `gh` exits 4 and the
+  item fails with "could not list the hardware runs (auth or network)".
+  PR #229.
+
+### Documentation
+
+- **`docs/guides/self-hosted-runner-environment.md`** records the GPU
+  runner's machine-level baseline (`hosts` must not pin `github.com`,
+  the `GIT_CONFIG_GLOBAL` file must exist) and a one-shot health check,
+  because two of the `v1.4.1` blockers were machine state, not code.
+
 ## [1.4.1] - 2026-12-11
 
 ### Status: Stable

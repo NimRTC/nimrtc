@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>NimRTC weaknet arena</title>
+  <!--
+    The arena half of C1: load a weaknet-arena JSON (tools/measure_loss_layers.py
+    --grid-json), move the loss / jitter sliders, and see the three baselines
+    overlaid.  Zero dependencies, works offline.
+  -->
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.4 system-ui, sans-serif; }
+    body { margin: 16px; display: flex; gap: 16px; }
+    #side { width: 300px; }
+    #side label { display: block; margin: 12px 0 4px; }
+    input[type=range] { width: 100%; }
+    canvas { width: 100%; height: 420px; border: 1px solid #8884; }
+    #chart { flex: 1; min-width: 480px; }
+    #status { color: #888; margin-top: 8px; }
+    .legend span { margin-right: 12px; }
+    .swatch { display: inline-block; width: 10px; height: 10px; margin-right: 4px; }
+    #readout { font-variant-numeric: tabular-nums; margin-top: 8px; }
+    #readout div { padding: 2px 0; }
+  </style>
+</head>
+<body>
+  <div id="side">
+    <label>Weaknet arena (JSONL from measure_loss_layers.py --grid-json):
+      <input id="file" type="file" accept=".json,application/json" />
+    </label>
+
+    <label>Packet loss: <b id="lossVal">5%</b></label>
+    <input id="loss" type="range" min="0" max="100" step="1" value="5" disabled />
+
+    <label>Jitter: <b id="jitterVal">40 ms</b></label>
+    <input id="jitter" type="range" min="0" max="100" step="1" value="40" disabled />
+
+    <div class="legend" id="legend"></div>
+    <div id="readout"></div>
+    <div id="status">No data loaded.</div>
+  </div>
+  <div id="chart"><canvas id="canvas" width="960" height="420"></canvas></div>
+
+  <script type="module">
+    import { parseArena, nearestPoint, overlay, metricSeries } from './arena.mjs';
+
+    const COLORS = { rtx_only: '#e15759', rtx_fec: '#4e79a7', rtx_fec_simulcast: '#59a14f' };
+    // Two metrics on one chart: freeze count (left axis) and p95 latency (right).
+    const METRICS = ['freeze_count', 'p95_latency_ms'];
+
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const lossEl = document.getElementById('loss');
+    const jitterEl = document.getElementById('jitter');
+    const statusEl = document.getElementById('status');
+    const readoutEl = document.getElementById('readout');
+    const legendEl = document.getElementById('legend');
+    let arena = null;
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!arena) return;
+      const pad = 36;
+      const w = canvas.width - pad * 2, h = canvas.height - pad * 2;
+      let vMax = 1;
+      for (const metric of METRICS) {
+        const s = metricSeries(arena, metric);
+        for (const arr of Object.values(s.series)) {
+          for (const v of arr) if (typeof v === 'number') vMax = Math.max(vMax, v);
+        }
+      }
+      const n = arena.points.length;
+      const x = (i) => pad + (n <= 1 ? w / 2 : (i / (n - 1)) * w);
+      const y = (v) => pad + h - (v / vMax) * h;
+
+      ctx.strokeStyle = '#8886'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad, pad); ctx.lineTo(pad, pad + h); ctx.lineTo(pad + w, pad + h);
+      ctx.stroke();
+      ctx.fillStyle = '#888'; ctx.font = '11px system-ui';
+      ctx.fillText(String(vMax), 2, pad + 4);
+
+      METRICS.forEach((metric, mi) => {
+        const s = metricSeries(arena, metric);
+        s.configs.forEach((c, ci) => {
+          const color = COLORS[c] || '#888';
+          ctx.strokeStyle = color;
+          ctx.lineWidth = mi === 0 ? 2 : 1.5;
+          ctx.setLineDash(mi === 0 ? [] : [6, 4]);
+          ctx.beginPath();
+          let started = false;
+          s.series[c].forEach((v, i) => {
+            if (typeof v !== 'number') return;
+            if (!started) { ctx.moveTo(x(i), y(v)); started = true; }
+            else ctx.lineTo(x(i), y(v));
+          });
+          ctx.stroke();
+          ctx.setLineDash([]);
+        });
+      });
+    }
+
+    function readout() {
+      const p = nearestPoint(arena, Number(lossEl.value), Number(jitterEl.value));
+      if (!p) { readoutEl.innerHTML = ''; return; }
+      const o = overlay(p);
+      let html = `<div><b>cell:</b> loss ${p.loss_pct}% / jitter ${p.jitter_ms} ms</div>`;
+      for (const metric of METRICS) {
+        html += `<div><b>${metric}:</b> `;
+        html += Object.entries(o[metric] || {})
+          .map(([c, v]) => `<span style="color:${COLORS[c] || '#888'}">${c} ${v}</span>`)
+          .join(' · ');
+        html += '</div>';
+      }
+      readoutEl.innerHTML = html;
+    }
+
+    function syncLabels() {
+      document.getElementById('lossVal').textContent = `${lossEl.value}%`;
+      document.getElementById('jitterVal').textContent = `${jitterEl.value} ms`;
+    }
+
+    document.getElementById('file').addEventListener('change', async (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      arena = parseArena(await file.text());
+      const lossMax = Math.max(...arena.grid.loss_pct, 1);
+      const jitterMax = Math.max(...arena.grid.jitter_ms, 1);
+      lossEl.max = String(lossMax); lossEl.disabled = false;
+      jitterEl.max = String(jitterMax); jitterEl.disabled = false;
+      // Snap the sliders to the captured grid.
+      lossEl.value = String(arena.grid.loss_pct[arena.grid.loss_pct.length - 1] ?? 0);
+      jitterEl.value = String(arena.grid.jitter_ms[arena.grid.jitter_ms.length - 1] ?? 0);
+      legendEl.innerHTML = arena.configs
+        .map((c) => `<span><i class="swatch" style="background:${COLORS[c] || '#888'}"></i>${c}</span>`)
+        .join('');
+      statusEl.textContent =
+        `${arena.points.length} cells, ${arena.configs.length} baselines`;
+      syncLabels(); readout(); draw();
+    });
+
+    lossEl.addEventListener('input', () => { syncLabels(); readout(); });
+    jitterEl.addEventListener('input', () => { syncLabels(); readout(); });
+  </script>
+</body>
+</html>

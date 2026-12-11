@@ -283,10 +283,111 @@
         }
       ],
       "integrationTestDir": "tests/version/v9",
-      "status": "integrated",
+      "status": "delivered",
       "baseCommit": "b8d83dc23f501eacda0ac7dabc42c0f90ff7ab67",
       "adopted": true,
-      "adoptedAt": "2026-12-10T01:20:02.887Z"
+      "adoptedAt": "2026-12-10T01:20:02.887Z",
+      "tag": "plan-1796184654851/v9"
+    },
+    {
+      "version": "v10",
+      "dependsOn": [
+        "v9"
+      ],
+      "description": "1.4.x: Chrome direct interop (B1-B4) + SM4-GCM SRTP (G1-G3) + VP9 SVC send/negotiation/ladder/measurement (S1-S4)",
+      "slices": [
+        {
+          "id": "b1-chrome-direct-interop",
+          "module": "interop",
+          "title": "让一个 Chrome 的 `RTCPeerConnection` 直接连上 NimRTC —— 音频 + 视频，两个 offer 方向，一条命令，每次跑留证据。",
+          "writes": [],
+          "specPath": "specs/slices/b1-chrome-direct-interop.md",
+          "state": "delivered"
+        },
+        {
+          "id": "b2-chrome-simulcast-dialect",
+          "module": "sdp",
+          "title": "B2（1.4.x / 浏览器直连互操作）：Chrome 的 simulcast / rid 方言 —— 解析并写出 `a=rid:<id> <dir>` 行上的参数表（`pt=`、`max-width=`、 `max-height=`、`m",
+          "writes": [],
+          "specPath": "specs/slices/b2-chrome-simulcast-dialect.md",
+          "state": "delivered"
+        },
+        {
+          "id": "b3-chrome-layer-selection",
+          "module": "interop",
+          "title": "B3（1.4.x / v10）：向真实 Chrome 证明图层选择——接收方在 answer 中请求一个 `rid`，切换时不重新协商（无 `setRemoteDescription`）、不冻结。选择规则本身是 R4-2 的 BWE/滞回规",
+          "writes": [],
+          "specPath": "specs/slices/b3-chrome-layer-selection.md",
+          "state": "delivered"
+        },
+        {
+          "id": "b4-chrome-harness",
+          "module": "interop",
+          "title": "B4（1.4.x / v10）：把浏览器互通从一次性脚本变成常驻测试台——headless Chrome（puppeteer-core）+ signalling shim，CI 可运行，每次运行产出可审计 artifact（SDP 对、双边",
+          "writes": [],
+          "specPath": "specs/slices/b4-chrome-harness.md",
+          "state": "delivered"
+        },
+        {
+          "id": "g1-gm-srtp-e2e",
+          "module": "srtp",
+          "title": "SM4-GCM 到今天为止的证据全是单元级的：后端自己的向量（V1–V8），加上一张解析表的映射断言。没有任何一次运行让两个引擎真正握手出 `SRTP_SM4_GCM`、装上 SM4-GCM 的 SRTP 密钥、保护媒体、再由对端解出来。",
+          "writes": [],
+          "specPath": "specs/slices/g1-gm-srtp-e2e.md",
+          "state": "delivered"
+        },
+        {
+          "id": "g2-gm-srtp-ci-leg",
+          "module": "srtp",
+          "title": "G2（1.4.x / v10）：CI leg——`gmssl-vendored / msvc` 配置加 `-DNIMRTC_ENABLE_SRTP_SM4_GCM=ON` 并运行 G1 的端到端测试（G2-1：与现有 gmssl-vendo",
+          "writes": [],
+          "specPath": "specs/slices/g2-gm-srtp-ci-leg.md",
+          "state": "delivered"
+        },
+        {
+          "id": "g3-gm-doc-honesty",
+          "module": "srtp/docs",
+          "title": "G3（1.4.x / v10）：诚实文档——`CHANGELOG.md` 与 `docs/api/engine_config.md` 只述国密 profile 的 NimRTC↔NimRTC 互通；不得暗示与 wolfSSL/Chrome/",
+          "writes": [],
+          "specPath": "specs/slices/g3-gm-doc-honesty.md",
+          "state": "delivered"
+        },
+        {
+          "id": "s1-vp9-svc-send",
+          "module": "vp9",
+          "title": "S1（1.4.x / v1.4x-svc-send-and-gm-interop-plan）：VP9 发送侧 SVC —— 一个",
+          "writes": [],
+          "specPath": "specs/slices/s1-vp9-svc-send.md",
+          "state": "delivered"
+        },
+        {
+          "id": "s2-svc-negotiation",
+          "module": "sdp/engine",
+          "title": "S2（1.4.x / v10）：为 VP9 SVC 发送做 SDP/协商——offer/answer 携带 SVC 元数据（`a=fmtp` 的 profile-id 等），并提供打开发送侧分层的引擎配置键；不支持的对端协商为单层。复用 R",
+          "writes": [],
+          "specPath": "specs/slices/s2-svc-negotiation.md",
+          "state": "delivered"
+        },
+        {
+          "id": "s3-svc-ladder-split",
+          "module": "engine",
+          "title": "S3（1.4.x / v10）：层感知阶梯拆分——把 R5 的拆分规则用在一流内部的 encodings 在其为同一 SVC 流的空间层时，阶梯不得把层当作独立 encoding 双重计数；下限（floor）在带宽塌陷时仍然成立。一条规则、",
+          "writes": [],
+          "specPath": "specs/slices/s3-svc-ladder-split.md",
+          "state": "delivered"
+        },
+        {
+          "id": "s4-svc-measurement",
+          "module": "tools/benchmarks",
+          "title": "S4（1.4.x / v10）：测量——在已提交的 hostile profile 上，对比 VP9 SVC 发送+接收、simulcast（R4/R5）、单层流三条基线：冻结次数、p95 延迟、图层切换、字节数。三者同剖面并排，artif",
+          "writes": [],
+          "specPath": "specs/slices/s4-svc-measurement.md",
+          "state": "delivered"
+        }
+      ],
+      "integrationTestDir": "tests/version/v10",
+      "status": "integrated",
+      "baseCommit": "ed1e5d4bc2d895e8dc4e252c5df8af9a2bb3af68"
     }
   ],
   "status": "confirmed",

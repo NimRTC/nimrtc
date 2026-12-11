@@ -827,9 +827,9 @@ const char* kChromeSimulcastOfferUnknownParams =
 /// single a=simulcast:send line whose list names them in priority order.
 TEST(SdpRidSimulcast, OfferShapeRoundTrips) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"f", "send", ""});
-    m.rids.push_back({"h", "send", ""});
-    m.rids.push_back({"q", "send", ""});
+    m.rids.push_back({"f", "send", "", {}});
+    m.rids.push_back({"h", "send", "", {}});
+    m.rids.push_back({"q", "send", "", {}});
     m.simulcast = MediaDescription::Simulcast{{"f", "h", "q"}, {}};
 
     SessionDescription sdp;
@@ -868,7 +868,7 @@ TEST(SdpRidSimulcast, OfferShapeRoundTrips) {
 /// a=simulcast:recv line naming the requested layer.
 TEST(SdpRidSimulcast, AnswerShapeRoundTrips) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"h", "recv", ""});
+    m.rids.push_back({"h", "recv", "", {}});
     m.simulcast = MediaDescription::Simulcast{{}, {"h"}};
 
     SessionDescription sdp;
@@ -898,10 +898,10 @@ TEST(SdpRidSimulcast, AnswerShapeRoundTrips) {
 /// recv for the layer it asks the peer to send).
 TEST(SdpRidSimulcast, BothDirectionsRoundTrip) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"f", "send", ""});
-    m.rids.push_back({"h", "send", ""});
-    m.rids.push_back({"q", "send", ""});
-    m.rids.push_back({"h", "recv", ""});
+    m.rids.push_back({"f", "send", "", {}});
+    m.rids.push_back({"h", "send", "", {}});
+    m.rids.push_back({"q", "send", "", {}});
+    m.rids.push_back({"h", "recv", "", {}});
     m.simulcast = MediaDescription::Simulcast{{"f", "h", "q"}, {"h"}};
 
     SessionDescription sdp;
@@ -930,8 +930,8 @@ TEST(SdpRidSimulcast, BothDirectionsRoundTrip) {
 /// the simulcast pair ahead of that block.
 TEST(SdpRidSimulcast, RidBeforeSimulcastBeforeSsrc) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"h", "send", ""});
-    m.rids.push_back({"q", "send", ""});
+    m.rids.push_back({"h", "send", "", {}});
+    m.rids.push_back({"q", "send", "", {}});
     m.simulcast = MediaDescription::Simulcast{{"h", "q"}, {}};
     // The engine's own ssrc emission lands here (see engine_signaling.cpp).
     m.extra_attrs.emplace_back("ssrc", "1234567 cname:nimrtc-video");
@@ -956,7 +956,7 @@ TEST(SdpRidSimulcast, RidBeforeSimulcastBeforeSsrc) {
 /// Trailing restrictions on an a=rid line survive a round-trip verbatim.
 TEST(SdpRidSimulcast, RestrictionsRoundTripVerbatim) {
     MediaDescription m = simulcast_video_media();
-    m.rids.push_back({"h", "send", "pt=97;max-width=320"});
+    m.rids.push_back({"h", "send", "pt=97;max-width=320", {}});
 
     SessionDescription sdp;
     sdp.media.push_back(std::move(m));

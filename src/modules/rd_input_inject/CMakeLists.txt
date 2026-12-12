@@ -59,7 +59,7 @@ set(NIMRTC_RD_INPUT_INJECT_SOURCES
 if(WIN32)
     list(APPEND NIMRTC_RD_INPUT_INJECT_SOURCES
         src/platform/windows/windows_input.cpp)
-elseif(APPLE)
+elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     list(APPEND NIMRTC_RD_INPUT_INJECT_SOURCES
         src/platform/macos/macos_input.cpp)
     # The macOS backend uses Objective-C (the `NSString` transcoding in
@@ -70,7 +70,7 @@ elseif(APPLE)
     # sends ("unknown type name 'NSString'").
     set_source_files_properties(src/platform/macos/macos_input.cpp PROPERTIES
         COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
-elseif(UNIX)
+elseif(UNIX AND NOT APPLE)
     list(APPEND NIMRTC_RD_INPUT_INJECT_SOURCES
         src/platform/linux/linux_input.cpp)
 endif()
@@ -146,7 +146,7 @@ if(UNIX AND NOT APPLE)
     endif()
 endif()
 
-if(APPLE)
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_link_libraries(nimrtc_rd_input_inject PRIVATE
         "-framework ApplicationServices"
         "-framework CoreGraphics"

@@ -90,6 +90,14 @@ if(NOT EXISTS "${_pa_dir}/src/common/pa_front.c")
     return()
 endif()
 
+# iOS is an Apple platform, and upstream's `APPLE` branch is the macOS
+# Core Audio *HAL* backend.  Those types do not exist in the iOS SDK, so
+# the wrapper treats iOS as "portable core only" (see the per-platform
+# block below): the archive still builds and `Pa_GetVersion()` works, but
+# it has no host API and the audio-device module registers no PortAudio
+# factory — the synthetic backend stays in charge.  That is the documented
+# iOS audio story (`docs/guides/building-on-mobile.md`).
+
 set(_pa_sources
     # ---- portable core ----
     "${_pa_dir}/src/common/pa_allocation.c"
@@ -153,7 +161,7 @@ if(WIN32)
         # exists in the Windows SDK but not in the MinGW headers.
         list(APPEND _pa_defs PAWIN_USE_DIRECTSOUNDFULLDUPLEXCREATE=1)
     endif()
-elseif(APPLE)
+elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     list(APPEND _pa_sources
         "${_pa_dir}/src/os/unix/pa_pthread_util.c"
         "${_pa_dir}/src/os/unix/pa_unix_hostapis.c"
@@ -169,6 +177,16 @@ elseif(APPLE)
     list(APPEND _pa_defs
         PA_USE_COREAUDIO=1
     )
+elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # iOS: portable core only.  See the note where this branch is
+    # introduced — upstream's Core Audio backend is the macOS HAL API and
+    # does not exist in the iOS SDK.
+    list(APPEND _pa_sources
+        "${_pa_dir}/src/os/unix/pa_pthread_util.c"
+        "${_pa_dir}/src/os/unix/pa_unix_hostapis.c"
+        "${_pa_dir}/src/os/unix/pa_unix_util.c"
+    )
+    list(APPEND _pa_includes "${_pa_dir}/src/os/unix")
 else()
     list(APPEND _pa_sources
         "${_pa_dir}/src/os/unix/pa_pthread_util.c"
@@ -259,7 +277,7 @@ if(WIN32)
         winmm
         dsound
     )
-elseif(APPLE)
+elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_link_libraries(nimrtc_vendor_portaudio PUBLIC
         "-framework CoreAudio"
         "-framework AudioToolbox"
@@ -267,6 +285,13 @@ elseif(APPLE)
         "-framework CoreFoundation"
         "-framework CoreServices"
     )
+elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # The portable core needs libpthread and nothing else: there is no
+    # host API to link.  Naming CoreAudio/AudioToolbox/AudioUnit here
+    # would be wrong, not just unnecessary — those frameworks exist on
+    # iOS but do not carry the HAL symbols upstream's code wants, and
+    # the sources that would need them are not compiled on this branch.
+    target_link_libraries(nimrtc_vendor_portaudio PUBLIC m)
 else()
     target_link_libraries(nimrtc_vendor_portaudio PUBLIC m)
     if(TARGET ALSA::ALSA)

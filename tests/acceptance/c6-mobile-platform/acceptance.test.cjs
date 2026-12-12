@@ -27,14 +27,15 @@ test('mobile-platform.md 含 iOS 与 Android 两列的范围表', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 验收标准 2：owner 决策栏存在且待定。
+// 验收标准 2：owner 决策已给出（Yes），且写明先做 Android。
 // ---------------------------------------------------------------------------
-test('mobile-platform.md 的 owner 决策是待定，不冒充已决定', () => {
+test('mobile-platform.md 的 owner 决策是 Yes，且先做 Android', () => {
   const doc = read(DOC);
   assert.match(doc, /## The owner decision/);
-  assert.match(doc, /\*\*Pending\*\*/, '决策必须是待定状态（C6-1 无缺省）');
-  assert.doesNotMatch(doc, /Is mobile \(iOS \/ Android\) a product goal\? \| \*\*Yes/,
-    '不能替 owner 决定「要做」');
+  assert.match(doc, /\*\*Yes\*\*/, 'owner 已决定：移动端是产品目标');
+  assert.doesNotMatch(doc, /\*\*Pending\*\*/, '决策不再是待定');
+  assert.match(doc, /Android/, '文档必须写明先做 Android');
+  assert.match(doc, /macOS|Mac/, '文档必须写明 iOS 需要 macOS');
 });
 
 // ---------------------------------------------------------------------------

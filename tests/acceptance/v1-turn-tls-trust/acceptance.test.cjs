@@ -185,10 +185,28 @@ test('判据 5-12：翻译路径 —— 旋钮经插件接缝到 IceConfig、新
         /a\.turn_tls_ca_file == b\.turn_tls_ca_file/,
         'same_credentials() 必须比较 turn_tls_ca_file（判据 10）');
 
-    // (g) 判据 5 / 6：引擎翻译路径把两个旋钮经 7 参数重载交给插件接缝。
-    assert.match(engineCpp,
-        /add_turn_server_with_transport\(\n\s*out\.host, out\.port, out\.username, out\.password, out\.transport,\n\s*out\.turn_tls_verify_peer, out\.turn_tls_ca_file\);/,
-        '引擎必须经 7 参数重载把两个旋钮交给插件接缝（判据 5 / 6）');
+    // (g) 判据 5 / 6：引擎翻译路径把两个旋钮经插件接缝交给 ICE。
+    //
+    // The assertion must name the *knobs*, not one exact overload.  The
+    // slice landed on the 7-argument form; a later fix for TURN/TLS SNI
+    // (`fix(ice): carry the TURN/TLS SNI from the engine to the TLS
+    // client`) moved the call site to the 8-argument form, whose default
+    // implementation routes straight into the 7-argument one.  Pinning
+    // the literal call made that correct change red without telling us
+    // anything about whether the knobs arrive — so look for *any* seam
+    // call that carries both knobs, in whatever spelling it now has, and
+    // separately require the 7-argument overload to still exist.
+    const seamCalls = [...engineCpp.matchAll(
+        /add_turn_server_with_(?:transport|tls_policy)\(([\s\S]*?)\);/g)].map((m) => m[1]);
+    assert.ok(seamCalls.length > 0, '引擎必须经插件接缝方法把 TURN 凭据交给 ICE（判据 5 / 6）');
+    const carrying = seamCalls.find((args) =>
+        args.includes('out.turn_tls_verify_peer') && args.includes('out.turn_tls_ca_file'));
+    assert.ok(carrying,
+        '至少一处接缝调用必须同时携带 out.turn_tls_verify_peer 与 out.turn_tls_ca_file'
+        + `（判据 5 / 6）——实际调用参数：${seamCalls.map((a) => a.replace(/\s+/g, ' ')).join(' | ')}`);
+    assert.match(seam,
+        /virtual void add_turn_server_with_transport\(std::string_view host,[\s\S]*?bool turn_tls_verify_peer,[\s\S]*?std::string_view turn_tls_ca_file\) noexcept \{/,
+        '带信任旋钮的 7 参数 virtual 重载必须仍在（判据 10 的落点）');
 
     // (h) 活引擎：判据 5 / 6 / 16 —— 旋钮原样到达插件接缝，事实 "unverified"。
     const trust = runGtest('src/engine/tests', 'test_engine_turn_credentials',
@@ -442,6 +460,16 @@ test('本片改动仅限写集范围；验证方式：改动清单不越界 + �
         // 记到本片名下，于是并行片规格会稳定出现在本片的改动清单里 —— 这不是
         // 本片 agent 的越界写，是规格创建提交跨两个片所致。
         'specs/slices/v1-install-tree-video-deps.md',
+        // Governance fix: the version plan's `writes` for this slice is the
+        // authoritative write-set source for ownership attribution
+        // (writeset-ownership.cjs). It previously claimed the whole
+        // `src/engine/**` / `src/modules/ice/**` trees, which made this
+        // slice "own" e.g. `src/engine/CMakeLists.txt` and thereby kept a
+        // sibling slice's change in this slice's changed list. The plan
+        // entry was narrowed to the concrete scope files in the spec.
+        // Editing the plan file is therefore part of this fix, not an
+        // out-of-scope write by the turn-tls-trust slice itself.
+        'versions/plan-1795166129234.json',
     ];
 
     const REQUIRED = [

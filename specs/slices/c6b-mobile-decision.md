@@ -57,8 +57,12 @@ C6 交付了决策材料，决策栏是待定。owner 现在给出决定：**移
    验证方式：验收脚本读文件断言。
 3. 文档仍明确 OHOS 不在本决策内。
    验证方式：验收脚本读文件断言。
-4. 仓库没有新增移动端 preset。
-   验证方式：验收脚本读 CMakePresets.json 断言不含 ios/android 配置 preset。
+4. 移动端 preset 只由声明它的切片提供（无主 preset 视为漂移）。
+   验证方式：验收脚本读 CMakePresets.json，断言 `android-arm64` /
+   `ios-arm64` 的存在性与 C7 / C9 规格中的声明双向一致。
+   > 原始形式是「不应出现 ios/android preset」，那描述的是本片刚落地时的事实。
+   > C7（Android）与 C9（iOS）先后把 preset 加了进来，按 C9 规格「只读清单」的
+   > 约定，这一条由实施切片按当时事实更新 —— 本片于此处跟进。
 5. 验收文件没有遗留 `test.todo`。
 
 ## Checklists

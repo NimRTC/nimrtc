@@ -22,9 +22,9 @@
 
 namespace nimrtc::audio_device {
 
-/** The capture backend.  id() is "aaudio".
- *  Stability classification: NIMRTC_API_STABLE. */
-class AaudioSourceFactory final : public plugins::IAudioSourceFactory {
+/** The capture backend.  id() is "aaudio". */
+class NIMRTC_API_STABLE AaudioSourceFactory final
+    : public plugins::IAudioSourceFactory {
 public:
     [[nodiscard]] std::string_view id() const noexcept override;
     [[nodiscard]] std::string_view display_name() const noexcept override;
@@ -32,9 +32,9 @@ public:
         plugins::AudioSourceConfig cfg) const override;
 };
 
-/** The playback backend.  id() is "aaudio".
- *  Stability classification: NIMRTC_API_STABLE. */
-class AaudioSinkFactory final : public plugins::IAudioSinkFactory {
+/** The playback backend.  id() is "aaudio". */
+class NIMRTC_API_STABLE AaudioSinkFactory final
+    : public plugins::IAudioSinkFactory {
 public:
     [[nodiscard]] std::string_view id() const noexcept override;
     [[nodiscard]] std::string_view display_name() const noexcept override;
@@ -42,9 +42,8 @@ public:
         plugins::AudioSinkConfig cfg) const override;
 };
 
-/** True iff this build can actually open an AAudio stream.
- *  Stability classification: NIMRTC_API_STABLE. */
-[[nodiscard]] bool aaudio_available() noexcept;
+/** True iff this build can actually open an AAudio stream. */
+[[nodiscard]] NIMRTC_API_STABLE bool aaudio_available() noexcept;
 
 } // namespace nimrtc::audio_device
 

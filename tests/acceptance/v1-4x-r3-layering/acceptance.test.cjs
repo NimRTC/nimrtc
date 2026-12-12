@@ -130,6 +130,68 @@ function collectFiles(dir) {
     return out;
 }
 
+/**
+ * Strip C/C++ comments from @p src, leaving string/char literals intact.
+ *
+ * The gate below is about **what the engine writes into SDP**, not about
+ * what its prose says.  Every engine file that explains simulcast quotes
+ * `a=rid` / `a=simulcast` in a comment ("the layers named in `a=rid`…"),
+ * because that is the clearest way to say it.  A raw regex over the file
+ * cannot tell an explanation from an emission and turns accurate comments
+ * into red slices — the gate would then be satisfied only by deleting the
+ * documentation, which is the opposite of what it is for.
+ *
+ * So: scan code, not prose.  Comments are dropped, literals are kept, and
+ * line numbers are preserved (block comments are replaced by the same
+ * number of newlines) so a future failure can still point at a line.
+ *
+ * @param {string} src
+ * @returns {string} source with `//` and block comments blanked out
+ */
+function stripComments(src) {
+    let out = '';
+    let i = 0;
+    const n = src.length;
+    while (i < n) {
+        const c = src[i];
+        const d = i + 1 < n ? src[i + 1] : '';
+        if (c === '/' && d === '/') {
+            // Line comment: consume to end of line, keep the newline.
+            while (i < n && src[i] !== '\n') i++;
+            continue;
+        }
+        if (c === '/' && d === '*') {
+            // Block comment: keep every newline so line numbers stay valid.
+            i += 2;
+            while (i < n && !(src[i] === '*' && i + 1 < n && src[i + 1] === '/')) {
+                if (src[i] === '\n') out += '\n';
+                i++;
+            }
+            i += 2;
+            continue;
+        }
+        if (c === '"' || c === "'") {
+            // String / char literal: copy verbatim, honouring escapes.
+            out += c;
+            i++;
+            while (i < n) {
+                if (src[i] === '\\' && i + 1 < n) {
+                    out += src[i] + src[i + 1];
+                    i += 2;
+                    continue;
+                }
+                out += src[i];
+                if (src[i] === c) { i++; break; }
+                i++;
+            }
+            continue;
+        }
+        out += c;
+        i++;
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // 一、验收标准 1：三个合成 encoding → 三个不同 SSRC，且都出现在出站序列
 // ---------------------------------------------------------------------------
@@ -262,13 +324,15 @@ test('验收标准 5：引擎源码不写 a=simulcast / a=rid（只存 rid 模�
         `check_engine_layering.py 必须退出码 0：\n${layering.stdout}${layering.stderr}`
     );
 
-    // 只读引用检查：src/engine/** 里不得出现 `a=simulcast` / `a=rid`
-    // 的字面量（SDP 写出是 R4；本片只在模型里存 rid 字段）。
+    // 只读引用检查：`src/engine/**` 的**代码**里不得出现 `a=simulcast` /
+    // `a=rid` 的字面量（SDP 写出是 R4；本片只在模型里存 rid 字段）。
+    // 注释不计入：这些文件正是用这两个属性名来解释 simulcast 语义的，
+    // 拿裸正则扫全文会把**正确的注释**判成违规，等于要求删掉文档。
     const engineFiles = collectFiles('src/engine');
     assert.ok(engineFiles.length > 0, 'src/engine/ 必须存在且可扫描');
     const offenders = [];
     for (const f of engineFiles) {
-        const src = readText(f);
+        const src = stripComments(readText(f));
         if (/a=simulcast|a=rid/.test(src)) offenders.push(f);
     }
     assert.deepEqual(

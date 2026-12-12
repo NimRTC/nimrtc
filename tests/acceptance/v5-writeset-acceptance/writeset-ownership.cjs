@@ -179,10 +179,21 @@ function specScopePaths(root, sliceId) {
         // not claiming src/. pathMatcher would turn `src` into a prefix
         // claim over the entire source tree (every file "mine"), which
         // disables attribution filtering. A real claim names at least
-        // two path components (`src/modules/...`) or a file. Drop
-        // single-component directory tokens (with or without `/`).
+        // two path components (`src/modules/...`) or a file.
+        //
+        // "or a file" is the part this guard used to miss: it dropped
+        // *every* slash-free token, including concrete **root-level
+        // files** — `CMakePresets.json`, `CHANGELOG.md`, `CMakeLists.txt`.
+        // C9's scope section lists `CMakePresets.json` (it adds the
+        // `ios-arm64` preset), so the file was silently unowned, and the
+        // working-tree change to it then became "unattributed" → counted
+        // against every unrelated slice as an out-of-scope write. That is
+        // the opposite of the guard's intent: a token with a file
+        // extension is a concrete file claim, and pathMatcher's exact-or-
+        // prefix semantics keeps it from swallowing a tree.
         const noTrailSlash = clean.replace(/\/+$/, '');
-        if (!noTrailSlash.includes('/')) continue;
+        const looksLikeFile = /\.[A-Za-z0-9]+$/.test(noTrailSlash);
+        if (!noTrailSlash.includes('/') && !looksLikeFile) continue;
         if (clean) found.push(clean);
     }
     return found.length ? [...new Set(found)] : null;

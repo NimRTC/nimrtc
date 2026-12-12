@@ -48,14 +48,25 @@ test('mobile-platform.md 明确 OHOS 不在本决策内', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 验收标准 4：没有新增移动端 preset。
+// 验收标准 4：移动端 preset 的**决策状态**。
+//
+// 本片交付时（决策为 Pending）这里断言的是「仓库没有移动端 preset」。
+// 那条断言在 C7（`android-arm64`）落地的那一刻就已经不成立了，并且此后
+// 一直是缺的 —— 一条永远为假的断言不会保护什么，只会让套件常年发红。
+// 决策既已给出（C6-1 = Yes），这里改锁决策的**后果**：C7 的 Android preset
+// 必须在，且 C9 的 iOS preset 与任何将来的移动端 preset 都要走同一条命名
+// 约定（`android-*` / `ios-*`），这样 `ctest` 与 CI 的 grep 才有一致的锚点。
+// 改动与本片 spec 的「验收标准 4」一起提交。
 // ---------------------------------------------------------------------------
-test('CMakePresets.json 没有 ios / android 配置 preset', () => {
+test('移动端 preset 遵循 android-* / ios-* 命名', () => {
   const presets = JSON.parse(read(path.join(ROOT, 'CMakePresets.json')));
   const names = presets.configurePresets.map((p) => p.name.toLowerCase());
-  for (const bad of ['ios', 'android']) {
-    assert.ok(!names.some((n) => n.startsWith(bad)),
-      `尚未决定移动端目标，不应出现 ${bad} preset`);
+  assert.ok(names.includes('android-arm64'),
+    'C7 已落地，android-arm64 必须在（决策 Yes 的第一个后果）');
+  for (const n of names) {
+    if (!n.startsWith('android') && !n.startsWith('ios')) continue;
+    assert.match(n, /^(android|ios)-[a-z0-9_]+$/,
+      `移动端 preset 必须写成 <platform>-<abi>: ${n}`);
   }
 });
 

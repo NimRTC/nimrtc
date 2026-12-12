@@ -140,6 +140,64 @@ function collectFiles(dir) {
     return out;
 }
 
+/**
+ * Strip C/C++ comments from @p src, leaving string/char literals intact.
+ *
+ * The gate below is about **what the engine writes into SDP**, not about
+ * what its prose says.  Engine files that explain simulcast quote
+ * `a=rid` / `a=simulcast` in comments because that is the clearest way to
+ * say it; a raw regex over the whole file cannot tell an explanation from
+ * an emission and turns accurate comments into red slices — the gate
+ * would then only be satisfiable by deleting the documentation.
+ *
+ * Comments are dropped, literals kept, newlines preserved (block comments
+ * are replaced by the same number of newlines) so failures still point at
+ * a line.
+ *
+ * @param {string} src
+ * @returns {string} source with `//` and block comments blanked out
+ */
+function stripComments(src) {
+    let out = '';
+    let i = 0;
+    const n = src.length;
+    while (i < n) {
+        const c = src[i];
+        const d = i + 1 < n ? src[i + 1] : '';
+        if (c === '/' && d === '/') {
+            while (i < n && src[i] !== '\n') i++;
+            continue;
+        }
+        if (c === '/' && d === '*') {
+            i += 2;
+            while (i < n && !(src[i] === '*' && i + 1 < n && src[i + 1] === '/')) {
+                if (src[i] === '\n') out += '\n';
+                i++;
+            }
+            i += 2;
+            continue;
+        }
+        if (c === '"' || c === "'") {
+            out += c;
+            i++;
+            while (i < n) {
+                if (src[i] === '\\' && i + 1 < n) {
+                    out += src[i] + src[i + 1];
+                    i += 2;
+                    continue;
+                }
+                out += src[i];
+                if (src[i] === c) { i++; break; }
+                i++;
+            }
+            continue;
+        }
+        out += c;
+        i++;
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // 一、验收标准 1：offer 与 answer 都能写出并解析回来 RFC 8853 形状
 // ---------------------------------------------------------------------------
@@ -330,13 +388,15 @@ test('分层：引擎源码不写 a=simulcast / a=rid；check_engine_layering.py
     );
 
     // R3 验收标准 5 的门禁在本片依然成立：`a=simulcast` / `a=rid` 的 SDP
-    // 字面量由 SDP 模块（munger）持有，引擎源码（含注释）不得出现 ——
-    // R4 的引擎侧只经协商状态字段与纯函数，不碰 SDP 字符串。
+    // 字面量由 SDP 模块（munger）持有，引擎**代码**不得出现 —— R4 的
+    // 引擎侧只经协商状态字段与纯函数，不碰 SDP 字符串。注释不计入：
+    // 引擎文件正是用这两个属性名解释 simulcast 语义，把注释判成违规
+    // 等于要求删掉文档（R3 套件的同一处已按此口径修正）。
     const engineFiles = collectFiles('src/engine');
     assert.ok(engineFiles.length > 0, 'src/engine/ 必须存在且可扫描');
     const offenders = [];
     for (const f of engineFiles) {
-        const src = readText(f);
+        const src = stripComments(readText(f));
         if (/a=simulcast|a=rid/.test(src)) offenders.push(f);
     }
     assert.deepEqual(

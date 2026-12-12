@@ -78,6 +78,7 @@ N6（SDK 样例）在搭双进程验收腿时撞出这个缺口（2026-11-25 `ZE
 - docs/api/engine_api.md
 - CHANGELOG.md
 - specs/slices/v1-turn-tls-trust.md
+> 治理修复注记：versions/plan-1795166129234.json 中本片的 writes 已由整树通配收窄为上述具体文件，使正本与本节范围一致；该计划文件因此进入本片验收套件的 ALLOW。
 
 > **只读** `src/modules/ice/include/nimrtc/ice/ice.hpp` —— ICE 层的
 > `IceConfig::turn_tls_*` **已经在**那里了，本片只把旋钮**搬**过去。
@@ -219,6 +220,10 @@ TurnCredentials.turn_tls_verify_peer / .turn_tls_ca_file
 9. `src/engine/` **不** include `nimrtc/ice/` 的任何具体头（接缝纪律，L4）。
 10. 插件接缝的既有 `add_turn_server_with_transport()` 签名**保持可用**
     （既有调用者不因本片而改变行为）—— 新旋钮走**新增的 `virtual` 重载**。
+    验证方式：断言**哪一次**接缝调用携带了 `turn_tls_verify_peer` 与
+    `turn_tls_ca_file`，而不是钉死某一种调用拼写 —— 后续 TURN/TLS SNI
+    修复把调用点移到 8 参数形式（其默认实现直接回落到 7 参数重载），
+    旋钮仍然到达，只是多了一个参数；钉死拼写会让这类正确改动变红。
 11. `src/modules/ice/` 的 `src/modules/ice/src/turn_tls.cpp` **不被修改**（校验逻辑不变）。
 12. `IceConfig` 的既有字段语义**不变**。
 

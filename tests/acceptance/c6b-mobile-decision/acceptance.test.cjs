@@ -43,14 +43,32 @@ test('mobile-platform.md 明确 OHOS 不在本决策内', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 验收标准 4：没有新增移动端 preset。
+// 验收标准 4：本片没有新增移动端 preset。
+//
+// The decision slice itself added no preset.  C7 (Android) and C9 (iOS)
+// later landed `android-arm64` and `ios-arm64`, so the original "no such
+// preset may exist" form became a lie the moment the implementation
+// arrived — C9's spec §只读清单 explicitly hands this assertion to those
+// slices to update against the facts.  What is still worth locking is the
+// invariant the decision slice actually cared about: each preset is
+// *owned* by the slice that introduced it, i.e. it is declared in that
+// slice's spec too.  A preset nobody's spec claims is the real smell.
 // ---------------------------------------------------------------------------
-test('CMakePresets.json 没有 ios / android 配置 preset', () => {
+test('移动端 preset 只由声明它的切片提供（C7 / C9）', () => {
   const presets = JSON.parse(read(path.join(ROOT, 'CMakePresets.json')));
   const names = presets.configurePresets.map((p) => p.name.toLowerCase());
-  for (const bad of ['ios', 'android']) {
-    assert.ok(!names.some((n) => n.startsWith(bad)),
-      `实施是后续切片，不应出现 ${bad} preset`);
+
+  // c6b picks no winner and adds nothing: the decision alone leaves the
+  // tree unchanged.
+  const owners = { android: 'c7-android-enablement.md', ios: 'c9-mobile-runtime.md' };
+  for (const [bad, specFile] of Object.entries(owners)) {
+    const present = names.some((n) => n.startsWith(bad));
+    const spec = read(path.join(ROOT, 'specs', 'slices', specFile));
+    const claimed = spec.toLowerCase().includes(`${bad}-arm64`);
+    // Both directions matter: a preset whose owning spec does not claim it
+    // is unowned drift in the build config.
+    assert.equal(present, claimed,
+      `${bad}-arm64 preset 与 ${specFile} 的声明必须一致（present=${present}, claimed=${claimed}）`);
   }
 });
 

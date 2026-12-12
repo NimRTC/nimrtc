@@ -174,6 +174,7 @@ src/modules/vp9/include/nimrtc/vp9/codec_plugin.hpp
 src/modules/vp9/include/nimrtc/vp9/decoder.hpp
 src/modules/vp9/include/nimrtc/vp9/hw_backends.hpp
 src/modules/vp9/include/nimrtc/vp9/svc.hpp
+src/modules/vp9/include/nimrtc/vp9/svc_writer.hpp
 src/modules/web_transport/include/nimrtc/web_transport/bidi_stream_iface.hpp
 src/modules/web_transport/include/nimrtc/web_transport/datagram_facade.hpp
 src/modules/web_transport/include/nimrtc/web_transport/uni_stream_iface.hpp

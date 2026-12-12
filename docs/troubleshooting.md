@@ -106,6 +106,33 @@ target_link_libraries(your_app PRIVATE
 
 `register_all_default_plugins` lives in the core static library.
 
+### 1.8 `git fetch` from github.com takes ~21 s and then fails, but `gh` works
+
+If `git fetch` / `git clone` of a `https://github.com/...` URL prints
+
+```
+fatal: unable to access 'https://github.com/...': Failed to connect to
+       github.com port 443 after 21073 ms: Could not connect to server
+```
+
+while `gh api ...` answers normally, the network is **not** down and a
+proxy is **not** the cause. `gh` talks to `api.github.com`; `git` talks
+to `github.com`, and the two names are resolving to different places.
+The usual culprit is a stale `github.com` entry in the `hosts` file
+pinning it to an IP this machine cannot reach.
+
+Check and fix:
+
+```powershell
+Select-String -Path "$env:SystemRoot\System32\drivers\etc\hosts" -Pattern 'github'
+Resolve-DnsName github.com -Type A | Select-Object -ExpandProperty IPAddress
+Test-NetConnection github.com -Port 443 -InformationLevel Quiet
+```
+
+Remove the stale `hosts` line, then `ipconfig /flushdns`. Full detail
+(and the runner-specific variant of this) is in
+[`guides/self-hosted-runner-environment.md`](./guides/self-hosted-runner-environment.md) §1.1.
+
 ---
 
 ## 2. Compile-time issues
@@ -598,6 +625,8 @@ different `--target`). See
 - `docs/guides/datachannel.md` — what the data channel guarantees (message
   boundary, channel identity, partial reliability, priority).
 - `docs/plugin_author_guide.md` — plugin authoring pitfalls.
+- `docs/guides/self-hosted-runner-environment.md` — the GPU runner's
+  `hosts` / git-config baseline (why `hardware.yml` "hangs" on checkout).
 - `CONTRIBUTING.md` — DCO / PR process for fixes.
 - GitHub Discussions — community Q&A.
 - GitHub Issues (with `[BUG]` / `[INTEROP]` / `[DOCS]` prefix).

@@ -27,8 +27,10 @@
 namespace {
 
 using nimrtc::engine::detail::allocate_bandwidth;
+using nimrtc::engine::detail::allocate_svc_ladder_shares;
 using nimrtc::engine::detail::BandwidthAllocation;
 using nimrtc::engine::detail::BandwidthDemand;
+using nimrtc::engine::detail::SvcLayerInput;
 
 /** A reserved stream (the audio): a share of the estimate, a floor and a
  *  ceiling. */
@@ -236,6 +238,138 @@ TEST(BandwidthAllocation, AudioAndVideoSplitOfOneEstimate) {
     EXPECT_EQ(out.targets[0], 200'000u);
     EXPECT_EQ(out.targets[1], 1'800'000u);
     EXPECT_FALSE(out.deficit);
+}
+
+// ---------------------------------------------------------------------------
+// S3 — SVC layer groups: same-stream layers are one accounting unit
+// ---------------------------------------------------------------------------
+
+/** An elastic demand in SVC layer group `group` (0 = ungrouped). */
+BandwidthDemand grouped(std::uint32_t weight, std::uint32_t group) {
+    BandwidthDemand d;
+    d.reserved = false;
+    d.weight = weight;
+    d.layer_group = group;
+    return d;
+}
+
+TEST(BandwidthAllocationSvc, SameGroupLayersAreNotDoubleCounted) {
+    // Two SVC layers of ONE stream (weights 1 and 3, group 7) compete
+    // against one independent elastic stream (weight 4) for 1 Mbps:
+    // the group merges to a single weight-4 demand, so it takes half
+    // the pool — exactly what one single stream of weight 4 would take.
+    // Counting each layer as an independent encoding would hand the
+    // group 1+3 shares against the other's 4 — the same total here by
+    // coincidence of weights, so use weights 1+1 vs 2 to expose it:
+    // ungrouped 1+1 vs 2 gives each layer 250k and the other 500k too;
+    // the decisive case is below with a third stream.
+    const std::vector<BandwidthDemand> grouped_demands{
+        grouped(1, 7), grouped(3, 7), elastic(4)};
+    const BandwidthAllocation out = allocate_bandwidth(1'000'000, grouped_demands);
+    EXPECT_EQ(out.targets[0] + out.targets[1], 500'000u);
+    EXPECT_EQ(out.targets[2], 500'000u);
+    // Intra-group split reuses the members' own weights (1:3).
+    EXPECT_EQ(out.targets[0], 125'000u);
+    EXPECT_EQ(out.targets[1], 375'000u);
+}
+
+TEST(BandwidthAllocationSvc, GroupCompetesOnceNotPerLayer) {
+    // The double-count trap: two layers (1+1) plus two independent
+    // streams (1 and 1).  Ungrouped, each of the four demands takes
+    // 250k.  Grouped, the layers merge into ONE weight-2 demand among
+    // three units (2,1,1): the stream takes 500k total — the same sum
+    // the two layers would take ungrouped ONLY because weights add up;
+    // the real invariant is that a k-layer stream never takes more
+    // than its merged weight earns, however many demands it lists.
+    // Use a second group to make double-counting visible: two groups
+    // of two layers each (1+1, 1+1) vs one stream weight 4: grouped
+    // each stream takes 333k-ish (2/8, 2/8, 4/8); ungrouped each layer
+    // would take 125k and the stream 500k.
+    const std::vector<BandwidthDemand> demands{
+        grouped(1, 1), grouped(1, 1), grouped(1, 2), grouped(1, 2),
+        elastic(4)};
+    const BandwidthAllocation out = allocate_bandwidth(1'000'000, demands);
+    EXPECT_EQ(out.targets[0] + out.targets[1], 250'000u);
+    EXPECT_EQ(out.targets[2] + out.targets[3], 250'000u);
+    EXPECT_EQ(out.targets[4], 500'000u);
+    // Intra-group: equal weights split the group share evenly.
+    EXPECT_EQ(out.targets[0], 125'000u);
+    EXPECT_EQ(out.targets[1], 125'000u);
+}
+
+TEST(BandwidthAllocationSvc, UngroupedIsUnchangedRegression) {
+    // No layer_group anywhere: results are byte-identical to the
+    // pre-S3 rule (simulcast / single-layer regression contract).
+    const std::vector<BandwidthDemand> demands{elastic(1), elastic(1),
+                                                elastic(2)};
+    const BandwidthAllocation out = allocate_bandwidth(1'000'000, demands);
+    EXPECT_EQ(out.targets[0], 250'000u);
+    EXPECT_EQ(out.targets[1], 250'000u);
+    EXPECT_EQ(out.targets[2], 500'000u);
+    // Distinct groups per demand degenerate to the ungrouped split.
+    const std::vector<BandwidthDemand> distinct{
+        grouped(1, 10), grouped(1, 20), grouped(2, 30)};
+    const BandwidthAllocation out2 = allocate_bandwidth(1'000'000, distinct);
+    EXPECT_EQ(out2.targets, out.targets);
+}
+
+TEST(BandwidthAllocationSvc, ReservedAudioUnaffectedByGrouping) {
+    const std::vector<BandwidthDemand> demands{
+        reserved(0.25, 200'000, 400'000), grouped(1, 5), grouped(1, 5)};
+    const BandwidthAllocation out = allocate_bandwidth(1'000'000, demands);
+    EXPECT_EQ(out.targets[0], 250'000u);
+    EXPECT_EQ(out.targets[1] + out.targets[2], 750'000u);
+    EXPECT_EQ(out.elastic_pool_bps, 750'000u);
+}
+
+TEST(SvcLadderShares, LayersSumToStreamShare) {
+    // Two layers, weights 1:3, no floors: the stream share is divided
+    // by the same rule one level down and sums exactly.
+    const std::vector<SvcLayerInput> layers{
+        SvcLayerInput{1, 640, 360, 0}, SvcLayerInput{3, 1280, 720, 0}};
+    const auto shares = allocate_svc_ladder_shares(400'000, layers, 30);
+    ASSERT_EQ(shares.size(), 2u);
+    EXPECT_EQ(shares[0].allocated_bps, 100'000u);
+    EXPECT_EQ(shares[1].allocated_bps, 300'000u);
+    EXPECT_EQ(shares[0].allocated_bps + shares[1].allocated_bps, 400'000u);
+}
+
+TEST(SvcLadderShares, FloorHoldsWhenBandwidthCollapses) {
+    // Tight budget relative to the floors (0.1 bpp at floor height,
+    // fps 30):
+    //   base 640x360 floor 360 -> 640*360/10*30 = 691'200
+    //   top 1280x720 floor 180 ->  320*180/10*30 = 172'800
+    // Weight split 1:3 of 1 Mbps gives base 250k (below its floor)
+    // and top 750k (577'200 above its own floor).  The base layer —
+    // protected first — is topped up from the top layer's surplus
+    // only, so the top layer never drops below its own floor and
+    // the total stays exactly the stream share: base 691'200,
+    // top 308'800.
+    const std::vector<SvcLayerInput> layers{
+        SvcLayerInput{1, 640, 360, 360}, SvcLayerInput{3, 1280, 720, 180}};
+    const auto shares = allocate_svc_ladder_shares(1'000'000, layers, 30);
+    ASSERT_EQ(shares.size(), 2u);
+    EXPECT_EQ(shares[0].allocated_bps, 691'200u);
+    EXPECT_EQ(shares[1].allocated_bps, 308'800u);
+    EXPECT_GT(shares[1].allocated_bps, 172'800u);
+    EXPECT_EQ(shares[0].allocated_bps + shares[1].allocated_bps, 1'000'000u);
+
+    // True collapse: the share cannot satisfy both floors.  The
+    // base layer is protected first and the donor keeps its floor,
+    // so the top layer is the one left below its floor target —
+    // but the total still sums exactly and nothing is invented.
+    const auto tight = allocate_svc_ladder_shares(400'000, layers, 30);
+    ASSERT_EQ(tight.size(), 2u);
+    EXPECT_EQ(tight[0].allocated_bps + tight[1].allocated_bps, 400'000u);
+    EXPECT_GE(tight[1].allocated_bps, 1u);
+}
+
+TEST(SvcLadderShares, ZeroShareAndEmptyLayers) {
+    const std::vector<SvcLayerInput> layers{SvcLayerInput{1, 640, 360, 0}};
+    const auto zero = allocate_svc_ladder_shares(0, layers, 30);
+    ASSERT_EQ(zero.size(), 1u);
+    EXPECT_EQ(zero[0].allocated_bps, 0u);
+    EXPECT_TRUE(allocate_svc_ladder_shares(400'000, {}, 30).empty());
 }
 
 TEST(BandwidthAllocation, LargeEstimatesDoNotOverflow) {

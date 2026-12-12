@@ -343,6 +343,24 @@ struct VideoStream {
      *  shares (the rule ignores a zero weight entirely). */
     std::uint32_t weight = 1;
 
+    /** The number of spatial layers this stream's encodings represent,
+     *  when they are the layers of **one** SVC stream (slice
+     *  s3-svc-ladder-split).
+     *
+     *  0 (the default) = the encodings are independent — the simulcast
+     *  ladder, or the single-encoding stream — and each encoding is
+     *  split as its own accounting unit.  >= 2 = the encodings are the
+     *  spatial layers of a single VP9 SVC stream: the split merges them
+     *  into **one** accounting unit, divides the stream's share among
+     *  them by their existing `target_share` ratios, and judges the
+     *  layers' floors against the merged budget — a layer is never
+     *  double-counted as an independent encoding. */
+    std::uint32_t svc_send_layers = 0;
+
+    /** True iff this stream's encodings are the spatial layers of one
+     *  SVC stream (a layer group, not independent encodings). */
+    bool is_svc_layered() const noexcept { return svc_send_layers >= 2; }
+
     // ---- The per-stream counters ----------------------------------------
     //
     // R3: the stream-level counters **aggregate** the encodings.  The

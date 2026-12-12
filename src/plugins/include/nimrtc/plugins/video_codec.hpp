@@ -683,6 +683,18 @@ struct NIMRTC_API_STABLE VideoIncrementalEncodeRequest {
 // Codec statistics
 // ---------------------------------------------------------------------------
 
+/** Per-spatial-layer encode counts (VP9 SVC send, slice s1).
+ *
+ *  One entry per declared spatial layer; index i counts frames/bytes for
+ *  the frames the encoder *emitted* at layer i (layers above the active
+ *  selection are encoded but not counted). */
+struct NIMRTC_API_STABLE VideoCodecLayerStats {
+    /** Frames emitted at this spatial layer. */
+    std::uint64_t frames_encoded = 0;
+    /** Compressed bytes emitted at this spatial layer. */
+    std::uint64_t bytes_encoded = 0;
+};
+
 struct NIMRTC_API_STABLE VideoCodecStats {
     /** Total frames successfully encoded. */
     std::uint64_t frames_encoded = 0;
@@ -767,6 +779,25 @@ struct NIMRTC_API_STABLE VideoCodecStats {
     /** How many frames the encoder had to skip because its input queue
      *  was full (the encoder is behind the capture). */
     std::uint64_t queue_drops = 0;
+
+    // ---- Spatial-layer statistics (VP9 SVC send, slice s1) ----------------
+    //
+    // The send side of SVC reports how many layers it declared, which
+    // layer the most recent frame was emitted at, and the per-layer
+    // frame/byte counts.  Single-layer encoders leave the first two at
+    // their defaults (1 and 0) and the per-layer vector empty, so the
+    // fields are additive for existing backends (ADR-015).
+
+    /** Number of declared spatial layers (1 when not layered). */
+    std::uint32_t spatial_layers = 1;
+
+    /** The SID of the most recent frame the encoder wrote (0 when the
+     *  encoder is single-layer or only layer 0 is emitted). */
+    std::uint32_t encoded_layer = 0;
+
+    /** Per-spatial-layer emit counts; size == 0 for a single-layer
+     *  encoder, size == spatial_layers for a layered one. */
+    std::vector<VideoCodecLayerStats> layers_encoded;
 };
 
 // ---------------------------------------------------------------------------

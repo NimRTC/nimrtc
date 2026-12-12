@@ -1,38 +1,31 @@
-/**
- * @file interop/chrome/test_chrome_opus.html
- * @brief Headless Chrome test harness for NimRTC ↔ Chrome Opus audio interop.
- *
- * ## How it works
- *
- *   1. Open ws://<signaling-server>/<room> and wait for an offer from NimRTC.
- *   2. Receive SDP offer → RTCPeerConnection.setRemoteDescription(offer).
- *   3. Create answer → RTCPeerConnection.setLocalDescription(answer).
- *   4. Send answer back over WebSocket.
- *   5. ICE candidates are exchanged via the same WebSocket channel.
- *   6. Once ICE Connected, receive RTP audio from NimRTC and verify:
- *        - packets arrive (audio packets > 0)
- *        - payload type = 111 (Opus)
- *        - sequence number increments monotonically
- *
- * ## Run with Chrome headless
- *
- *   chrome --headless=new \
- *          --virtual-time-budget=5000 \
- *          --use-fake-ui-for-media-stream \
- *          --use-fake-device-for-media-stream \
- *          "file:///$(pwd)/interop/chrome/test_chrome_opus.html?room=interop&ws=ws://localhost:8765"
- *
- * ## Query parameters
- *
- *   room=<name>   Room name for signaling (default: interop)
- *   ws=<url>      WebSocket signaling server URL (default: ws://localhost:8765)
- *   offerer=1     Act as offerer instead of answerer (NimRTC answerer mode)
- *   sendAudio=1   Send audio to NimRTC as well (acquires the fake mic,
- *                  adds it as a track, and reports the outbound RTP
- *                  counters).  This is what makes the Chrome -> NimRTC
- *                  direction of the audio pipeline observable (spec V-3).
- *   timeout=<ms>  Wait time after ICE connected (default: 3000)
- */
+<!--
+  interop/chrome/test_chrome_opus.html
+  Headless Chrome interop page for NimRTC <-> Chrome audio + video.
+
+  Part of slice b1 (chrome-direct-interop).  The page drives one side of an
+  RTCPeerConnection and reports the evidence (ICE / DTLS / RTP / decode /
+  encode counters) into `window._interopResults` and per-snapshot stats via
+  `window._collectChromeStats()` -- the Node harness (test_nimrtc_chrome.js)
+  reads both and writes the artifact.
+
+  Query parameters:
+    room=<name>    Room name for signaling (default: interop)
+    ws=<url>       WebSocket signaling server URL (default: ws://localhost:8765)
+    offerer=1      Act as offerer instead of answerer (NimRTC answerer mode)
+    media=<list>   Comma-separated media to set up: audio,video (default: audio)
+    sendAudio=1    Send the fake microphone track to NimRTC (default off)
+    sendVideo=1    Send the fake camera track to NimRTC (default off)
+    timeout=<ms>   Wait time after ICE connected (default: 3000)
+-->
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>NimRTC ↔ Chrome interop (slice b1)</title>
+</head>
+<body>
+<div id="status">booting…</div>
+<div id="log" style="font-family: monospace; font-size: 11px; white-space: pre-wrap;"></div>
 <script>
 "use strict";
 
@@ -40,10 +33,22 @@ const PARAMS = new URLSearchParams(window.location.search);
 const ROOM    = PARAMS.get("room")    || "interop";
 const WS_URL  = PARAMS.get("ws")      || "ws://localhost:8765/" + ROOM;
 const OFFERER = PARAMS.get("offerer") === "1";
-const SEND_AUDIO = PARAMS.get("sendAudio") === "1";
+const LEGACY_SEND_AUDIO = PARAMS.get("sendAudio") === "1";
+const LEGACY_SEND_VIDEO = PARAMS.get("sendVideo") === "1";
 const TIMEOUT_MS = parseInt(PARAMS.get("timeout") || "10000", 10);
 
-// ---------- Results (written by page JS, read by Playwright) ----------
+// Media list.  Explicit `media` overrides; otherwise the legacy sendAudio /
+// sendVideo flags drive it.  The default stays "audio" so a plain old Opus
+// run behaves exactly as before (regression guard, acceptance 27).
+const MEDIA = PARAMS.has("media")
+    ? PARAMS.get("media").split(",").map(s => s.trim()).filter(Boolean)
+    : (LEGACY_SEND_VIDEO ? ["audio", "video"] : ["audio"]);
+const HAS_AUDIO = MEDIA.includes("audio");
+const HAS_VIDEO = MEDIA.includes("video");
+const SEND_AUDIO = LEGACY_SEND_AUDIO && HAS_AUDIO;
+const SEND_VIDEO = LEGACY_SEND_VIDEO && HAS_VIDEO;
+
+// ---------- Results (written by page JS, read by the harness) ----------
 window._interopResults = {
     wsConnected:   false,
     iceConnected:  false,
@@ -53,23 +58,41 @@ window._interopResults = {
     rtpPackets:    0,
     rtpPayloadType: null,
     lastSeqNum:    null,
-    // The reverse direction (spec V-3): what Chrome sent to NimRTC.
-    // `outboundPackets` is the number of RTP packets Chrome's audio
-    // sender put on the wire; `audioSent` says the sender existed and
-    // produced media at all.
     outboundPackets: 0,
     audioSent:     false,
     micTrackAdded: false,
     micError:      null,
+    // video additions (slice b1)
+    videoReceived: false,
+    videoPackets:  0,
+    videoFramesDecoded: 0,
+    videoPayloadType: null,
+    outboundVideoPackets: 0,
+    videoSent:     false,
+    camTrackAdded: false,
+    camError:      null,
     errors:        [],
     exitCode:      0,
 };
+
+// SDP pair actually exchanged — the artifact's offer.sdp / answer.sdp.
+window._sdpPair = { offer: null, answer: null };
+
+// Stats samples collected by the harness (per-call snapshot, not an array
+// here — the harness pushes them into chrome-stats.json).
+window._chromeStatsSamples = [];
+window._negotiatedCodecs = [];
+
+// mDNS candidates are skipped and counted, not silently dropped (slice b1
+// §四 ICE 候选过滤).  NimRTC's libjuice cannot resolve *.local hostnames.
+window._mdnsSkipped = 0;
 
 // RTCPeerConnection — answerer side (receives offer from NimRTC)
 let pc = null;
 let ws = null;
 let pendingCandidates = [];
 let audioTrack = null;
+let videoTrack = null;
 let rtpPacketsSeen = 0;
 
 function log(tag, msg) {
@@ -96,10 +119,7 @@ function reportError(code, msg) {
 // ----- WebRTC helpers -----
 
 function makePc() {
-    const config = {
-        // STUN server for ICE.
-        iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
-    };
+    const config = {};
     log("RTC", "Creating RTCPeerConnection: " + JSON.stringify(config));
     const peer = new RTCPeerConnection(config);
 
@@ -109,9 +129,7 @@ function makePc() {
             peer.iceConnectionState === "completed") {
             window._interopResults.iceConnected = true;
             setStatus("ICE Connected ✓");
-            log("ICE", "ICE Connected — starting packet verifier immediately");
-            // Start the verifier right away so we don't miss early RTP.
-            // The end-check (RESULT print) is scheduled independently.
+            log("ICE", "ICE Connected — starting verifiers immediately");
             startPacketVerifier();
             startOutboundVerifier();
             scheduleEndCheck();
@@ -137,26 +155,39 @@ function makePc() {
         }
         const candStr = event.candidate.candidate;
         if (!candStr) { log("ICE", "onicecandidate: no candidate string"); return; }
-        // Send all candidates (host, srflx, relay).  ICE agents on both sides
-        // will form candidate pairs and select the best working one.
-        // On the same Windows host with NAT, srflx candidates allow demo-p2p
-        // to receive STUN binding requests from Chrome via the NAT gateway.
+        // mDNS candidates (*.local) are unresolvable by NimRTC's libjuice —
+        // skip and count them instead of failing (slice b1 §四).
+        if (/\.local\b/i.test(candStr)) {
+            window._mdnsSkipped++;
+            log("ICE", `skip mDNS candidate (${window._mdnsSkipped}): ${candStr}`);
+            return;
+        }
         log("ICE", "candidate: " + candStr);
         sendWs({ type: "candidate", candidate: candStr });
     };
 
-    // Receive audio track from NimRTC
     peer.ontrack = (event) => {
-        log("RTP", `ontrack: ${event.track.kind} id=${event.track.id}`);
+        log("RTP", `ontrack: ${event.track.kind} id=${event.track.id} streams=${event.streams ? event.streams.length : 0}`);
         if (event.track.kind === "audio") {
             audioTrack = event.track;
-            // Attach to audio element for playback verification
             const el = document.getElementById("audioEl") ||
-                       Object.assign(document.createElement("audio"), { id: "audioEl" });
+                       Object.assign(document.createElement("audio"), {
+                           id: "audioEl", autoplay: true, muted: true,
+                       });
             el.srcObject = new MediaStream([event.track]);
-            el.autoplay = false;  // Don't play in headless; just verify frames
             document.body.appendChild(el);
-            log("RTP", "Audio track attached to element");
+            log("RTP", "Audio track attached to element (muted autoplay)");
+        } else if (event.track.kind === "video") {
+            videoTrack = event.track;
+            // The video decoder only runs when the track is consumed — attach
+            // it to a playing element so `framesDecoded` advances in headless.
+            const el = document.getElementById("videoEl") ||
+                       Object.assign(document.createElement("video"), {
+                           id: "videoEl", autoplay: true, muted: true, playsinline: true,
+                       });
+            el.srcObject = new MediaStream([event.track]);
+            document.body.appendChild(el);
+            log("RTP", "Video track attached to element");
         }
     };
 
@@ -189,10 +220,8 @@ function connectWs() {
         window._interopResults.wsConnected = true;
         setStatus("WS Connected");
         if (OFFERER) {
-            // As offerer: create offer and send it
             createAndSendOffer();
         }
-        // Otherwise: wait for offer from NimRTC
         if (!OFFERER) setStatus("Waiting for SDP offer from NimRTC…");
     };
 
@@ -210,24 +239,19 @@ function connectWs() {
 
         if (t === "offer") {
             window._interopResults.sdpOfferSeen = true;
+            window._sdpPair.offer = msg.sdp;
             log("SDP", `offer received (len=${msg.sdp.length})`);
             setStatus("Processing SDP offer…");
 
-            // Parse SDP to verify Opus payload type
-            if (msg.sdp.includes("111")) {
-                log("SDP", "Opus payload type 111 found in offer ✓");
-            } else {
-                reportError(0x20, "No Opus payload type 111 in offer SDP");
-            }
-
             try {
-                await prepareLocalAudio();
+                await prepareLocalMedia();
                 await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
                 log("SDP", "setRemoteDescription(offer) OK");
                 const answer = await pc.createAnswer();
                 await pc.setLocalDescription(answer);
                 log("SDP", "createAnswer + setLocalDescription OK");
                 log("SDP_ANSWER_FULL", pc.localDescription.sdp);
+                window._sdpPair.answer = pc.localDescription.sdp;
                 window._interopResults.sdpAnswerSent = true;
                 setStatus("SDP Answer sent, waiting for ICE…");
                 sendWs({ type: "answer", sdp: answer.sdp });
@@ -239,14 +263,10 @@ function connectWs() {
         } else if (t === "answer") {
             log("SDP", "answer received");
             log("SDP_ANSWER_FULL", msg.sdp);
-            // In OFFERER mode the engine NEVER creates an answer — it
-            // receives one from the peer.  The harness used to only
-            // mark sdpAnswerSent true when the page created an answer
-            // (i.e. when OFFERER was false), which made OFFERER runs
-            // permanently FAIL on that flag even though Chrome had
-            // successfully processed the remote answer and gone ICE
-            // Connected.  Set the flag here too so OFFERER mode lights
-            // up correctly.
+            window._sdpPair.answer = msg.sdp;
+            // In OFFERER mode the engine never creates an answer — it
+            // receives one from the peer.  Mark the flag here too so OFFERER
+            // runs light up correctly.
             window._interopResults.sdpAnswerSent = true;
             if (pc.signalingState === "have-local-offer") {
                 try {
@@ -261,11 +281,6 @@ function connectWs() {
         } else if (t === "candidate") {
             const cand = msg.candidate;
             log("ICE", `candidate: ${cand}`);
-            // Prefer sdpMid/sdpMLineIndex from the message envelope — modern
-            // Chrome (and Firefox) require both for addIceCandidate, and
-            // candidates from libjuice don't include them inline.  Fall back
-            // to parseCandidate() for legacy peers that bundle the fields
-            // into the candidate string itself.
             let sdpMid = msg.sdpMid;
             let sdpMLineIndex = (typeof msg.sdpMLineIndex === "number")
                 ? msg.sdpMLineIndex : null;
@@ -307,36 +322,54 @@ function connectWs() {
     };
 }
 
-// ----- Local audio (the Chrome -> NimRTC direction, spec V-3) -----
+// ----- Local media (the Chrome -> NimRTC direction) -----
 
-// Acquire the local microphone and attach it to the peer connection.
-//
-// The headless browser runs with --use-fake-device-for-media-stream,
-// so getUserMedia resolves with a synthetic tone -- enough to make
-// Chrome encode and send real Opus packets.  Without a track Chrome's
-// offer is recvonly, nothing is ever sent to NimRTC, and the whole
-// reverse half of the audio pipeline stays unobservable.
-//
-// When the page is not asked to send audio we keep the historical
-// behaviour: a recvonly audio transceiver, so the SDP still has a media
-// section the NimRTC parser can read.
-async function prepareLocalAudio() {
-    if (!SEND_AUDIO) {
+// Add transceivers/tracks for every media kind in `media`, so both offer and
+// answer carry m=audio + m=video.  Legacy: without sendAudio/sendVideo the
+// page keeps a recvonly transceiver (old behaviour), so the SDP still has a
+// media section for NimRTC's parser.
+async function prepareLocalMedia() {
+    const wantSendAudio = SEND_AUDIO;
+    const wantSendVideo = SEND_VIDEO;
+
+    if (HAS_AUDIO && !wantSendAudio) {
         try { pc.addTransceiver("audio", { direction: "recvonly" }); } catch (_) {}
-        return;
     }
+    if (HAS_VIDEO && !wantSendVideo) {
+        try { pc.addTransceiver("video", { direction: "recvonly" }); } catch (_) {}
+    }
+
+    if (!wantSendAudio && !wantSendVideo) return;
+
     try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const track = stream.getAudioTracks()[0];
-        if (!track) {
-            window._interopResults.micError = "getUserMedia returned no audio track";
-            reportError(0x23, window._interopResults.micError);
-            return;
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: wantSendAudio,
+            video: wantSendVideo,
+        });
+        if (wantSendAudio) {
+            const track = stream.getAudioTracks()[0];
+            if (!track) {
+                window._interopResults.micError = "getUserMedia returned no audio track";
+                reportError(0x23, window._interopResults.micError);
+            } else {
+                audioTrack = track;
+                pc.addTrack(track, stream);
+                window._interopResults.micTrackAdded = true;
+                log("MIC", `fake mic track added (id=${track.id}, label="${track.label}")`);
+            }
         }
-        audioTrack = track;
-        pc.addTrack(track, stream);
-        window._interopResults.micTrackAdded = true;
-        log("MIC", `fake mic track added (id=${track.id}, label="${track.label}")`);
+        if (wantSendVideo) {
+            const track = stream.getVideoTracks()[0];
+            if (!track) {
+                window._interopResults.camError = "getUserMedia returned no video track";
+                reportError(0x25, window._interopResults.camError);
+            } else {
+                videoTrack = track;
+                pc.addTrack(track, stream);
+                window._interopResults.camTrackAdded = true;
+                log("CAM", `fake camera track added (id=${track.id}, label="${track.label}")`);
+            }
+        }
     } catch (e) {
         window._interopResults.micError = String(e);
         reportError(0x24, "getUserMedia failed: " + e);
@@ -344,19 +377,17 @@ async function prepareLocalAudio() {
 }
 
 async function createAndSendOffer() {
-    // The offer needs a media section: Chrome's createOffer() with no
+    // The offer needs media sections: Chrome's createOffer() with no
     // transceivers/tracks returns a media-less SDP, which the NimRTC SDP
-    // parser can't extract ICE creds from.  prepareLocalAudio() adds
-    // either the fake microphone track (sendAudio=1) or a recvonly
-    // audio transceiver.
-    await prepareLocalAudio();
+    // parser can't extract ICE creds from.  prepareLocalMedia() adds the
+    // send tracks / recvonly transceivers.
+    await prepareLocalMedia();
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     log("SDP_OFFER_FULL", pc.localDescription.sdp);
     log("SDP", "Offer created, sending to server…");
-    if (offer.sdp.includes("111")) {
-        window._interopResults.sdpOfferSeen = true;  // offer includes Opus PT 111
-    }
+    window._sdpPair.offer = pc.localDescription.sdp;
+    window._interopResults.sdpOfferSeen = true;
     sendWs({ type: "offer", sdp: offer.sdp });
     setStatus("SDP Offer sent, waiting for answer…");
 }
@@ -374,7 +405,70 @@ function parseCandidate(cand) {
     return { sdpMid, sdpMLineIndex };
 }
 
-// ----- Packet-level verification via RTCRtpReceiver -----
+// ----- Per-sample stats snapshot (read by the harness) -----
+
+async function collectChromeStats() {
+    if (!pc) return null;
+    const snap = {
+        t: Date.now(),
+        connectionState: pc.connectionState,
+        iceConnectionState: pc.iceConnectionState,
+        inbound: { audio: null, video: null },
+        outbound: { audio: null, video: null },
+        codecs: [],
+    };
+    try {
+        const stats = await pc.getStats();
+        stats.forEach(r => {
+            if (r.type === "inbound-rtp") {
+                const k = r.kind === "audio" ? "audio" : "video";
+                snap.inbound[k] = {
+                    packetsReceived: r.packetsReceived || 0,
+                    framesDecoded: r.framesDecoded || 0,
+                    totalSamplesReceived: r.totalSamplesReceived || 0,
+                    bytesReceived: r.bytesReceived || 0,
+                    payloadType: r.payloadType,
+                    jitter: r.jitter || 0,
+                    lastPacketReceivedTimestamp: r.lastPacketReceivedTimestamp || null,
+                };
+                // Merge codec info into the negotiated table.
+                if (r.payloadType != null && !snap.codecs.find(c => c.payloadType === r.payloadType)) {
+                    snap.codecs.push({ payloadType: r.payloadType, kind: r.kind, mimeType: null });
+                }
+            } else if (r.type === "outbound-rtp") {
+                const k = r.kind === "audio" ? "audio" : "video";
+                snap.outbound[k] = {
+                    packetsSent: r.packetsSent || 0,
+                    bytesSent: r.bytesSent || 0,
+                    payloadType: r.payloadType,
+                };
+                if (r.payloadType != null && !snap.codecs.find(c => c.payloadType === r.payloadType)) {
+                    snap.codecs.push({ payloadType: r.payloadType, kind: r.kind, mimeType: null });
+                }
+            } else if (r.type === "codec") {
+                const existing = snap.codecs.find(c => c.payloadType === r.payloadType);
+                if (existing) existing.mimeType = r.mimeType;
+                else snap.codecs.push({ payloadType: r.payloadType, kind: r.kind, mimeType: r.mimeType });
+            }
+        });
+    } catch (e) {
+        log("RTP", "getStats error: " + e);
+    }
+    // Reconcile the mimeType column after the fact (codec reports can trail).
+    for (const c of snap.codecs) {
+        if (!c.mimeType) {
+            const cs = snap.codecs.find(x => x.payloadType === c.payloadType && x.mimeType);
+            if (cs) c.mimeType = cs.mimeType;
+        }
+    }
+    const seen = new Set();
+    window._negotiatedCodecs = snap.codecs.filter(c => { if (seen.has(c.payloadType)) return false; seen.add(c.payloadType); return true; });
+    window._chromeStatsSamples.push(snap);
+    return snap;
+}
+window._collectChromeStats = collectChromeStats;
+
+// ----- Packet-level verification via stats polling -----
 
 let verifierInterval = null;
 
@@ -383,60 +477,10 @@ function startPacketVerifier() {
     const receivers = pc.getReceivers();
     log("RTP", `getReceivers(): ${receivers.length}`);
 
-    // Try to intercept RTP packets via a RTCRtpSender with a mock transform.
-    // In headless Chrome, we can use RTCRtpScriptTransformer (Firefox also supports it).
-    // Fall back to track-level audio analysis.
-    const audioReceiver = receivers.find(r => r.track && r.track.kind === "audio");
-    if (!audioReceiver) {
-        log("RTP", "No audio receiver yet — will retry");
-        return;
-    }
-
-    log("RTP", `Audio receiver: ${audioReceiver.id}`);
-
-    // --- RTCRtpScriptTransformer approach (Chrome 94+) ---
-    if (typeof RTCRtpScriptTransformer !== "undefined") {
-        try {
-            const transformer = new RTCRtpScriptTransformer();
-            // Read incoming RTP packets
-            transformer.readable.pipeTo(new WritableStream({
-                write(packet) {
-                    rtpPacketsSeen++;
-                    window._interopResults.rtpPackets = rtpPacketsSeen;
-                    window._interopResults.audioReceived = true;
-                    // packet is an RTCEncodedAudioFrame
-                    const meta = packet.getMetadata?.() || {};
-                    log("RTP", `frame seq=${meta.encodedFrameSequencenumber || '?'} `
-                              + `pt=${meta.payloadType || '?'} `
-                              + `size=${packet.data?.byteLength || 0}`);
-                }
-            })).catch(e => log("RTP", "transformer pipe error: " + e));
-
-            // Inject transform into receiver
-            audioReceiver.transform = transformer;
-            log("RTP", "RTCRtpScriptTransformer attached ✓");
-            return;
-        } catch (e) {
-            log("RTP", "RTCRtpScriptTransformer not available: " + e);
-        }
-    }
-
-    // --- Fallback: track-level stats polling ---
-    log("RTP", "Using stats polling fallback");
     verifierInterval = setInterval(async () => {
         if (!pc) { clearInterval(verifierInterval); return; }
         try {
             const stats = await pc.getStats();
-            // Three independent signals can confirm audio is being received:
-            //   1. inbound-rtp.packetsReceived (sometimes stuck at 0 in
-            //      Chromium even when SRTP/Opus decode is OK)
-            //   2. transport.packetsReceived on the inbound DTLS transport
-            //      (always counts RTP frames post-DTLS-unprotect)
-            //   3. media-playout.totalSamplesDuration — Opus decoder has
-            //      pushed PCM samples to the audio renderer.  This is the
-            //      most reliable end-to-end audio signal.
-            let transportBytes = 0, transportPackets = 0;
-            let playoutSeconds = 0;
             stats.forEach(report => {
                 if (report.type === "inbound-rtp" && report.kind === "audio") {
                     if (report.packetsReceived > 0) {
@@ -445,61 +489,42 @@ function startPacketVerifier() {
                         window._interopResults.audioReceived = true;
                         window._interopResults.rtpPayloadType = report.payloadType;
                         window._interopResults.lastSeqNum = report.lastReceivedFrameId;
-                        log("RTP", `packetsReceived=${report.packetsReceived} `
-                                  + `payloadType=${report.payloadType} `
-                                  + `jitter=${report.jitter?.toFixed(4) || '?'}`);
                     }
-                } else if (report.type === "transport") {
-                    transportBytes = report.bytesReceived || 0;
-                    transportPackets = report.packetsReceived || 0;
-                } else if (report.type === "media-playout" && report.kind === "audio") {
-                    playoutSeconds = report.totalSamplesDuration || 0;
+                } else if (report.type === "inbound-rtp" && report.kind === "video") {
+                    if (report.packetsReceived > 0) {
+                        window._interopResults.videoPackets = report.packetsReceived;
+                        window._interopResults.videoReceived = true;
+                        window._interopResults.videoPayloadType = report.payloadType;
+                    }
+                    if (report.framesDecoded > 0) {
+                        window._interopResults.videoFramesDecoded = report.framesDecoded;
+                    }
                 }
             });
-            // Fallback positive: if the inbound RTP packets count is stuck
-            // at 0 but media-playout shows decoded PCM, declare success.
-            if (!window._interopResults.audioReceived &&
-                playoutSeconds > 0.1 && transportPackets > 10) {
-                window._interopResults.audioReceived = true;
-                window._interopResults.rtpPackets = transportPackets;
-                log("RTP", `audio detected via media-playout fallback: `
-                          + `playout=${playoutSeconds.toFixed(2)}s, `
-                          + `transport=${transportPackets} packets`);
-            }
         } catch (e) {
             log("RTP", "getStats error: " + e);
         }
     }, 200);
 }
 
-// ----- End verification -----
-
-// Poll the outbound (Chrome -> NimRTC) statistics.
-//
-// The inbound verifier above returns early when RTCRtpScriptTransformer
-// is available, so the outbound counters need a poller of their own.
-// The `outbound-rtp` report of the audio sender is the browser-side
-// proof that Chrome encoded and put Opus packets on the wire; the
-// NimRTC-side proof of the same fact is the engine's
-// `audio_frames_received` counter, which the acceptance runner reads
-// from demo-p2p's stderr.
 let outboundPollInterval = null;
 
 function startOutboundVerifier() {
-    if (!pc || !SEND_AUDIO) return;
+    if (!pc) return;
     outboundPollInterval = setInterval(async () => {
         if (!pc) { clearInterval(outboundPollInterval); return; }
         try {
             const stats = await pc.getStats();
             stats.forEach(report => {
-                if (report.type !== "outbound-rtp" || report.kind !== "audio") return;
-                const sent = report.packetsSent || 0;
-                if (sent > 0) {
-                    window._interopResults.outboundPackets = sent;
+                if (report.type !== "outbound-rtp") return;
+                if (report.kind === "audio" && report.packetsSent > 0) {
+                    window._interopResults.outboundPackets = report.packetsSent;
                     window._interopResults.audioSent = true;
+                } else if (report.kind === "video" && report.packetsSent > 0) {
+                    window._interopResults.outboundVideoPackets = report.packetsSent;
+                    window._interopResults.videoSent = true;
                 }
-                log("TX", `packetsSent=${sent} bytesSent=${report.bytesSent || 0} `
-                          + `payloadType=${report.payloadType}`);
+                log("TX", `kind=${report.kind} packetsSent=${report.packetsSent || 0} bytesSent=${report.bytesSent || 0} payloadType=${report.payloadType}`);
             });
         } catch (e) {
             log("TX", "getStats error: " + e);
@@ -517,10 +542,18 @@ function scheduleEndCheck() {
         log("RESULT", `audioReceived:  ${window._interopResults.audioReceived}`);
         log("RESULT", `rtpPackets:     ${window._interopResults.rtpPackets}`);
         log("RESULT", `rtpPayloadType: ${window._interopResults.rtpPayloadType}`);
+        log("RESULT", `videoReceived:  ${window._interopResults.videoReceived}`);
+        log("RESULT", `videoPackets:   ${window._interopResults.videoPackets}`);
+        log("RESULT", `videoFramesDecoded: ${window._interopResults.videoFramesDecoded}`);
         log("RESULT", `outboundPackets: ${window._interopResults.outboundPackets}`);
+        log("RESULT", `outboundVideoPackets: ${window._interopResults.outboundVideoPackets}`);
         log("RESULT", `audioSent:      ${window._interopResults.audioSent}`);
+        log("RESULT", `videoSent:      ${window._interopResults.videoSent}`);
         log("RESULT", `micTrackAdded:  ${window._interopResults.micTrackAdded}`);
+        log("RESULT", `camTrackAdded:  ${window._interopResults.camTrackAdded}`);
         log("RESULT", `micError:       ${window._interopResults.micError}`);
+        log("RESULT", `camError:       ${window._interopResults.camError}`);
+        log("RESULT", `mdnsSkipped:    ${window._mdnsSkipped}`);
         log("RESULT", `errors:         ${JSON.stringify(window._interopResults.errors)}`);
         log("RESULT", `exitCode:       ${window._interopResults.exitCode}`);
     }, TIMEOUT_MS);
@@ -529,7 +562,7 @@ function scheduleEndCheck() {
 // ----- Init -----
 
 window.addEventListener("load", () => {
-    log("INIT", `ROOM=${ROOM} WS=${WS_URL} OFFERER=${OFFERER}`);
+    log("INIT", `ROOM=${ROOM} WS=${WS_URL} OFFERER=${OFFERER} MEDIA=${MEDIA.join(",")} SEND_AUDIO=${SEND_AUDIO} SEND_VIDEO=${SEND_VIDEO}`);
     pc = makePc();
     window.pc = pc;  // expose for diagnostics from page.evaluate()
     connectWs();

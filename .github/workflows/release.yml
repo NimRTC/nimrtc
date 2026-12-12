@@ -80,6 +80,19 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# The preflight's release-freeze checklist reads the hardware-encode
+# evidence the `hardware.yml` workflow archives.  When the record is not
+# in the checkout (it never is -- the tag is cut on a workstation, not
+# on the GPU runner), `tools/read_hardware_evidence.py` falls back to
+# the archived run through the REST API.  That needs `actions: read`:
+# with the workflow's default token (no `actions` permission) the API
+# answers 403, `gh` reports it as "could not list the hardware runs
+# (auth or network)", and the checklist fails at the `hardware` item --
+# run 48726894511, the v1.4.1 cut, 2026-12-11.
+permissions:
+  actions: read
+  contents: read
+
 env:
   BUILD_TYPE: Release
 

@@ -72,6 +72,7 @@ endif()
 if(APPLE)
     set_source_files_properties(src/metal_renderer.cpp PROPERTIES
         COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
+
     # The frameworks are named with the *single-string* spelling
     # ("-framework QuartzCore"), not the two-item list form
     # ("-framework" "QuartzCore").
@@ -83,14 +84,24 @@ if(APPLE)
     # ("ld: library 'QuartzCore' not found") instead of the framework.
     # The single-string form keeps each framework paired with its
     # prefix, so nothing is de-duplicated away.
+    #
+    # The UI framework is the one Apple-side difference: the host
+    # surface is an `NSView*` on macOS and a `UIView*` on iOS, so the
+    # renderer imports AppKit on one and UIKit on the other
+    # (`metal_renderer.cpp`'s `NimView` alias).  `Metal`, `QuartzCore`
+    # (`CAMetalLayer`), AVFoundation and the Core* frameworks are shared.
     target_link_libraries(nimrtc_video_sink PRIVATE
         "-framework Metal"
         "-framework QuartzCore"
         "-framework AVFoundation"
         "-framework CoreMedia"
         "-framework CoreVideo"
-        "-framework Foundation"
-        "-framework AppKit")
+        "-framework Foundation")
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        target_link_libraries(nimrtc_video_sink PRIVATE "-framework UIKit")
+    else()
+        target_link_libraries(nimrtc_video_sink PRIVATE "-framework AppKit")
+    endif()
 endif()
 
 # ----------------------------------------------------------------------------

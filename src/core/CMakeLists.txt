@@ -293,6 +293,17 @@ endif()
 if(NIMRTC_MODULE_SRTP)
     target_compile_definitions(nimrtc_core_objects PRIVATE NIMRTC_HAS_SRTP=1)
 endif()
+# v1.4.x fix (iOS / Android static-library slices): the DataChannel module.
+# Its `kDefaultRegistrars[]` entry used to be unconditional; the guard
+# makes it materialise only when the module is built, so
+# `-DNIMRTC_MODULE_DATACHANNEL=OFF` does not leave the table referencing
+# a registrar nobody provides.  The module's own `NIMRTC_HAS_DATACHANNEL`
+# is PUBLIC on `nimrtc_datachannel` and therefore invisible here -- the
+# object library compiles without ever linking the module (same reason
+# every other entry above is mirrored from its `NIMRTC_MODULE_*` option).
+if(NIMRTC_MODULE_DATACHANNEL)
+    target_compile_definitions(nimrtc_core_objects PRIVATE NIMRTC_HAS_DATACHANNEL=1)
+endif()
 nimrtc_apply_options(nimrtc_core_objects)
 nimrtc_apply_options(nimrtc_registry)
 

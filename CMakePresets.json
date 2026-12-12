@@ -350,6 +350,27 @@
         "NIMRTC_UBSAN": "OFF",
         "NIMRTC_WARNINGS_AS_ERRORS": "ON"
       }
+    },
+
+    {
+      "name": "ios-arm64",
+      "displayName": "iOS (arm64, Xcode cross)",
+      "description": "Cross build for iOS arm64 (device) via the thin Xcode toolchain. macOS host only. Set NIMRTC_IOS_SDK=simulator for an Apple-silicon simulator slice.",
+      "binaryDir": "${sourceDir}/build-ios",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/ios-arm64.cmake",
+      "cacheVariables": {
+        "NIMRTC_IOS_SDK": "device",
+        "NIMRTC_IOS_DEPLOYMENT_TARGET": "16.0",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "NIMRTC_BUILD_TESTS": "OFF",
+        "NIMRTC_BUILD_EXAMPLES": "OFF",
+        "NIMRTC_MODULE_WEB_TRANSPORT": "OFF",
+        "NIMRTC_VENDORED_WEBRTC_APM": "OFF",
+        "CAN_COMPILE_SME": "FALSE",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -453,6 +474,11 @@
       "name": "android-arm64",
       "displayName": "Build: Android (arm64-v8a)",
       "configurePreset": "android-arm64"
+    },
+    {
+      "name": "ios-arm64",
+      "displayName": "Build: iOS (arm64)",
+      "configurePreset": "ios-arm64"
     }
   ],
   "testPresets": [

@@ -34,6 +34,14 @@ namespace {
 // Defaults
 // ---------------------------------------------------------------------------
 
+#if NIMRTC_USE_PORTAUDIO
+// Everything below formats a configuration for the PortAudio backend.
+// In a build without PortAudio (`NIMRTC_USE_PORTAUDIO == 0` — the iOS
+// leg, a tree whose vendored PortAudio is not populated) these
+// constants and helpers would all be unused static declarations, which
+// the project's warning set promotes to an error.  Guarding them with
+// the same switch that guards their only callers keeps the file honest
+// on both builds.
 constexpr std::uint32_t kDefaultSampleRate = 48000;
 constexpr std::uint16_t kDefaultChannels   = 1;
 constexpr std::size_t   kDefaultQuantum     = 480;   // 10 ms at 48 kHz
@@ -74,6 +82,7 @@ std::int64_t now_us() noexcept {
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+#endif  // NIMRTC_USE_PORTAUDIO
 
 #if NIMRTC_USE_PORTAUDIO
 

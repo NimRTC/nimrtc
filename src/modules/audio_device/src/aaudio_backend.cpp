@@ -36,6 +36,14 @@ namespace nimrtc::audio_device {
 
 namespace {
 
+// Everything below exists to format a configuration for the AAudio
+// backend.  On a non-Android build (the seam still compiles so the
+// registry entry exists, but every function reports "unsupported")
+// these would be unused static declarations, which the project's
+// warning set promotes to an error.  Guarding them with the same
+// switch that guards their only callers keeps both builds clean.
+#if defined(__ANDROID__)
+
 constexpr std::uint32_t kDefaultSampleRate = 48000;
 constexpr std::uint16_t kDefaultChannels = 1;
 constexpr std::size_t kDefaultQuantum = 480;   // 10 ms at 48 kHz
@@ -417,6 +425,8 @@ plugins::AudioDeviceStats AaudioSink::stats() const noexcept {
 }
 
 #endif // __ANDROID__
+
+#endif // defined(__ANDROID__) — the helpers above
 
 } // namespace
 

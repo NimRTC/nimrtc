@@ -298,6 +298,31 @@ target_link_libraries(nimrtc_engine
         nimrtc_vendor_libjuice # ICE vendor (P1)
 )
 
+# v1.4.x fix (iOS / Android static-library slices): the DataChannel module.
+#
+# `pal_default_registrars.cpp` has always carried an *unconditional*
+# `&nimrtc::datachannel::register_default_plugins` entry, but the engine
+# never linked the module.  The gap was invisible because every engine
+# test lists `nimrtc::datachannel` itself in `nimrtc_add_engine_test`
+# (tests/CMakeLists.txt), so the symbol was always present on those link
+# lines.  A host that links only `nimrtc::engine` -- a cross-built static
+# library handed to an Xcode or Gradle project, or any embedder of the
+# public API -- hit `undefined symbol: datachannel::register_default_plugins`.
+#
+# The engine reaches DataChannel only through `plugins::IDataChannel` /
+# `IDataChannelFactory` and the registry's datachannel slot (Layout
+# Invariant 4: no concrete module header), so the link is PRIVATE and
+# exists for the same two reasons as the audio_rx entry below: the
+# registrar symbol in `kDefaultRegistrars[]` must resolve, and the
+# module's static initialiser must not be dropped.
+#
+# The `NIMRTC_HAS_DATACHANNEL` mirror (src/core/CMakeLists.txt) makes the
+# table entry conditional on the module actually being built, so
+# `-DNIMRTC_MODULE_DATACHANNEL=OFF` stays a working configuration.
+if(NIMRTC_MODULE_DATACHANNEL)
+    target_link_libraries(nimrtc_engine PRIVATE nimrtc::datachannel)
+endif()
+
 if(NIMRTC_MODULE_OPUS)
     target_link_libraries(nimrtc_engine PRIVATE nimrtc::opus)
     target_compile_definitions(nimrtc_engine PUBLIC NIMRTC_HAS_OPUS=1)

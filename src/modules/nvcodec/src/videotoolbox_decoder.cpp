@@ -75,6 +75,8 @@
 
 #if defined(__APPLE__)
 
+#include <TargetConditionals.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -245,6 +247,13 @@ public:
         // says "hardware acceleration is allowed", "Require" says "and
         // fail if it is not available".  Setting only "Require" would
         // be read by some OS versions as "hardware is disabled".
+        //
+        // ## iOS has no such keys
+        //
+        // Apple gates both keys behind `#if !TARGET_OS_IPHONE` in
+        // `VTDecompressionProperties.h`: iOS decodes through the
+        // hardware block only, so the keys are not exported and an
+        // empty specification is the correct request.
         CFMutableDictionaryRef decoder_spec =
             CFDictionaryCreateMutable(kCFAllocatorDefault, 2,
                                       &kCFTypeDictionaryKeyCallBacks,
@@ -253,6 +262,7 @@ public:
             CFRelease(desc);
             return false;
         }
+#if !TARGET_OS_IPHONE
         CFDictionarySetValue(
             decoder_spec,
             kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
@@ -261,6 +271,7 @@ public:
             decoder_spec,
             kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder,
             kCFBooleanTrue);
+#endif
 
         // ---- The output callback record -------------------------------
         //

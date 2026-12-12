@@ -39,6 +39,17 @@
 
 namespace nimrtc::h264 {
 
+// MediaCodec entry points (mediacodec_encoder.cpp).  Declared at
+// namespace scope, *outside* the anonymous namespace below, so the call
+// sites resolve to the external-linkage definitions rather than to a
+// file-local name.  The symbols exist on every platform (stubs off
+// Android).
+extern bool mediacodec_h264_available() noexcept;
+extern std::unique_ptr<plugins::IVideoEncoder>
+make_mediacodec_h264_encoder(plugins::VideoCodecConfig cfg);
+extern std::unique_ptr<plugins::IVideoDecoder>
+make_mediacodec_h264_decoder(plugins::VideoCodecConfig cfg);
+
 // Forward-declare the HW backend entry points exported by each source file.
 // When the corresponding NIMRTC_PLUGINS_<NAME>_ON macro is defined, the
 // source file compiles the real implementation; otherwise the stub
@@ -417,40 +428,64 @@ plugins::VideoDecoderBackend make_vaapi_decoder_backend() {
 
 // ---------------------------------------------------------------------------
 // MediaCodec —Android. Priority 420. Android only.
+//
+// The NDK AMediaCodec backend lives in mediacodec_encoder.cpp.  The
+// symbols are exported on *every* platform (stubs off Android), so this
+// dispatch code compiles everywhere and "no MediaCodec" is an explicit
+// answer rather than a link error.
 // ---------------------------------------------------------------------------
 
-#ifdef __ANDROID__
+namespace {
+
 plugins::VideoEncoderBackend make_mediacodec_encoder_backend() {
     plugins::VideoEncoderBackend be;
     be.id             = "mediacodec_h264";
-    // NOT IMPLEMENTED — the entry exists so the seam id and the
-    // `HwBackend::MediaCodec` kind stay stable, but `available()` returns
-    // false and `create()` returns nullptr.
-    be.description    = "Android MediaCodec H.264 encoder (NOT IMPLEMENTED — create() returns nullptr)";
+    be.description    = "Android MediaCodec H.264 encoder";
     be.backend        = plugins::HwBackend::MediaCodec;
     be.priority       = 420;
     be.codec_kind     = plugins::VideoCodecKind::kH264;
     be.is_hw          = true;
-    // No encoder exists, so no GPU output surface can be produced.
     be.zero_copy_supported = false;
     be.available = [](const plugins::VideoCodecConfig&) noexcept -> bool {
-        // Android MediaCodec: check if MediaCodecList returns an H.264 encoder.
-        // TODO: implement when targeting Android.
-        return false;
+        return mediacodec_h264_available();
     };
     be.unavailable_reason = [](const plugins::VideoCodecConfig&) -> std::string {
-        return "mediacodec: the NDK MediaCodec integration is not implemented "
-               "in this tree, so the Android H.264 hardware encoder is not "
-               "available on any host";
+        return "mediacodec: no usable Android MediaCodec H.264 encoder on this "
+               "host — the NDK AMediaCodec could not create an encoder for "
+               "video/avc, or this is not an Android build";
     };
     be.create = [](plugins::VideoCodecConfig cfg)
                 -> std::unique_ptr<plugins::IVideoEncoder> {
-        (void)cfg;
-        return nullptr;   // TODO: wire Android MediaCodec when Android target
+        return make_mediacodec_h264_encoder(std::move(cfg));
     };
     return be;
 }
-#endif
+
+plugins::VideoDecoderBackend make_mediacodec_decoder_backend() {
+    plugins::VideoDecoderBackend be;
+    be.id             = "mediacodec_h264";
+    be.description    = "Android MediaCodec H.264 decoder";
+    be.backend        = plugins::HwBackend::MediaCodec;
+    be.priority       = 420;
+    be.codec_kind     = plugins::VideoCodecKind::kH264;
+    be.is_hw          = true;
+    be.zero_copy_supported = false;
+    be.available = [](const plugins::VideoCodecConfig&) noexcept -> bool {
+        return mediacodec_h264_available();
+    };
+    be.unavailable_reason = [](const plugins::VideoCodecConfig&) -> std::string {
+        return "mediacodec: no usable Android MediaCodec H.264 decoder on this "
+               "host — the NDK AMediaCodec could not create a decoder for "
+               "video/avc, or this is not an Android build";
+    };
+    be.create = [](plugins::VideoCodecConfig cfg)
+                -> std::unique_ptr<plugins::IVideoDecoder> {
+        return make_mediacodec_h264_decoder(std::move(cfg));
+    };
+    return be;
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // AMF —Windows AMD. Priority 380. available() probes AMFInit.
@@ -637,9 +672,11 @@ void register_default_video_backends() noexcept {
     reg.register_decoder(make_vaapi_decoder_backend());
 #endif
 
-#ifdef __ANDROID__
+    // MediaCodec is registered on every platform: the seam id and the
+    // HwBackend::MediaCodec kind stay stable, and the availability probe
+    // (which is a stub off Android) is what decides whether it is usable.
     reg.register_encoder(make_mediacodec_encoder_backend());
-#endif
+    reg.register_decoder(make_mediacodec_decoder_backend());
 
 #if HAS_AMF
     reg.register_encoder(make_amf_encoder_backend());

@@ -436,6 +436,49 @@ TEST(HwFactory, NvencAvailableWhenLinkPresent) {
 #endif
 
 // ---------------------------------------------------------------------------
+// MediaCodec row (Android).  The seam is registered on every platform;
+// off Android the probe is a stub that answers false, and the factory
+// hands back nothing rather than a half-built codec.
+// ---------------------------------------------------------------------------
+
+TEST(HwBackends, MediaCodecEntryExistsAndIsHonestOffAndroid) {
+    h264::register_default_video_backends();
+
+    const auto* enc = find_encoder_by_id("mediacodec_h264",
+                                        plugins::VideoCodecKind::kH264);
+    ASSERT_NE(enc, nullptr) << "the MediaCodec H.264 seam must exist on "
+                               "every platform, not only on Android";
+    EXPECT_EQ(enc->priority, 420);
+    EXPECT_EQ(enc->backend, plugins::HwBackend::MediaCodec);
+    EXPECT_TRUE(enc->is_hw);
+
+    const auto* dec = find_decoder_by_id("mediacodec_h264",
+                                        plugins::VideoCodecKind::kH264);
+    ASSERT_NE(dec, nullptr);
+
+    plugins::VideoCodecConfig cfg;
+    cfg.width = 640;
+    cfg.height = 480;
+
+#if defined(__ANDROID__)
+    // On a device the probe answers the truth about the platform codec;
+    // either way the reason must be present when it says "no".
+    if (!enc->available(cfg)) {
+        EXPECT_FALSE(enc->unavailable_reason(cfg).empty());
+    }
+#else
+    EXPECT_FALSE(enc->available(cfg));
+    EXPECT_FALSE(enc->unavailable_reason(cfg).empty());
+    ASSERT_TRUE(static_cast<bool>(enc->create));
+    EXPECT_FALSE(enc->create(cfg));
+
+    EXPECT_FALSE(dec->available(cfg));
+    ASSERT_TRUE(static_cast<bool>(dec->create));
+    EXPECT_FALSE(dec->create(cfg));
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // Stub CodecPluginAdapter roundtrip still works
 // ---------------------------------------------------------------------------
 

@@ -44,9 +44,10 @@ placeholder，没有 wasm 构建）。本片是可研：决定 wasm32 的加密�
 
 ## 设计
 
-可研文档的价值在于**诚实的阻塞记录**：主机没有 emscripten 工具链，
-硬写一个 preset 只会让别人 configure 失败。所以本片只记录决策与
-问题，等有 emcc 的主机再做 spike，并把 preset 与结果一起提交。
+可研文档的价值在于**诚实的阻塞记录**。第一次交付时主机没有
+emscripten 工具链，所以只记录了决策与问题。之后 emsdk 装好，
+spike 实际跑过：`transport` 与 `ice` 能在 wasm32 下编译，`engine` 被
+msquic/quictls 阻塞。文档随实测结果更新，preset 仍不提前提交。
 
 ## 验收标准
 
@@ -54,7 +55,8 @@ placeholder，没有 wasm 构建）。本片是可研：决定 wasm32 的加密�
    验证方式：验收脚本读文件断言。
 2. 文档明确第一个演示目标是「一页两引擎」。
    验证方式：验收脚本读文件断言。
-3. 文档如实记录阻塞：主机没有 emscripten 工具链。
+3. 文档如实记录阻塞：`engine` 不能被 msquic / quictls 编到 wasm32
+   （spike 实测；首次交付时则是主机没有 emscripten 工具链）。
    验证方式：验收脚本读文件断言。
 4. 仓库没有新增配置不了的 wasm preset。
    验证方式：验收脚本读 CMakePresets.json 断言不含名为 wasm 的 configure preset。

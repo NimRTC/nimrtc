@@ -23,11 +23,14 @@ if(NOT GTEST_FOUND)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_hw_backends — the AV1 hardware backend table (remote-desktop plan
+# test_hw_backends 鈥?the AV1 hardware backend table (remote-desktop plan
 # item B6).  The test verifies the *seam*: every row exists on every
 # platform, carries a defined priority, and reports `available() == false`
 # **with a reason** on a host that cannot use it.
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_av1_hw_backends test_hw_backends.cpp)
 
 set_target_properties(test_av1_hw_backends PROPERTIES
@@ -49,13 +52,13 @@ add_test(NAME modules_av1_tests_test_hw_backends
 set_tests_properties(modules_av1_tests_test_hw_backends PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_av1_hw_backends
+    nimrtc_gtest_discover_tests(test_av1_hw_backends
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_dav1d_software — the REAL software AV1 decoder (remote-desktop plan
+# test_dav1d_software 鈥?the REAL software AV1 decoder (remote-desktop plan
 # WP-B).  Only built when the vendored dav1d source tree is present and
 # NIMRTC_PLUGINS_DAV1D=ON; otherwise the synthetic stub stays in charge
 # and there is nothing to test here.
@@ -83,14 +86,14 @@ if(NIMRTC_PLUGINS_DAV1D AND NIMRTC_VENDORED_DAV1D AND
     set_tests_properties(modules_av1_tests_test_dav1d_software PROPERTIES TIMEOUT 60)
 
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(test_dav1d_software
+        nimrtc_gtest_discover_tests(test_dav1d_software
             PROPERTIES TIMEOUT 60
             DISCOVERY_TIMEOUT 10)
     endif()
 endif()
 
 # -----------------------------------------------------------------------------
-# test_svt_av1_roundtrip — the SVT-AV1 -> dav1d software AV1 round-trip
+# test_svt_av1_roundtrip 鈥?the SVT-AV1 -> dav1d software AV1 round-trip
 # (slice v2-svt-av1-roundtrip).
 #
 # The executable is *always* built so the default (option-OFF) build
@@ -129,7 +132,7 @@ set_tests_properties(modules_av1_tests_test_svt_av1_roundtrip
     PROPERTIES TIMEOUT 120)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_svt_av1_roundtrip
+    nimrtc_gtest_discover_tests(test_svt_av1_roundtrip
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 10)
 endif()

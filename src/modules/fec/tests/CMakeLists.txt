@@ -20,6 +20,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
+
 foreach(test_pair "test_fec_ulpfec;test_ulpfec.cpp" "test_fec_flexfec;test_flexfec.cpp" "test_fec_recovery;test_fec_recovery.cpp")
     list(GET test_pair 0 test_name)
     list(GET test_pair 1 test_source)
@@ -42,7 +45,7 @@ foreach(test_pair "test_fec_ulpfec;test_ulpfec.cpp" "test_fec_flexfec;test_flexf
                          PROPERTIES TIMEOUT 30)
 
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${test_name}
+        nimrtc_gtest_discover_tests(${test_name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()

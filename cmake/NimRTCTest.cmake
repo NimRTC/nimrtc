@@ -263,10 +263,20 @@ function(nimrtc_add_test source)
             COMMAND $<TARGET_FILE:${test_target}>)
     endif()
 
-    # gtest_discover_tests where supported
+    # gtest_discover_tests where supported.
+    # Routed through nimrtc_gtest_discover_tests (cmake/NimRTCTestLabels.cmake)
+    # so the discovered cases carry this directory's CTest label -- the label
+    # a plain gtest_discover_tests() call would not get, because those entries
+    # are registered at ctest time and never see the directory default.
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${test_target}
-            PROPERTIES TIMEOUT 30
-            DISCOVERY_TIMEOUT 60)
+        if(COMMAND nimrtc_gtest_discover_tests)
+            nimrtc_gtest_discover_tests(${test_target}
+                PROPERTIES TIMEOUT 30
+                DISCOVERY_TIMEOUT 60)
+        else()
+            gtest_discover_tests(${test_target}
+                PROPERTIES TIMEOUT 30
+                DISCOVERY_TIMEOUT 60)
+        endif()
     endif()
 endfunction()

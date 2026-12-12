@@ -23,11 +23,14 @@ if(NOT GTEST_FOUND)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_hw_backends — the H.265 hardware backend table (remote-desktop plan
+# test_hw_backends 鈥?the H.265 hardware backend table (remote-desktop plan
 # item B5).  The test verifies the *seam*: every row exists on every
 # platform, carries a defined priority, and reports `available() == false`
 # **with a reason** on a host that cannot use it.
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_h265_hw_backends test_hw_backends.cpp)
 
 set_target_properties(test_h265_hw_backends PROPERTIES
@@ -49,7 +52,7 @@ add_test(NAME modules_h265_tests_test_hw_backends
 set_tests_properties(modules_h265_tests_test_hw_backends PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_h265_hw_backends
+    nimrtc_gtest_discover_tests(test_h265_hw_backends
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()

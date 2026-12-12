@@ -1,6 +1,6 @@
 # src/sctp/tests/CMakeLists.txt
 # =============================================================================
-# SCTP seam module unit tests (Transport PAL Slice 5 — SEAM ONLY).
+# SCTP seam module unit tests (Transport PAL Slice 5 鈥?SEAM ONLY).
 #
 # Verifies the Slice 5 DoD:
 #   - Factory creates a stub ISctpSocket.
@@ -9,7 +9,7 @@
 #   - Factory id is exactly "stub" (the only SCTP backend since v1.2.0).
 #   - register_default_plugins() is idempotent (Meyers-singleton latch).
 #
-# Built via GoogleTest (FetchContent if not installed) — mirrors the
+# Built via GoogleTest (FetchContent if not installed) 鈥?mirrors the
 # layout in src/modules/datachannel/tests/CMakeLists.txt.
 # =============================================================================
 
@@ -33,6 +33,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_sctp_factory test_sctp_factory.cpp)
 
 set_target_properties(test_sctp_factory PROPERTIES
@@ -48,7 +51,7 @@ target_link_libraries(test_sctp_factory PRIVATE
     GTest::gtest)
 
 # -----------------------------------------------------------------------------
-# test_dcep — DCEP (RFC 8832) encode / decode round-trip
+# test_dcep 鈥?DCEP (RFC 8832) encode / decode round-trip
 # -----------------------------------------------------------------------------
 add_executable(test_dcep test_dcep.cpp)
 
@@ -67,17 +70,17 @@ target_link_libraries(test_dcep PRIVATE
 # Test needs the full `SctpStubFactory` definition (the public include root
 # only forward-declares it; the concrete definition lives in src/, which
 # is PRIVATE on nimrtc_sctp). Expose the private path only to the test
-# target — production code does NOT see the SctpStubFactory type.
+# target 鈥?production code does NOT see the SctpStubFactory type.
 target_include_directories(test_sctp_factory PRIVATE
     ${CMAKE_SOURCE_DIR}/src/modules/sctp/src)
 
-# NOTE: No top-level add_test() —see modules/audio3a/tests/CMakeLists.txt
+# NOTE: No top-level add_test() 鈥攕ee modules/audio3a/tests/CMakeLists.txt
 # for the rationale (CMake 4.0 multi-config conditional bug).
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_sctp_factory
+    nimrtc_gtest_discover_tests(test_sctp_factory
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_dcep
+    nimrtc_gtest_discover_tests(test_dcep
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

@@ -227,6 +227,12 @@ CONCENTRATED_SYMBOLS = {
     "rtp::SrBuilder": "rtcp_processor.cpp",
     "rtp::RrBuilder": "rtcp_processor.cpp",
     "rtp::ReportBlock": "rtcp_processor.cpp",
+    # The Sender Report itself.  It is the one piece of the RTCP
+    # vocabulary the media path touches: the RTCP processor parses it, and
+    # the timeline seam hands it over as an opaque pointer.  Registering it
+    # is what makes that handover an *exception* rather than an
+    # unregistered hole (ZD-054: it used to be in neither list).
+    "rtp::SenderReport": "rtcp_processor.cpp",
     # The RFC 3611 extended report: the blocks, the builders and the
     # parser.
     "rtp::XrBlock": "rtcp_processor.cpp",
@@ -244,13 +250,29 @@ CONCENTRATED_SYMBOLS = {
     "rtp::ntp64_from_system_clock": "rtcp_processor.cpp",
 }
 
-# One narrow exemption.  `engine_scratch.hpp` carries the receive path's
-# reusable demultiplex buffer, which must be a concrete `rtp::RtcpBlock`
-# vector (the zero-allocation hot path -- the block type is what
-# `rtp::demux_rtcp` fills).  That one member declaration may name the
-# type; every other RTCP symbol stays concentrated in `rtcp_processor.cpp`.
+# The narrow exemptions.  Each entry is (file, symbol): that one file may
+# name that one symbol, and nothing else.
+#
+# This table is the SINGLE SOURCE OF TRUTH for what the engine is allowed to
+# name outside a symbol's owner (ZD-054, decision "opt3").  The slice specs
+# that describe the guard quote *this* table instead of restating it in
+# prose -- two copies of the same list, synced by hand, is how an exception
+# ends up registered in neither (the `engine_media.cpp x rtp::SenderReport`
+# case: the spec's acceptance point listed four symbols, this table had a
+# different four, and `SenderReport` was in neither).
 CONCENTRATION_EXEMPTIONS = frozenset({
+    # `engine_scratch.hpp` carries the receive path's reusable demultiplex
+    # buffer, which must be a concrete `rtp::RtcpBlock` vector (the
+    # zero-allocation hot path -- the block type is what `rtp::demux_rtcp`
+    # fills).
     ("engine_scratch.hpp", "rtp::RtcpBlock"),
+    # `engine_media.cpp` hands the peer's Sender Report to the timeline
+    # tracker through an opaque `const void*` callback, and the callback --
+    # the only place that names the concrete type -- casts it back with
+    # `static_cast<const rtp::SenderReport*>`.  The type cannot be named
+    # anywhere else without the collaborator's header growing the concrete
+    # `rtp::` vocabulary it is deliberately free of.
+    ("engine_media.cpp", "rtp::SenderReport"),
 })
 
 # ---------------------------------------------------------------------------
@@ -497,6 +519,80 @@ def _iter_engine_sources(root: Path) -> list[Path]:
     out = [p for p in sorted(engine_root.rglob("*"))
            if p.is_file() and p.suffix in SOURCE_SUFFIXES]
     return out
+
+
+# The slice spec that describes the concentration guard.  It must not
+# restate the symbol / exemption lists -- that is how the
+# `engine_media.cpp x rtp::SenderReport` exception ended up registered in
+# neither copy (ZD-054).
+CONCENTRATION_SPEC = Path("specs/slices/v1-rtcp-processor-collaborator.md")
+
+
+def check_spec_parity(root: Path) -> list[str]:
+    """Return every exception the spec and the guard disagree on.
+
+    The guard's ``CONCENTRATION_EXEMPTIONS`` is the single source of
+    truth, and the spec is prose that references it.  This check makes a
+    *second* list loud instead of silent: any ``(file, symbol)`` pair the
+    spec spells out must be exactly one the table registers.  A spec that
+    names an exception the guard does not know about is the drift that
+    hid `rtp::SenderReport`.
+
+    The other direction is deliberately NOT checked by demanding the spec
+    name every table entry -- that would recreate the duplicate list.  It
+    is covered by ``check_stale_exemptions`` instead: an entry nothing in
+    the tree needs anymore is just as wrong as a missing one.
+
+    A missing spec is not a violation: the rule is about two lists
+    agreeing, and a repository without the spec has only one.
+    """
+    spec = root / CONCENTRATION_SPEC
+    if not spec.is_file():
+        return []
+    text = _read_text(spec)
+
+    problems: list[str] = []
+    pair_re = re.compile(r"([A-Za-z0-9_.-]+\.(?:cpp|hpp|h|cc))\s*[×x]\s*"
+                         r"(rtp::[A-Za-z0-9_]+)")
+    for m in pair_re.finditer(text):
+        pair = (m.group(1), m.group(2))
+        if pair not in CONCENTRATION_EXEMPTIONS:
+            problems.append(
+                f"{pair[0]} x {pair[1]} is named in "
+                f"{CONCENTRATION_SPEC.as_posix()} but is NOT in "
+                f"CONCENTRATION_EXEMPTIONS")
+    return problems
+
+
+def check_stale_exemptions(root: Path) -> list[str]:
+    """Return every exemption the tree no longer needs.
+
+    An exemption is a hole in a guard.  A hole nothing uses is worse than
+    no hole: it silently permits a future use nobody reviewed.  So each
+    ``(file, symbol)`` in the table must still be *needed* -- with that one
+    entry ignored, the tree must produce exactly a violation for it.
+    """
+    engine_root = root / ENGINE_DIR
+    if not engine_root.is_dir():
+        return []
+
+    needed: set[tuple[str, str]] = set()
+    for path in _iter_engine_sources(root):
+        name = path.name
+        for lineno, line in enumerate(
+                _strip_comments_and_strings(_read_text(path)), 1):
+            for symbol, allowed in CONCENTRATED_SYMBOLS.items():
+                if name == allowed:
+                    continue
+                if re.search(r"\b" + re.escape(symbol) + r"\b", line):
+                    if (name, symbol) in CONCENTRATION_EXEMPTIONS:
+                        needed.add((name, symbol))
+
+    return [
+        f"{filename} x {symbol} is exempted but nothing in the tree needs it "
+        f"-- remove it from CONCENTRATION_EXEMPTIONS"
+        for filename, symbol in sorted(CONCENTRATION_EXEMPTIONS - needed)
+    ]
 
 
 def classify(module: str) -> str:
@@ -835,6 +931,30 @@ def report_state_header(root: Path, lines: int, budget: int,
     return 0
 
 
+def report_exemption_hygiene(root: Path, spec_problems: list[str],
+                             stale: list[str], verbose: bool) -> int:
+    """Report the exception-table hygiene violations (ZD-054)."""
+    if spec_problems or stale:
+        print("The concentration exception table drifted.\n", file=sys.stderr)
+        for p in spec_problems + stale:
+            print(f"  {p}", file=sys.stderr)
+        print(
+            "\nCONCENTRATION_EXEMPTIONS in tools/check_engine_layering.py is "
+            "the single source of\ntruth for what the engine may name outside "
+            "a symbol's owner.  A second copy of\nthat list (in a spec, in "
+            "prose) drifts from it, and the drift is invisible until\nsomeone "
+            "reads both.  An unused entry is a hole in the guard nobody "
+            "reviewed.\nSee docs/zelto-defects-index.md (ZD-054).",
+            file=sys.stderr,
+        )
+        return 1
+
+    if verbose:
+        print("Concentration exception hygiene: OK "
+              "(the spec adds no second list; every exemption is still needed)")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Self-test
 # ---------------------------------------------------------------------------
@@ -1048,6 +1168,81 @@ def self_test(root: Path) -> int:
         "a comment naming the XR builder",
         "engine_media.cpp",
         "/* rtp::build_xr was here once */\n", False)
+
+    # The Sender Report exception (ZD-054): the media path hands it over as
+    # an opaque pointer and casts it back, so it may name the type -- but
+    # only there.
+    check_concentration_case(
+        "the media path names the Sender Report it hands over",
+        "engine_media.cpp",
+        "*static_cast<const rtp::SenderReport*>(sr), recv_us);\n", False)
+    check_concentration_case(
+        "the Sender Report exemption does not leak to another file",
+        "engine_timeline.cpp",
+        "rtp::SenderReport sr{};\n", True)
+
+    # ---- Exception-table hygiene (ZD-054) --------------------------------
+    #
+    # The spec must not carry a second copy of the exception list, and the
+    # table must not carry a hole nothing needs.
+    def check_parity_case(name: str, spec_text: str | None,
+                          expect_problem: bool) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            if spec_text is not None:
+                _write(tmp_root / CONCENTRATION_SPEC, spec_text)
+            problems = check_spec_parity(tmp_root)
+            got = bool(problems)
+            if got != expect_problem:
+                failures.append(
+                    f"{name}: parity -> {'drift' if got else 'ok'}, "
+                    f"expected {'drift' if expect_problem else 'ok'}")
+
+    # A spec that just references the table is fine.
+    check_parity_case(
+        "a spec that references the table", "见 CONCENTRATION_EXEMPTIONS。", False)
+    # A spec that restates a registered exception is fine.
+    check_parity_case(
+        "a spec naming a registered exception",
+        "engine_scratch.hpp × rtp::RtcpBlock 是唯一的例外。", False)
+    # A spec that invents one is the drift that hid SenderReport.
+    check_parity_case(
+        "a spec naming an unregistered exception",
+        "engine_media.cpp × rtp::Ntp64 是例外。", True)
+    # No spec at all: nothing to disagree with.
+    check_parity_case("no spec", None, False)
+
+    def check_stale_case(name: str, files: dict[str, str],
+                         expect_stale: set[tuple[str, str]]) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            for filename, body in files.items():
+                _write(tmp_root / ENGINE_DIR / "src" / filename, body)
+            stale = check_stale_exemptions(tmp_root)
+            # 判据是全表对全树：合成树里没出现的例外当然算「没人用」，
+            # 所以这里比对的是**具体哪几条**，不是「有没有」。
+            got = {
+                (m.group(1), m.group(2))
+                for m in (re.match(r"(\S+) x (\S+) is exempted", s) for s in stale)
+                if m
+            }
+            if got != expect_stale:
+                failures.append(
+                    f"{name}: stale -> {sorted(got)}, "
+                    f"expected {sorted(expect_stale)}")
+
+    # The tree uses the Sender Report exemption -> that one is not stale,
+    # and the scratch one (absent from this synthetic tree) is.
+    check_stale_case(
+        "a needed exemption is not stale",
+        {"engine_media.cpp": "rtp::SenderReport sr{};\n"},
+        {("engine_scratch.hpp", "rtp::RtcpBlock")})
+    # Nothing names the symbol anymore -> the hole must be removed.
+    check_stale_case(
+        "an unused exemption is stale",
+        {"engine_media.cpp": "int b;\n"},
+        {("engine_scratch.hpp", "rtp::RtcpBlock"),
+         ("engine_media.cpp", "rtp::SenderReport")})
 
     # ---- The TransportManager concentration rule -------------------------
     def check_transport_case(name: str, filename: str, body: str,
@@ -1329,6 +1524,10 @@ def main(argv: list[str] | None = None) -> int:
     rc |= report_state_header(root, lines, budget, args.verbose)
     rc |= report_transport_concentration(
         root, check_transport_concentration(root), args.verbose)
+    # The exception table must not drift from the spec that describes it,
+    # and must not carry holes nothing needs (ZD-054).
+    rc |= report_exemption_hygiene(
+        root, check_spec_parity(root), check_stale_exemptions(root), args.verbose)
     return rc
 
 

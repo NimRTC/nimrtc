@@ -29,6 +29,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_ice_test test_ice.cpp)
 add_executable(test_ice_log_volume_test test_ice_log_volume.cpp)
 add_executable(test_consent_freshness_test test_consent_freshness.cpp)
@@ -189,40 +192,40 @@ target_include_directories(test_tcp_framing_test PRIVATE
 target_include_directories(test_tcp_stun_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 
-# NOTE: No top-level add_test() —see modules/audio3a/tests/CMakeLists.txt
+# NOTE: No top-level add_test() 鈥攕ee modules/audio3a/tests/CMakeLists.txt
 # for the rationale (CMake 4.0 multi-config conditional bug).
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_ice_test
+    nimrtc_gtest_discover_tests(test_ice_test
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_ice_log_volume_test
+    nimrtc_gtest_discover_tests(test_ice_log_volume_test
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_consent_freshness_test
+    nimrtc_gtest_discover_tests(test_consent_freshness_test
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_ice_restart_test
+    nimrtc_gtest_discover_tests(test_ice_restart_test
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_turn_relay_test
+    nimrtc_gtest_discover_tests(test_turn_relay_test
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_turn_tls_test
+    nimrtc_gtest_discover_tests(test_turn_tls_test
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_ice_diagnostics_test
+    nimrtc_gtest_discover_tests(test_ice_diagnostics_test
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_tcp_candidate_test
+    nimrtc_gtest_discover_tests(test_tcp_candidate_test
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_tcp_framing_test
+    nimrtc_gtest_discover_tests(test_tcp_framing_test
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_tcp_stun_test
+    nimrtc_gtest_discover_tests(test_tcp_stun_test
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_ice_tcp_test
+    nimrtc_gtest_discover_tests(test_ice_tcp_test
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 60)
 endif()

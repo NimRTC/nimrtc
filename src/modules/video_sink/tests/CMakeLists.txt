@@ -3,6 +3,9 @@
 # Headless / pinned sink tests (no network, no codec) + the presentation
 # renderer tests (remote-desktop plan E2 / E3 / E4 / E7 / E8).
 # ----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_video_sink test_video_sink.cpp)
 target_link_libraries(test_video_sink PRIVATE
     nimrtc::video_sink
@@ -24,7 +27,7 @@ add_test(NAME test_video_sink
     COMMAND $<TARGET_FILE:test_video_sink>)
 set_tests_properties(test_video_sink PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_sink
+    nimrtc_gtest_discover_tests(test_video_sink
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -55,7 +58,7 @@ add_test(NAME test_d3d11_renderer
     COMMAND $<TARGET_FILE:test_d3d11_renderer>)
 set_tests_properties(test_d3d11_renderer PROPERTIES TIMEOUT 60)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_d3d11_renderer
+    nimrtc_gtest_discover_tests(test_d3d11_renderer
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -84,7 +87,7 @@ add_test(NAME test_presenter_core
     COMMAND $<TARGET_FILE:test_presenter_core>)
 set_tests_properties(test_presenter_core PROPERTIES TIMEOUT 60)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_presenter_core
+    nimrtc_gtest_discover_tests(test_presenter_core
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -109,7 +112,7 @@ add_test(NAME test_scale_to_fit
     COMMAND $<TARGET_FILE:test_scale_to_fit>)
 set_tests_properties(test_scale_to_fit PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_scale_to_fit
+    nimrtc_gtest_discover_tests(test_scale_to_fit
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -135,7 +138,7 @@ add_test(NAME test_video_sync
     COMMAND $<TARGET_FILE:test_video_sync>)
 set_tests_properties(test_video_sync PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_sync
+    nimrtc_gtest_discover_tests(test_video_sync
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()

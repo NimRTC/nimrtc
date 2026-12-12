@@ -1,4 +1,7 @@
 # modules/video_source/tests/CMakeLists.txt
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_video_source
     test_video_source.cpp
     )

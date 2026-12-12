@@ -21,6 +21,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_video_pipeline test_video_pipeline.cpp)
 
 set_target_properties(test_video_pipeline PROPERTIES
@@ -44,7 +47,7 @@ set_tests_properties(modules_video_pipeline_tests_test_video_pipeline
                      PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_pipeline
+    nimrtc_gtest_discover_tests(test_video_pipeline
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -77,7 +80,7 @@ set_tests_properties(modules_video_pipeline_tests_test_video_pipeline_incrementa
                      PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_pipeline_incremental
+    nimrtc_gtest_discover_tests(test_video_pipeline_incremental
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -107,7 +110,7 @@ set_tests_properties(modules_video_pipeline_tests_test_video_pipeline_roi
                      PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_pipeline_roi
+    nimrtc_gtest_discover_tests(test_video_pipeline_roi
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -118,7 +121,7 @@ endif()
 # The `rtx` module's own tests cover the *format* (the two-octet OSN
 # header, the `apt=` parameter).  These cover the part the format cannot
 # reach: that the receiver restores the original sequence number and that
-# the restored payload lands in the **right frame** — the v1.3 plan's
+# the restored payload lands in the **right frame** 鈥?the v1.3 plan's
 # definition of done for Q3.
 # -----------------------------------------------------------------------------
 add_executable(test_video_pipeline_rtx test_video_pipeline_rtx.cpp)
@@ -145,7 +148,7 @@ set_tests_properties(modules_video_pipeline_tests_test_video_pipeline_rtx
                      PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_pipeline_rtx
+    nimrtc_gtest_discover_tests(test_video_pipeline_rtx
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()

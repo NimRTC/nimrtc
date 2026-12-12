@@ -1,21 +1,24 @@
-# tests/CMakeLists.txt — top-level cross-module integration tests
+# tests/CMakeLists.txt 鈥?top-level cross-module integration tests
 # ----------------------------------------------------------------------------
 # Tests that span multiple modules (e.g. RTP+JB+SDP end-to-end) live here.
 # Single-module tests live inside each module's `tests/` directory.
 # ----------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------
-# v1.0.0-alpha.1 DoD §12.3.1 gate #6 — core API stability framework tests.
+# v1.0.0-alpha.1 DoD 搂12.3.1 gate #6 鈥?core API stability framework tests.
 #
 # Two GoogleTest executables:
 #   - test_api_version:        macro framework smoke test (7/7 cases).
-#   - test_api_classification: per-header ≥1 STABLE/UNSTABLE marker check
+#   - test_api_classification: per-header 鈮? STABLE/UNSTABLE marker check
 #                              + baseline header-count check (89 files).
 #
 # Both tests link only `nimrtc::core` + GTest.  The classification test
 # also receives NIMRTC_SOURCE_ROOT via target_compile_definitions so it
 # can walk the source tree at runtime (see test_api_classification.cpp).
 # ----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 function(nimrtc_add_core_api_test name source)
     # Extra sources (headers) may be listed after the translation unit.
     # Listing the generated expectation header here keeps it visible in
@@ -39,7 +42,7 @@ function(nimrtc_add_core_api_test name source)
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -50,7 +53,7 @@ nimrtc_add_core_api_test(test_api_version        test_api_version.cpp
 nimrtc_add_core_api_test(test_api_classification test_api_classification.cpp)
 
 # ----------------------------------------------------------------------------
-# v1.2.0 (plan Track S / S1, design plan DS-1) — the core statistics
+# v1.2.0 (plan Track S / S1, design plan DS-1) 鈥?the core statistics
 # registry.
 #
 # The registry is a `src/core/` type (Layout Invariant 1: core is the
@@ -63,7 +66,7 @@ nimrtc_add_core_api_test(test_api_classification test_api_classification.cpp)
 nimrtc_add_core_api_test(test_core_stats_registry test_core_stats_registry.cpp)
 
 # ----------------------------------------------------------------------------
-# Architecture-remediation Phase 0.2 — registry consistency guard.
+# Architecture-remediation Phase 0.2 鈥?registry consistency guard.
 #
 # Pins the contract that the `StackConfig` defaults match the ids the
 # modules actually register, that every resolvable registry slot is
@@ -71,10 +74,10 @@ nimrtc_add_core_api_test(test_core_stats_registry test_core_stats_registry.cpp)
 # that carried it, and that a failed factory lookup yields a nullptr
 # rather than a half-built stack.
 #
-# See `docs/plan/architecture-remediation-plan.md` §0.2 (defects A1, A2,
+# See `docs/plan/architecture-remediation-plan.md` 搂0.2 (defects A1, A2,
 # A3, A11) and the file header of `test_registry_contract.cpp`.
 #
-# This test is deliberately RED on the unfixed tree — that is what makes
+# This test is deliberately RED on the unfixed tree 鈥?that is what makes
 # it a guard rather than a passing decoration.
 #
 # NOTE: the target is created further down, right after
@@ -84,8 +87,8 @@ nimrtc_add_core_api_test(test_core_stats_registry test_core_stats_registry.cpp)
 # ----------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------
-# v0.14.0 alpha.2 — WebTransport seam compile-only test
-# (`docs/plan/v0.14-plan.md` §3.1 Gate #2 + `docs/adr/ADR-014`).
+# v0.14.0 alpha.2 鈥?WebTransport seam compile-only test
+# (`docs/plan/v0.14-plan.md` 搂3.1 Gate #2 + `docs/adr/ADR-014`).
 #
 # The seam is pure-virtual + vendor-agnostic; this test only needs
 # `nimrtc::core` + the new seam headers (no msquic link).  The test
@@ -93,7 +96,7 @@ nimrtc_add_core_api_test(test_core_stats_registry test_core_stats_registry.cpp)
 #   - Every interface (`IWebTransportSession` / `IBidirectionalStream` /
 #     `IUnidirectionalStream` / `DatagramFacade`) is well-formed and
 #     its `static_assert`s fire at compile time.
-#   - The `WebTransportConfig` defaults match the v1.0-plan.md §10.4
+#   - The `WebTransportConfig` defaults match the v1.0-plan.md 搂10.4
 #     contract (RFC 9000 / RFC 9221).
 #   - The `WebTransportState` enum values round-trip.
 #
@@ -119,7 +122,7 @@ function(nimrtc_add_web_transport_seam_test name source)
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -129,14 +132,14 @@ nimrtc_add_web_transport_seam_test(test_web_transport_seam
                                     test_web_transport_seam.cpp)
 
 # ----------------------------------------------------------------------------
-# v0.14.0-beta.1 (DC-1 land) — WebTransportDataChannel unit test.
+# v0.14.0-beta.1 (DC-1 land) 鈥?WebTransportDataChannel unit test.
 #
 # The test drives the `WebTransportDataChannel` against a
 # `MockWebTransportSession` (no msquic dependency at the test TU;
 # the `nimrtc_web_transport` library is linked PRIVATE so the test
 # does not need to know about msquic headers).
 #
-# What this test verifies (per v1.0-plan.md §12.3.3 Gate #2):
+# What this test verifies (per v1.0-plan.md 搂12.3.3 Gate #2):
 #   - `WebTransportDataChannelFactory` is registered with
 #     `core::PluginRegistry` under id `"web_transport"`.
 #   - The factory produces a channel that implements
@@ -174,7 +177,7 @@ function(nimrtc_add_web_transport_dc_test name source)
     # (0xc0000135) on Windows.
     nimrtc_copy_msquic_dll(${name})
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60
             DISCOVERY_MODE PRE_TEST)
@@ -224,7 +227,7 @@ function(nimrtc_add_audio_seam_test name source)
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -236,13 +239,13 @@ nimrtc_add_audio_seam_test(test_audio_seams test_audio_seams.cpp)
 # was drafted for v0.14.0-beta.1 (DC-1 land, Gate #2), but the bundled
 # msquic v2.x header surface (QUIC_API_TABLE) lacks the symbols the full
 # loopback test depends on (e.g. ConnectionAccept, QUIC_LISTENER_EVENT_LISTENING,
-# QUIC_PARAM_LEVEL_LISTENER) — those landed in a later msquic API rev.
+# QUIC_PARAM_LEVEL_LISTENER) 鈥?those landed in a later msquic API rev.
 # The current test uses a MockWebTransportSession to verify the factory
 # registration + public interface. A real-loopback msquic test (8 subtests)
 # is deferred to the msquic upgrade in v1.x.
 
 # ----------------------------------------------------------------------------
-# v0.14.0-beta.1 (DC-1 land) — WebTransportMsQuicSessionFactory smoke test.
+# v0.14.0-beta.1 (DC-1 land) 鈥?WebTransportMsQuicSessionFactory smoke test.
 #
 # Verifies the v0.14.0-beta.1 WebTransport/QUIC public factory seam:
 #   1. Factory `id()` returns "msquic" and is registered with the
@@ -254,7 +257,7 @@ nimrtc_add_audio_seam_test(test_audio_seams test_audio_seams.cpp)
 #   5. list_web_transports() contains "msquic".
 #
 # The test uses ONLY the public factory seam (IWebTransportSessionFactory +
-# IWebTransportSession) with a MockWebTransportSession — no direct .cpp include,
+# IWebTransportSession) with a MockWebTransportSession 鈥?no direct .cpp include,
 # no LoopbackMsQuicPeer, no Schannel cert provisioning.  Full QUIC loopback
 # handshake validation is exercised end-to-end by the Chrome e2e Case E
 # harness (interop/chrome/test_chrome_datachannel.html).
@@ -295,7 +298,7 @@ function(nimrtc_add_web_transport_msquic_test name source)
     # (0xc0000135) on Windows.
     nimrtc_copy_msquic_dll(${name})
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 60
             DISCOVERY_TIMEOUT 60
             DISCOVERY_MODE PRE_TEST)
@@ -306,7 +309,7 @@ nimrtc_add_web_transport_msquic_test(test_web_transport_msquic
                                     test_web_transport_msquic.cpp)
 
 # ----------------------------------------------------------------------------
-# v0.14.0-beta.2 (Case E / WT-SEVER) — WebTransport server seam test.
+# v0.14.0-beta.2 (Case E / WT-SEVER) 鈥?WebTransport server seam test.
 #
 # Drives the msquic-backed IWebTransportServer through its public surface:
 #   - factory produces a non-null server
@@ -321,7 +324,7 @@ nimrtc_add_web_transport_msquic_test(test_web_transport_msquic
 # Compile-time assertions verify IWebTransportServer is abstract and
 # create_msquic_webtransport_server has the correct return type.
 #
-# Note: this test does NOT connect a real Chrome client — that is
+# Note: this test does NOT connect a real Chrome client 鈥?that is
 # covered by tests/chrome_interop_harness/run_webtransport_harness.py.
 # ----------------------------------------------------------------------------
 nimrtc_add_web_transport_msquic_test(test_web_transport_server_seam
@@ -335,7 +338,7 @@ nimrtc_add_web_transport_msquic_test(test_web_transport_server_seam
 # NOTE: We bypass CMake 4.0's broken CTEST_CONFIGURATION_TYPE conditional in
 # CTestTestfile.cmake (which marks non-GTest tests as NOT_AVAILABLE under
 # multi-config generators) by hardcoding the Debug/<exe> path here. A
-# Release-config build would need a second add_test line — multi-config
+# Release-config build would need a second add_test line 鈥?multi-config
 # support for non-GTest tests is a known limitation.
 function(add_e2e_test name source)
     add_executable(${name} ${source})
@@ -378,7 +381,7 @@ add_e2e_test(test_error_matrix  test_error_matrix.cpp)
 
 # ----------------------------------------------------------------------------
 # SRTP unit tests (libsrtp2 AES-CM encrypt/decrypt/replay/auth).
-# Requires libsrtp2 vendored — guarded by NIMRTC_USE_LIBSRTP definition.
+# Requires libsrtp2 vendored 鈥?guarded by NIMRTC_USE_LIBSRTP definition.
 # ----------------------------------------------------------------------------
 function(add_srtp_test name source)
     add_executable(${name} ${source})
@@ -446,7 +449,7 @@ add_dtls_handshake_test(test_dtls_handshake_e2e test_dtls_handshake_e2e.cpp)
 add_dtls_handshake_test(test_dtls_app_data_loopback test_dtls_app_data_loopback.cpp)
 
 # ----------------------------------------------------------------------------
-# ADR-013 (v0.12.0) — GMSSL TLCP DTLS 1.2 handshake round-trip test.
+# ADR-013 (v0.12.0) 鈥?GMSSL TLCP DTLS 1.2 handshake round-trip test.
 #
 # OH-DOD-4 gate: verifies DtlsSessionGmSSL completes a full TLCP
 # (GM/T 0044) handshake in-process, exports symmetric SRTP keying material,
@@ -492,7 +495,7 @@ endif()
 # both calling pump_handshake()).  Runs for ~3.6 s (drives two retransmit
 # cycles: 1 s initial timer, then 2 s after the first retransmit).
 #
-# Timeout bumped to 30 s — the test itself is ~4 s, leaving headroom for
+# Timeout bumped to 30 s 鈥?the test itself is ~4 s, leaving headroom for
 # cold-start cert path resolution on Windows where NimRTC's wolfSSL
 # cert fallback chain walks `certs/`, `tests/wolfssl_dtls/certs/`, etc.
 # ----------------------------------------------------------------------------
@@ -526,11 +529,11 @@ set_tests_properties(test_dtls_pump_reentrancy
 #        Same as B, plus SRTP protect/unprotect round-trip with one RTP packet.
 #        Proves DTLS-SRTP key derivation + SRTP encrypt/decrypt work through ARQ.
 #   D. test_rtp_srtp_arq_e2e
-#        Full pipeline: 10-packet burst A→B + 5-packet burst B→A.
+#        Full pipeline: 10-packet burst A鈫払 + 5-packet burst B鈫扐.
 #        Proves bidirectional media delivery + ARQ stats + SRTP stats.
 #
 # All four tests are standalone (custom main(), no GoogleTest).  They use
-# raw Winsock/POSIX sockets only — no ICE, no STUN, no libjuice.
+# raw Winsock/POSIX sockets only 鈥?no ICE, no STUN, no libjuice.
 # ----------------------------------------------------------------------------
 function(add_arq_e2e_test name source)
     add_executable(${name} ${source})
@@ -597,7 +600,7 @@ nimrtc_copy_wolfssl_certs(test_dtls_replay_chrome_hello)
 set_tests_properties(test_rtp_srtp_arq_e2e PROPERTIES TIMEOUT 60)
 
 # ----------------------------------------------------------------------------
-# Cross-module DTLS↔SRTP timing integration test.
+# Cross-module DTLS鈫擲RTP timing integration test.
 # Two engines run on loopback, ICE+DTLS handshake; verifies that after
 # DTLS Connected, the engine's maybe_install_srtp_keys() flips
 # srtp_installed_ to true.
@@ -611,7 +614,7 @@ function(add_dtls_srtp_test name source)
         nimrtc::engine
         nimrtc::srtp
         nimrtc::dtls
-        # PAL Slice 2 (v0.10.2) — see nimrtc_add_engine_video_test above
+        # PAL Slice 2 (v0.10.2) 鈥?see nimrtc_add_engine_video_test above
         # for the rationale. Linking nimrtc::engine pulls in the
         # unified kDefaultRegistrars[] table which references
         # `nimrtc::datachannel::register_default_plugins`.
@@ -637,7 +640,7 @@ if(TARGET nimrtc::engine AND TARGET nimrtc::vendor::libsrtp)
 endif()
 
 # ----------------------------------------------------------------------------
-# BCrypt AES-128-GCM round-trip test — verifies what tag length and shape
+# BCrypt AES-128-GCM round-trip test 鈥?verifies what tag length and shape
 # BCrypt actually produces/consumes so we can match the NimRTC seal/open
 # paths exactly.
 # ----------------------------------------------------------------------------
@@ -674,7 +677,7 @@ nimrtc_copy_wolfssl_certs(test_dtls_inproc)
 # Verifies nimrtc::dtls::tls12_prf against an independent Python reference
 # (see build/gen_kat.py).  Now backed by wolfSSL HMAC-SHA-256
 # (see src/modules/dtls/src/dtls_prf.cpp) instead of BCrypt, so the test
-# runs identically on Windows / Linux / macOS — no `#ifdef _WIN32` gate.
+# runs identically on Windows / Linux / macOS 鈥?no `#ifdef _WIN32` gate.
 # ----------------------------------------------------------------------------
 function(add_dtls_prf_kat_test name source)
     add_executable(${name} ${source})
@@ -699,7 +702,7 @@ endfunction()
 add_dtls_prf_kat_test(test_dtls_prf_kat test_dtls_prf_kat.cpp)
 
 # ----------------------------------------------------------------------------
-# X25519 (RFC 7748) ECDH agreement test — drives BCrypt X25519 directly to
+# X25519 (RFC 7748) ECDH agreement test 鈥?drives BCrypt X25519 directly to
 # verify NimRTC's ECDH branch in derive_pre_master_secret.  This is the
 # regression test for Step A of the Chrome x25519 negotiation roadmap.
 # Only depends on the system BCrypt (no DTLS lib needed).
@@ -747,7 +750,7 @@ function(nimrtc_add_engine_test name source)
     target_link_libraries(${name} PRIVATE
         nimrtc::engine
         # R2.5: link every concrete module that has a register_default_plugins()
-        # so the engine's open() → register_all_default_plugins() chain resolves.
+        # so the engine's open() 鈫?register_all_default_plugins() chain resolves.
         nimrtc::ice
         nimrtc::rtp
         nimrtc::sdp
@@ -763,17 +766,17 @@ function(nimrtc_add_engine_test name source)
         nimrtc::sctp
         nimrtc::raw_udp
         nimrtc::transport
-        # TPAL-5 (v0.11.0): DataChannel plugin seam — links the
+        # TPAL-5 (v0.11.0): DataChannel plugin seam 鈥?links the
         # datachannel module's `register_default_plugins()` symbol
         # referenced by the PAL Slice 2 kDefaultRegistrars[] table.
         # P1: the symbol is a no-op stub; P2: Subagent A wires it to
         # register `SctpDataChannelFactory`.  Linking here keeps the
-        # Slice 2 table additive — no future PR is required for tests.
+        # Slice 2 table additive 鈥?no future PR is required for tests.
         nimrtc::datachannel
-        # v1.2.0 M1 (F2): the network-feedback collector module — its
+        # v1.2.0 M1 (F2): the network-feedback collector module 鈥?its
         # register_default_plugins() symbol is referenced by the PAL
         # Slice 2 kDefaultRegistrars[] table, so the engine's
-        # open() → register_all_default_plugins() chain resolves.
+        # open() 鈫?register_all_default_plugins() chain resolves.
         nimrtc::net_feedback
         # v0.14.0 alpha.2 (ADR-014): the WebTransport / QUIC seam. The
         # engine test exercises the typed `register_web_transport()` /
@@ -784,9 +787,9 @@ function(nimrtc_add_engine_test name source)
         # (P1 hardening, 2026-11-09).
         nimrtc::web_transport
         # v1.2.0 (session capability plan N1 / T1): the session-model
-        # module — its register_default_plugins() symbol populates the
+        # module 鈥?its register_default_plugins() symbol populates the
         # registry's session slot, so the engine's
-        # open() → register_all_default_plugins() chain resolves.
+        # open() 鈫?register_all_default_plugins() chain resolves.
         nimrtc::session
         GTest::gtest_main)
     target_include_directories(${name} PRIVATE
@@ -812,14 +815,14 @@ function(nimrtc_add_engine_test name source)
     if(COMMAND gtest_discover_tests)
         # The macro links nimrtc::web_transport (via the unified
         # kDefaultRegistrars[] table), and web_transport links the msquic
-        # SHARED library — so every engine-test executable imports
+        # SHARED library 鈥?so every engine-test executable imports
         # msquic.dll and must have it co-located before it can run.  A
         # build-time discovery probe would run *before* the POST_BUILD
         # msquic copy below lands, so discovery defers to ctest-time
         # (PRE_TEST): in a fresh build tree the exe is DLL-less until the
         # copy completes, and the probe would fail with STATUS_DLL_NOT_FOUND
         # (0xc0000135).  See cmake/NimRTCTest.cmake for the rationale.
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 90
             DISCOVERY_TIMEOUT 60
             DISCOVERY_MODE PRE_TEST)
@@ -861,7 +864,7 @@ function(nimrtc_add_plugin_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -871,7 +874,7 @@ endfunction()
 nimrtc_add_plugin_test(test_video_plugin_interfaces test_video_plugin_interfaces.cpp)
 
 # ----------------------------------------------------------------------------
-# v1.1 Q3 — closed video feedback loop.
+# v1.1 Q3 鈥?closed video feedback loop.
 #
 # Spans three modules:
 #   - nimrtc::video_pipeline       : receiver loss detection + sender cache
@@ -909,7 +912,7 @@ function(nimrtc_add_video_feedback_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -954,7 +957,7 @@ function(nimrtc_add_video_plugin_adapter_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -1008,17 +1011,17 @@ function(nimrtc_add_engine_video_test name source)
         # STATUS_DLL_NOT_FOUND (0xc0000135) on Windows when the test
         # links a module with a runtime DLL (msquic).
         if(ARGC GREATER 2 AND NOT "${ARGV2}" STREQUAL "")
-            gtest_discover_tests(${name}
+            nimrtc_gtest_discover_tests(${name}
                 PROPERTIES TIMEOUT 30
                 DISCOVERY_TIMEOUT 60
                 DISCOVERY_MODE ${ARGV2})
         else()
-            gtest_discover_tests(${name}
+            nimrtc_gtest_discover_tests(${name}
                 PROPERTIES TIMEOUT 30
                 DISCOVERY_TIMEOUT 60)
         endif()
     endif()
-    # Links nimrtc::engine → nimrtc::dtls; the wolfSSL backend resolves
+    # Links nimrtc::engine 鈫?nimrtc::dtls; the wolfSSL backend resolves
     # its certificate from disk at DTLS-session setup time.
     nimrtc_copy_wolfssl_certs(${name})
 endfunction()
@@ -1033,7 +1036,7 @@ nimrtc_add_engine_video_test(test_engine_video_plugins
 endif()
 
 # ----------------------------------------------------------------------------
-# Remote-desktop plan A10 / A11 — the capture -> engine pump.
+# Remote-desktop plan A10 / A11 鈥?the capture -> engine pump.
 #
 # The test drives `tick()` and never `send_video()`, and asserts that the
 # encoder was only ever touched from the engine's tick thread.  It needs
@@ -1051,12 +1054,12 @@ target_link_libraries(test_engine_capture_pump PRIVATE nimrtc::video_capture)
 # The engine links the WebTransport / QUIC seam, so the test binary needs
 # msquic.dll next to it on Windows.  The POST_BUILD copy below runs after
 # the link, and PRE_TEST discovery (passed above) defers the gtest case
-# enumeration to ctest-time — after that copy.
+# enumeration to ctest-time 鈥?after that copy.
 nimrtc_copy_msquic_dll(test_engine_capture_pump)
 endif()
 
 # ----------------------------------------------------------------------------
-# v1.1 Q3 — engine-level RTCP feedback loop.
+# v1.1 Q3 鈥?engine-level RTCP feedback loop.
 #
 # The module-level loop lives in `test_video_feedback_loop.cpp` and the
 # plugin adapters in `test_video_plugin_adapters.cpp`.  This target covers
@@ -1104,11 +1107,11 @@ function(nimrtc_add_engine_video_feedback_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
-    # Links nimrtc::engine → nimrtc::dtls; the wolfSSL backend resolves
+    # Links nimrtc::engine 鈫?nimrtc::dtls; the wolfSSL backend resolves
     # its certificate from disk at DTLS-session setup time.
     nimrtc_copy_wolfssl_certs(${name})
 endfunction()
@@ -1124,7 +1127,7 @@ endif()
 # The audio path has always refused to send media before the DTLS handshake
 # completed; the video path did not, so the first frames of every session
 # went out in plaintext and corrupted the peer's sequence space.  This
-# target covers the gate itself — and, just as importantly, the case where
+# target covers the gate itself 鈥?and, just as importantly, the case where
 # the gate must *not* apply (a stack with no DTLS at all, whose media is
 # plaintext by design).
 #
@@ -1167,7 +1170,7 @@ add_test(NAME test_engine_video_dtls_gate
     COMMAND $<TARGET_FILE:test_engine_video_dtls_gate>)
 set_tests_properties(test_engine_video_dtls_gate PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_dtls_gate
+    nimrtc_gtest_discover_tests(test_engine_video_dtls_gate
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -1175,7 +1178,7 @@ nimrtc_copy_wolfssl_certs(test_engine_video_dtls_gate)
 endif()
 
 # ----------------------------------------------------------------------------
-# v1.3 Q3 — engine-level RFC 4588 (RTX) retransmission stream.
+# v1.3 Q3 鈥?engine-level RFC 4588 (RTX) retransmission stream.
 #
 # The `rtx` module's tests cover the *format* (the two-octet OSN header,
 # the `apt=` parameter); the video pipeline's tests cover the *mechanism*
@@ -1191,11 +1194,11 @@ nimrtc_add_engine_video_feedback_test(test_engine_video_rtx
 endif()
 
 # ----------------------------------------------------------------------------
-# Phase 4.2 / D2 — the engine ↔ `video_stats` module wiring.
+# Phase 4.2 / D2 鈥?the engine 鈫?`video_stats` module wiring.
 #
 # The module owns the per-stream video quality counters (freeze detection,
 # QP accumulation, bitrate EMA, drop attribution).  This target covers the
-# *engine* half: the inbound path (received → decoded → rendered), the
+# *engine* half: the inbound path (received 鈫?decoded 鈫?rendered), the
 # outbound path (the encoder's output, where the QP lands) and the drop
 # attribution (a PLI from the peer is a dependency loss on OUR transmit
 # stream, not on the inbound one).
@@ -1238,7 +1241,7 @@ function(nimrtc_add_engine_video_stats_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 10)
     endif()
@@ -1252,7 +1255,7 @@ nimrtc_add_engine_video_stats_test(test_engine_video_stats
 endif()
 
 # ----------------------------------------------------------------------------
-# v1.2 Track S / S7 — the remote-desktop (capture / encode / decode)
+# v1.2 Track S / S7 鈥?the remote-desktop (capture / encode / decode)
 # statistics breakdown.
 #
 # The test drives the *pump* (a fake capture device on its own thread)
@@ -1278,7 +1281,7 @@ target_include_directories(test_engine_remote_desktop_stats PRIVATE
 nimrtc_copy_msquic_dll(test_engine_remote_desktop_stats)
 endif()
 
-# R3-Batch validation: video codec pipeline — encode/decode round-trip.
+# R3-Batch validation: video codec pipeline 鈥?encode/decode round-trip.
 function(nimrtc_add_engine_codec_test name source)
     add_executable(${name} ${source})
     if(WIN32)
@@ -1292,11 +1295,11 @@ function(nimrtc_add_engine_codec_test name source)
         nimrtc::video_sink
         nimrtc::video_pipeline
         nimrtc::h264
-        # PAL Slice 2 (v0.10.2) — see nimrtc_add_engine_video_test above for
+        # PAL Slice 2 (v0.10.2) 鈥?see nimrtc_add_engine_video_test above for
         # the rationale. The unified kDefaultRegistrars[] table references
         # every module's `register_default_plugins()` symbol, so any test
         # linking `nimrtc::engine` must also link every module whose
-        # registrar is in the table — datachannel is one of those.
+        # registrar is in the table 鈥?datachannel is one of those.
         nimrtc::datachannel
         GTest::gtest_main)
     target_include_directories(${name} PRIVATE
@@ -1316,11 +1319,11 @@ function(nimrtc_add_engine_codec_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
-    # test_engine_video_codec links nimrtc::engine → nimrtc::dtls and needs certs.
+    # test_engine_video_codec links nimrtc::engine 鈫?nimrtc::dtls and needs certs.
     nimrtc_copy_wolfssl_certs(${name})
 endfunction()
 
@@ -1355,7 +1358,7 @@ function(nimrtc_add_hw_seam_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -1371,7 +1374,7 @@ nimrtc_add_engine_codec_test(test_engine_video_codec
                               test_engine_video_codec.cpp)
 endif()
 
-# B6 (remediation plan §2.4) — the video codec family contract.
+# B6 (remediation plan 搂2.4) 鈥?the video codec family contract.
 # `IVideoCodec::kind()` is authoritative; the plugin id is only a
 # lookup hint.  The test needs the video pipeline (receiver / sender
 # "reference") and the H.264 module (the default codec), so it reuses
@@ -1383,7 +1386,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
 endif()
 
 # ----------------------------------------------------------------------------
-# Remote-desktop plan B1 — the encoder / decoder split seam.
+# Remote-desktop plan B1 鈥?the encoder / decoder split seam.
 #
 # `IVideoEncoder` / `IVideoDecoder` are the split halves; the deprecated
 # combined `IVideoCodec` stays as a compatibility shim for one MINOR cycle
@@ -1394,7 +1397,7 @@ endif()
 #   2. the deprecated combined interface still *compiles* and still
 #      satisfies both halves,
 #   3. the engine rejects a geometry the codec's capability set does not
-#      cover **at open()**, with a distinct error code — not at the first
+#      cover **at open()**, with a distinct error code 鈥?not at the first
 #      frame.
 #
 # The link set is `nimrtc_add_engine_codec_test`'s: the fake codecs register
@@ -1407,7 +1410,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
 endif()
 
 # ----------------------------------------------------------------------------
-# Remote-desktop plan H1 / H2 / H4 — the multi-stream video plane.
+# Remote-desktop plan H1 / H2 / H4 鈥?the multi-stream video plane.
 #
 # The engine's single-video-slot model becomes a *stream set* keyed by a
 # stable stream id: every extra stream owns its own encoder / sender /
@@ -1416,7 +1419,7 @@ endif()
 # existing call sites keep working unchanged.
 #
 # The link set is `nimrtc_add_engine_codec_test`'s plus the H.265 module
-# (optional — when it is present the test exercises two *different* codec
+# (optional 鈥?when it is present the test exercises two *different* codec
 # families in one session, the plan's H2 example).
 # ----------------------------------------------------------------------------
 if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VIDEO_PIPELINE
@@ -1429,12 +1432,12 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
 endif()
 
 # ----------------------------------------------------------------------------
-# Remote-desktop plan D1 / D4 — the engine half of the video rate control.
+# Remote-desktop plan D1 / D4 鈥?the engine half of the video rate control.
 #
-# D1 — the engine resolves the rate controller through the registry's
+# D1 鈥?the engine resolves the rate controller through the registry's
 #      video-bitrate-controller slot (never by naming a concrete module),
 #      and the controller's name is *configuration*.
-# D4 — "video bitrate reaches the encoder": under a synthetic bandwidth
+# D4 鈥?"video bitrate reaches the encoder": under a synthetic bandwidth
 #      collapse the *encoder's* configured bitrate moves, not only the
 #      pacer rate.
 #
@@ -1474,7 +1477,7 @@ function(nimrtc_add_engine_video_bitrate_control_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 60)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 60
             DISCOVERY_TIMEOUT 10)
     endif()
@@ -1488,7 +1491,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
 endif()
 
 # ----------------------------------------------------------------------------
-# v1.2 plan Track E / E6 — the rate-control seams are *called*.
+# v1.2 plan Track E / E6 鈥?the rate-control seams are *called*.
 #
 # The built-in controller's policy is covered by the module's own tests, and
 # the *rule* the engine measures the outbound rate with is covered by
@@ -1509,12 +1512,12 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
 endif()
 
 # ----------------------------------------------------------------------------
-# v1.3 plan Q4 / video plan T2 — the receive-side feedback bound.
+# v1.3 plan Q4 / video plan T2 鈥?the receive-side feedback bound.
 #
 # The bound itself (the NACK cap, the global key-frame rate limit, the
 # pending report's age) lives in the engine's private
 # `engine_feedback_guard.hpp` / `.cpp`, so the test includes that header
-# directly and compiles the implementation into its own target — the same
+# directly and compiles the implementation into its own target 鈥?the same
 # pattern as `test_engine_rate_window.cpp` (the rate window's rule).
 #
 # The clock is injected, so the 30 s synthetic-loss acceptance run is
@@ -1539,13 +1542,13 @@ add_test(NAME test_engine_feedback_guard
     COMMAND $<TARGET_FILE:test_engine_feedback_guard>)
 set_tests_properties(test_engine_feedback_guard PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_feedback_guard
+    nimrtc_gtest_discover_tests(test_engine_feedback_guard
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
 
 # ----------------------------------------------------------------------------
-# The windowed outbound rate measurement — the *rule*, on its own.
+# The windowed outbound rate measurement 鈥?the *rule*, on its own.
 #
 # The rule lives in the engine's private `engine_rate_window.hpp` (the same
 # header the engine's video state includes), so the test includes it
@@ -1569,21 +1572,20 @@ add_test(NAME test_engine_rate_window
     COMMAND $<TARGET_FILE:test_engine_rate_window>)
 set_tests_properties(test_engine_rate_window PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_rate_window
+    nimrtc_gtest_discover_tests(test_engine_rate_window
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
 
 # ----------------------------------------------------------------------------
-# v1-transport-manager-scaffold (A4a) — the detail::TransportManager skeleton.
+# v1-transport-manager-scaffold (A4a) 鈥?the detail::TransportManager skeleton.
 #
 # The class is an engine-private collaborator (like rtcp_processor / the
 # feedback guard): its header lives in `src/engine/src` and its empty
 # implementation ships inside `nimrtc_engine`, so the test includes the
 # engine's private header directory directly and links the engine for the
-# symbols `transport_manager.cpp` defines.  A4a verifies only the surface —
-# construct + call every method (the empty bodies must not crash) and the
-# header discipline (spec acceptance §一) — there is no behaviour to pin.
+# symbols `transport_manager.cpp` defines.  A4a verifies only the surface 鈥?# construct + call every method (the empty bodies must not crash) and the
+# header discipline (spec acceptance 搂涓€) 鈥?there is no behaviour to pin.
 # ----------------------------------------------------------------------------
 add_executable(test_engine_transport_manager
     test_engine_transport_manager.cpp
@@ -1618,17 +1620,17 @@ add_test(NAME test_engine_transport_manager
     COMMAND $<TARGET_FILE:test_engine_transport_manager>)
 set_tests_properties(test_engine_transport_manager PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_transport_manager
+    nimrtc_gtest_discover_tests(test_engine_transport_manager
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
 
 # ----------------------------------------------------------------------------
-# Remote-desktop plan D5 — the per-stream bandwidth shares.
+# Remote-desktop plan D5 鈥?the per-stream bandwidth shares.
 #
 # The *rule* (how a session estimate is divided between the reserved audio
 # and the elastic video streams) is unit-tested in
-# `tests/test_bandwidth_allocation.cpp` — the same file that covers the audio
+# `tests/test_bandwidth_allocation.cpp` 鈥?the same file that covers the audio
 # split, because it is one rule.
 #
 # This file covers what that file cannot: that the engine feeds the rule the
@@ -1646,17 +1648,17 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
 endif()
 
 # ----------------------------------------------------------------------------
-# Remote-desktop plan Track E — the engine half of the render state.
+# Remote-desktop plan Track E 鈥?the engine half of the render state.
 #
 #   | feature | the decision                      | the wiring            |
 #   |---------|----------------------------------|-----------------------|
 #   | E5      | `detail::VideoSyncController`    | the engine's render path |
 #   | E6      | `detail::InputEchoController`    | the engine's echo seam   |
 #   | E7      | `detail::compute_scale_to_fit`   | the engine's sink config |
-#   | E9      | (none — it is a record)          | the engine's render path |
+#   | E9      | (none 鈥?it is a record)          | the engine's render path |
 #
-# The decisions are tested **directly** — they are engine-private header-only
-# collaborators with no clock, no allocation and no thread — so the test
+# The decisions are tested **directly** 鈥?they are engine-private header-only
+# collaborators with no clock, no allocation and no thread 鈥?so the test
 # compiles the engine's *private* header directory into its include path.
 # That directory is not installed and is not on the public surface
 # (constraint L4).
@@ -1701,7 +1703,7 @@ function(nimrtc_add_engine_video_sync_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 10)
     endif()
@@ -1715,7 +1717,7 @@ nimrtc_add_engine_video_sync_test(test_engine_video_sync
 endif()
 
 # ----------------------------------------------------------------------------
-# The M1 exit criterion (remote-desktop plan §B.2 / §B.6) — the engine-level
+# The M1 exit criterion (remote-desktop plan 搂B.2 / 搂B.6) 鈥?the engine-level
 # video loopback.
 #
 # "Two native clients see each other's real desktop, in real pixels, over the
@@ -1725,16 +1727,15 @@ endif()
 # The test drives a *transmitting* and a *receiving* engine through the whole
 # media path:
 #
-#   capture device (BGRA) → engine pump → BGRA→I420 staging → OpenH264
-#   encode → STAP-A / FU-A packetization → RTP → fake ICE wire →
-#   feed_media_inbound() → depacketize → Annex-B reassembly → OpenH264
-#   decode → recording sink
+#   capture device (BGRA) 鈫?engine pump 鈫?BGRA鈫扞420 staging 鈫?OpenH264
+#   encode 鈫?STAP-A / FU-A packetization 鈫?RTP 鈫?fake ICE wire 鈫?#   feed_media_inbound() 鈫?depacketize 鈫?Annex-B reassembly 鈫?OpenH264
+#   decode 鈫?recording sink
 #
 # and then *compares the pixels*: the decoded luma is diffed against the
 # reference luma of the source pattern (MAE < 12 grey levels, Pearson r >
 # 0.95).  The codec is pinned to the vendored OpenH264 backend, so the
 # synthetic stub (which would report "software-stub") can never satisfy the
-# assertion — a *real* codec is required.
+# assertion 鈥?a *real* codec is required.
 #
 # Link-wise it needs everything the other engine tests need, plus:
 #   - nimrtc::h264          (the OpenH264 backend + the backend registry)
@@ -1798,7 +1799,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
       COMMAND $<TARGET_FILE:test_engine_video_e2e_loopback>)
   set_tests_properties(test_engine_video_e2e_loopback PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_e2e_loopback
+    nimrtc_gtest_discover_tests(test_engine_video_e2e_loopback
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
@@ -1810,8 +1811,8 @@ endif()
 #
 # The software e2e test above proves the media path with OpenH264.  This
 # one proves the same chain with the engine pinned to `video_codec_backend
-# = "hardware"` — a pin the engine honours by *failing* rather than
-# falling back (plan B2) — and asserts from the stats that a hardware
+# = "hardware"` 鈥?a pin the engine honours by *failing* rather than
+# falling back (plan B2) 鈥?and asserts from the stats that a hardware
 # backend answered (`video_codec_hardware_accelerated`, `video_codec_
 # backend` neither "software-stub" nor "openh264") and that the picture
 # still arrives pixel-correct.  It skips on a host with no hardware
@@ -1874,10 +1875,10 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
   # The target links `nimrtc::web_transport` (the engine's registrar table
   # references its factory), so it needs msquic.dll beside it on Windows.
   # PRE_TEST discovery keeps the gtest probe from running before the
-  # POST_BUILD copy — otherwise it dies with STATUS_DLL_NOT_FOUND.
+  # POST_BUILD copy 鈥?otherwise it dies with STATUS_DLL_NOT_FOUND.
   nimrtc_copy_msquic_dll(test_engine_video_hw_loopback)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_hw_loopback
+    nimrtc_gtest_discover_tests(test_engine_video_hw_loopback
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 60
         DISCOVERY_MODE PRE_TEST)
@@ -1889,12 +1890,12 @@ endif()
 # The engine-level *H.265 parameter-set switch* test (v1.3 plan Q1b).
 #
 # The codec-level half of Q1b lives in
-# `src/modules/nvcodec/tests/test_hevc_pts.cpp` — one NVDEC instance
+# `src/modules/nvcodec/tests/test_hevc_pts.cpp` 鈥?one NVDEC instance
 # decodes the picture that follows an NVENC re-init at a new geometry.
 # This is the *engine-level* half: two `NimRTCEngine`s drive a full
-# H.265 hardware loopback (NVENC → RTP → jitter buffer → NVDEC → sink)
+# H.265 hardware loopback (NVENC 鈫?RTP 鈫?jitter buffer 鈫?NVDEC 鈫?sink)
 # across a mid-stream resolution change, and the test asserts that the
-# switch decoded on its own — no PLI round-trip.
+# switch decoded on its own 鈥?no PLI round-trip.
 #
 # The test is gated on the hardware leg (the Q7 `gpu-nvenc` runner): it
 # skips with an honest reason on a host with no NVENC / NVDEC pair for
@@ -1955,10 +1956,10 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
   # The target links `nimrtc::web_transport` (the engine's registrar table
   # references its factory), so it needs msquic.dll beside it on Windows.
   # PRE_TEST discovery keeps the gtest probe from running before the
-  # POST_BUILD copy — otherwise it dies with STATUS_DLL_NOT_FOUND.
+  # POST_BUILD copy 鈥?otherwise it dies with STATUS_DLL_NOT_FOUND.
   nimrtc_copy_msquic_dll(test_engine_video_hw_h265)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_hw_h265
+    nimrtc_gtest_discover_tests(test_engine_video_hw_h265
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 60
         DISCOVERY_MODE PRE_TEST)
@@ -1966,7 +1967,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
   nimrtc_copy_wolfssl_certs(test_engine_video_hw_h265)
 endif()
 
-# Phase 3 / C3 — the GPU zero-copy video send path.  The test needs the
+# Phase 3 / C3 鈥?the GPU zero-copy video send path.  The test needs the
 # video pipeline (receiver / sender "reference") so it reuses
 # `nimrtc_add_engine_codec_test`'s link set.
 if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VIDEO_PIPELINE
@@ -2006,8 +2007,8 @@ endif()
 # The per-stage CPU-time instrumentation (remote-desktop plan J1) and the
 # format normalisation counters (plan C3).
 #
-# §B.6's budget is written in terms of *time* ("CPU time per frame
-# (capture → encode → packetize)"), and C3 asks for the conversion count
+# 搂B.6's budget is written in terms of *time* ("CPU time per frame
+# (capture 鈫?encode 鈫?packetize)"), and C3 asks for the conversion count
 # to be in the stats.  Neither existed, so neither was checked by
 # anything.  This test asserts that the stage counters move when the
 # pipeline runs, that the means are individually plausible, and that the
@@ -2070,7 +2071,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
       COMMAND $<TARGET_FILE:test_engine_video_stage_timing>)
   set_tests_properties(test_engine_video_stage_timing PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_stage_timing
+    nimrtc_gtest_discover_tests(test_engine_video_stage_timing
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
@@ -2086,7 +2087,7 @@ endif()
 # really publishes the result through `Stats::qoe`.
 #
 # It needs the capture module (the device the pump drives), so it reuses
-# the e2e loopback target's link set — the same shape as the
+# the e2e loopback target's link set 鈥?the same shape as the
 # stage-timing test above.
 if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VIDEO_PIPELINE
    AND NIMRTC_MODULE_VIDEO_CAPTURE AND NIMRTC_MODULE_H264)
@@ -2142,7 +2143,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
       COMMAND $<TARGET_FILE:test_engine_qoe>)
   set_tests_properties(test_engine_qoe PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_qoe
+    nimrtc_gtest_discover_tests(test_engine_qoe
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
@@ -2151,10 +2152,10 @@ endif()
 
 # ----------------------------------------------------------------------------
 # The capture-*device* seam wiring (remote-desktop plan A1; architecture
-# remediation plan Phase 2 §2.2).
+# remediation plan Phase 2 搂2.2).
 #
 # `EngineConfig::video_capture_name` was the one `*_name` field the engine
-# never read — naming a capture device did nothing.  The test proves the
+# never read 鈥?naming a capture device did nothing.  The test proves the
 # id is resolved, the device is created and opened, an unknown id is
 # reported loudly, and the device is closed on teardown.
 #
@@ -2202,14 +2203,14 @@ if(NIMRTC_MODULE_VIDEO_CAPTURE)
       COMMAND $<TARGET_FILE:test_engine_video_capture>)
   set_tests_properties(test_engine_video_capture PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_capture
+    nimrtc_gtest_discover_tests(test_engine_video_capture
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
 endif()
 
 # ----------------------------------------------------------------------------
-# The capture → encoder zero-copy seam (remote-desktop plan B10 / M1).
+# The capture 鈫?encoder zero-copy seam (remote-desktop plan B10 / M1).
 #
 # The seam between the capture device and the hardware encoder is not
 # "hand the texture across": NVENC registers the DirectX input surface
@@ -2219,7 +2220,7 @@ endif()
 # `NV_ENC_ERR_RESOURCE_REGISTER_FAILED`, status 9).
 #
 # So the seam is "share the device and hand the texture across", and
-# that is what the test drives — through the **engine**, because the
+# that is what the test drives 鈥?through the **engine**, because the
 # engine is what wires the capture's GPU callback into the mailbox and
 # hands the capture's device to the codec.  A module-level test would
 # prove the pieces but not the wiring.
@@ -2274,7 +2275,7 @@ if(NIMRTC_MODULE_VIDEO_CAPTURE AND NIMRTC_MODULE_VIDEO_PIPELINE
       COMMAND $<TARGET_FILE:test_engine_capture_zero_copy>)
   set_tests_properties(test_engine_capture_zero_copy PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_capture_zero_copy
+    nimrtc_gtest_discover_tests(test_engine_capture_zero_copy
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
@@ -2289,14 +2290,14 @@ nimrtc_add_engine_test(test_engine_plugin_loading test_engine_plugin_loading.cpp
 # The engine resolves the control channel through the registry's
 # control-channel slot (`EngineConfig::control_channel_name`) and drives it
 # over the DTLS application-data seam (plan G1).  The test proves the
-# *wiring* — two engines exchanging whole messages with NO DataChannel
-# backend configured — which the module-level test
+# *wiring* 鈥?two engines exchanging whole messages with NO DataChannel
+# backend configured 鈥?which the module-level test
 # (`src/modules/rd_input/tests/test_control_channel.cpp`) cannot prove,
 # because that one is deliberately transport-free.
 #
 # It links the `rd_input` module for two reasons: the module's registrar
 # entry point is referenced by the PAL Slice 2 default-registrar table (the
-# engine's open() → register_all_default_plugins() chain resolves), and the
+# engine's open() 鈫?register_all_default_plugins() chain resolves), and the
 # test decodes the received payload with the module's own event codec.
 # ----------------------------------------------------------------------------
 nimrtc_add_engine_test(test_engine_control_channel test_engine_control_channel.cpp)
@@ -2305,7 +2306,7 @@ if(TARGET nimrtc::rd_input)
 endif()
 
 # ----------------------------------------------------------------------------
-# The capture → engine pump (remote-desktop plan A10).
+# The capture 鈫?engine pump (remote-desktop plan A10).
 #
 # The pump is the engine's *automatic* video path: it pops frames from the
 # capture device's bounded queue and drives them through the encoder ON THE
@@ -2314,7 +2315,7 @@ endif()
 #
 # The test's capture device pushes from *its own* thread (the way a real
 # DXGI / PipeWire backend does), and the codec records the thread it was
-# called on — so the RD-6 invariant ("the codec is only ever touched from
+# called on 鈥?so the RD-6 invariant ("the codec is only ever touched from
 # the tick thread") is asserted, not assumed.
 #
 # It links the same set as the other engine tests, plus the capture module
@@ -2344,7 +2345,7 @@ endif()
 # key-frame storm limiter (plan B14).
 #
 # B9's acceptance criterion is that the capture device's dirty rectangles
-# reach the encoder instead of being discarded at the pump — and that the
+# reach the encoder instead of being discarded at the pump 鈥?and that the
 # fallback to a full key frame (a codec that cannot express a region) is
 # *reported* rather than hidden.  B14's is that a peer which requests a
 # key frame every 100 ms produces at most the rate-limited number of
@@ -2363,24 +2364,20 @@ if(TARGET nimrtc::video_pipeline)
 endif()
 
 # ----------------------------------------------------------------------------
-# Architecture-remediation Phase 4.2 / D2 — the `assembly` disposition.
+# Architecture-remediation Phase 4.2 / D2 鈥?the `assembly` disposition.
 #
 # The `assembly` module's Profile carries a `transport` section (strategy
 # id + per-instance media p99 budget).  This test walks the whole chain
 # that the D2 change establishes:
 #
-#   Profile.transport ──(assembly::to_transport_input)──▶ ProfileTransportInput
-#            └────────▶ EngineConfig::transport_strategy_name
-#            └────────▶ EngineConfig::transport_media_max_p99_ms
-#                              │
-#                              ▼
-#              transport::requirements_from_profile_input()
-#                              │
-#                              ▼
-#              TransportRequirements::max_p99_ms
+#   Profile.transport 鈹€鈹€(assembly::to_transport_input)鈹€鈹€鈻?ProfileTransportInput
+#            鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈻?EngineConfig::transport_strategy_name
+#            鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈻?EngineConfig::transport_media_max_p99_ms
+#                              鈹?#                              鈻?#              transport::requirements_from_profile_input()
+#                              鈹?#                              鈻?#              TransportRequirements::max_p99_ms
 #
 # It is the only place where the assembly module, the transport module
-# and the engine meet — the unit-level halves live next to their owners
+# and the engine meet 鈥?the unit-level halves live next to their owners
 # (`src/modules/assembly/tests/test_assembly.cpp` and
 # `src/modules/transport/tests/test_transport_strategy.cpp`).
 #
@@ -2399,13 +2396,13 @@ else()
 endif()
 target_link_libraries(test_engine_transport_profile PRIVATE
     nimrtc::engine
-    # `nimrtc::assembly_engine` carries the Profile → EngineConfig bridge
+    # `nimrtc::assembly_engine` carries the Profile 鈫?EngineConfig bridge
     # (`engine_bridge.hpp`) and the transport-side adapter
-    # (`transport_bridge.hpp`) — the two headers this test includes.
+    # (`transport_bridge.hpp`) 鈥?the two headers this test includes.
     nimrtc::assembly_engine
     nimrtc::core
     nimrtc::plugins
-    # The engine's open() → register_all_default_plugins() chain walks
+    # The engine's open() 鈫?register_all_default_plugins() chain walks
     # the unified kDefaultRegistrars[] table, so every module that owns
     # a registrar entry must be linked (same rationale as
     # `nimrtc_add_engine_test`).
@@ -2437,14 +2434,14 @@ add_test(NAME test_engine_transport_profile
     COMMAND $<TARGET_FILE:test_engine_transport_profile>)
 set_tests_properties(test_engine_transport_profile PROPERTIES TIMEOUT 90)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_transport_profile
+    nimrtc_gtest_discover_tests(test_engine_transport_profile
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
 endif()
 nimrtc_copy_wolfssl_certs(test_engine_transport_profile)
 
 # ----------------------------------------------------------------------------
-# Architecture-remediation Phase 0.2 — registry consistency guard.
+# Architecture-remediation Phase 0.2 鈥?registry consistency guard.
 #
 # The same module set as `nimrtc_add_engine_test` is required, because
 # `core::register_all_default_plugins()` walks the unified
@@ -2539,14 +2536,14 @@ nimrtc_copy_msquic_dll(test_registry_contract)
 # resolves its certificate from disk at DTLS-session setup time.
 nimrtc_copy_wolfssl_certs(test_registry_contract)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_registry_contract
+    nimrtc_gtest_discover_tests(test_registry_contract
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10
         DISCOVERY_MODE PRE_TEST)
 endif()
 
 # ---------------------------------------------------------------------------
-# ADR-023 — the plugin id contract, enforced by a test rather than by prose.
+# ADR-023 鈥?the plugin id contract, enforced by a test rather than by prose.
 #
 # `docs/adr/ADR-023-plugin-id-naming-contract.md` Decision 7 requires the
 # grammar, the rejection behaviour and the macro spelling to be verified by
@@ -2568,7 +2565,7 @@ else()
     target_link_libraries(test_plugin_id_contract PRIVATE atomic)
 endif()
 target_link_libraries(test_plugin_id_contract PRIVATE
-    # LINK-ORDER CRITICAL — see the note on `test_registry_contract`:
+    # LINK-ORDER CRITICAL 鈥?see the note on `test_registry_contract`:
     # `nimrtc_core_objects` holds `pal_default_registrars.cpp.o`, the
     # unified `kDefaultRegistrars[]` table, and its object file must be
     # pulled into the link BEFORE the module archives.
@@ -2623,24 +2620,24 @@ nimrtc_copy_msquic_dll(test_plugin_id_contract)
 # resolves its certificate from disk at DTLS-session setup time.
 nimrtc_copy_wolfssl_certs(test_plugin_id_contract)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_plugin_id_contract
+    nimrtc_gtest_discover_tests(test_plugin_id_contract
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10
         DISCOVERY_MODE PRE_TEST)
 endif()
 
 # ---------------------------------------------------------------------------
-# TPAL-4 cleanup (v0.11.0) — DTLS seam engine-routing regression test.
+# TPAL-4 cleanup (v0.11.0) 鈥?DTLS seam engine-routing regression test.
 #
 # Verifies that engine.cpp routes DTLS through the PAL Slice 4 seam
 # (IDtlsSessionFactory) via `core::PluginRegistry::get_dtls_session(id)`:
 #   1. `cfg.dtls_name == ""` resolves to the built-in wolfSSL factory
-#      at id="wolfssl" — source-compat for every v0.10.x caller.
+#      at id="wolfssl" 鈥?source-compat for every v0.10.x caller.
 #   2. `cfg.dtls_name = "mock"` resolves to a user-registered
 #      MockDtlsSessionFactory and the mock's create()/open() are
 #      invoked by the engine (asserted via atomic counters).
 #   3. An un-registered `cfg.dtls_name` produces an open() failure
-#      with kEngineInternal — no silent fallback to "wolfssl".
+#      with kEngineInternal 鈥?no silent fallback to "wolfssl".
 #   4. Re-registering under an existing id is last-writer-wins; new
 #      ids add monotonically.  Verified through the typed registry
 #      slot, the same one the engine uses.
@@ -2653,14 +2650,14 @@ endif()
 nimrtc_add_engine_test(test_dtls_seam test_dtls_seam.cpp)
 
 # ---------------------------------------------------------------------------
-# P2 PCM tap test (audio3a pre/post 3A tap, §8.7).
+# P2 PCM tap test (audio3a pre/post 3A tap, 搂8.7).
 # Verifies round-trip: IAudio3A instance, install counting tap, feed 100 frames,
 # assert tap invocation count.
 # ---------------------------------------------------------------------------
 nimrtc_add_engine_test(test_audio3a_tap plugins/test_audio3a_tap.cpp)
 
 # ---------------------------------------------------------------------------
-# TPAL-5 (v0.11.0) — DataChannel plugin engine-routing regression test.
+# TPAL-5 (v0.11.0) 鈥?DataChannel plugin engine-routing regression test.
 #
 # Verifies that the engine:
 #   - Resolves the datachannel plugin via the typed
@@ -2671,8 +2668,7 @@ nimrtc_add_engine_test(test_audio3a_tap plugins/test_audio3a_tap.cpp)
 #     set_on_data_state() callbacks to the IDataChannel before its open().
 #   - Honours `cfg.datachannel_name = ""` as an explicit disable.
 #
-# Uses the same `nimrtc_add_engine_test` wiring as test_dtls_seam —
-# links the engine + every module that has a
+# Uses the same `nimrtc_add_engine_test` wiring as test_dtls_seam 鈥?# links the engine + every module that has a
 # `register_default_plugins()` so the Slice 8 typed slots are populated
 # end-to-end.  No network/ICE/DTLS interaction (the test stops at
 # create_offer() / create_data_channel() / close()).
@@ -2685,19 +2681,19 @@ nimrtc_add_engine_test(test_datachannel_engine test_datachannel_engine.cpp)
 set_tests_properties(test_datachannel_engine PROPERTIES TIMEOUT 120)
 
 # ---------------------------------------------------------------------------
-# ADR-017 — engine-side cross-end timeline wiring.
+# ADR-017 鈥?engine-side cross-end timeline wiring.
 #
 # Covers the layer *above* `nimrtc::rtp::SenderReportTracker` (whose own
 # arithmetic is covered by `src/modules/rtp/tests/test_timeline.cpp`):
 # the feature gate, the SDP `a=extmap` negotiation, and the
-# "no Sender Report ⇒ no capture timestamp" invariant.  Uses the "shell"
+# "no Sender Report 鈬?no capture timestamp" invariant.  Uses the "shell"
 # transport strategy so no ICE/DTLS handshake is involved; the same
 # wiring as `test_datachannel_engine` above.
 # ---------------------------------------------------------------------------
 nimrtc_add_engine_test(test_engine_timeline test_engine_timeline.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 M1 (F1 / F6) — the engine's side of the bandwidth loop.
+# v1.2.0 M1 (F1 / F6) 鈥?the engine's side of the bandwidth loop.
 #
 # Covers the wiring between the RTCP demux, the net-feedback collector
 # and the bandwidth estimator: an inbound Receiver Report reaches the
@@ -2709,7 +2705,7 @@ nimrtc_add_engine_test(test_engine_timeline test_engine_timeline.cpp)
 nimrtc_add_engine_test(test_engine_net_feedback test_engine_net_feedback.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (session capability plan X1) — the engine's side of the RTCP
+# v1.2.0 (session capability plan X1) 鈥?the engine's side of the RTCP
 # Extended Report path.
 #
 # Covers the wiring between the RTCP demux and the XR consumer seam: an
@@ -2723,15 +2719,15 @@ nimrtc_add_engine_test(test_engine_net_feedback test_engine_net_feedback.cpp)
 nimrtc_add_engine_test(test_engine_xr_report test_engine_xr_report.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (session capability plan X2 / X4 / X5) — the engine's side of the
+# v1.2.0 (session capability plan X2 / X4 / X5) 鈥?the engine's side of the
 # RTCP XR / TMMBR plane.
 #
 # Covers the wiring the wire-format tests cannot:
 #   - the offer advertises `a=rtcp-fb:<pt> ccm tmmbr` and
 #     `a=rtcp-xr:rcvr-rtt=all stat-summary=loss,jitt` (and does not, when the
 #     features are off);
-#   - the answer echoes the negotiated subset of both (RFC 3264 §6.1,
-#     RFC 3611 §5.2, RFC 5104 §7.2);
+#   - the answer echoes the negotiated subset of both (RFC 3264 搂6.1,
+#     RFC 3611 搂5.2, RFC 5104 搂7.2);
 #   - an inbound TMMBR clamps the peer's limit, the tightest limit wins,
 #     and a tuple about a foreign media source is ignored;
 #   - a malformed TMMBR is dropped, not fatal.
@@ -2741,18 +2737,17 @@ nimrtc_add_engine_test(test_engine_xr_report test_engine_xr_report.cpp)
 nimrtc_add_engine_test(test_engine_tmmbr test_engine_tmmbr.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (session capability plan X2 / X4 / X5) — the *outbound* RTCP XR /
+# v1.2.0 (session capability plan X2 / X4 / X5) 鈥?the *outbound* RTCP XR /
 # TMMBR plane.
 #
 # Covers the part the wire-format tests cannot: that the engine actually
-# puts the packets on the wire and that they carry the right numbers —
-#   - the XR report (PT 207) carries the Receiver Reference Time block
+# puts the packets on the wire and that they carry the right numbers 鈥?#   - the XR report (PT 207) carries the Receiver Reference Time block
 #     (BT = 4) and the DLRR block (BT = 5) that answers the peer's own
-#     report, and only when the peer named the format (RFC 3611 §5.1);
+#     report, and only when the peer named the format (RFC 3611 搂5.1);
 #   - the Statistics Summary block (BT = 6) reports the inbound audio
 #     stream and only the field indicators the peer asked for;
 #   - the TMMBR (RTPFB, FMT = 3) carries the live bandwidth estimate and
-#     is silent unless "ccm tmmbr" was negotiated (RFC 5104 §7.2);
+#     is silent unless "ccm tmmbr" was negotiated (RFC 5104 搂7.2);
 #   - `disable_tmmbr` vetoes the outbound TMMBR;
 #   - an inbound TMMBR is answered with exactly one TMMBN (RTPFB, FMT = 4)
 #     whose FCI entry names the owner of the bounding tuple.
@@ -2763,20 +2758,20 @@ nimrtc_add_engine_test(test_engine_tmmbr test_engine_tmmbr.cpp)
 nimrtc_add_engine_test(test_engine_xr_tmmbr test_engine_xr_tmmbr.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (audio pipeline, WP-6) — negotiation, payload-type routing and
+# v1.2.0 (audio pipeline, WP-6) 鈥?negotiation, payload-type routing and
 # SDP completion.
 #
 # Covers the three things WP-6 changed in the engine:
 #   - the offer carries the completed audio m-line (a=ptime / a=maxptime,
 #     the Opus a=fmtp, the ssrc-audio-level a=extmap and the per-engine
-#     SSRC) — B-14;
+#     SSRC) 鈥?B-14;
 #   - a payload type the peer never declared is counted and dropped with
-# Video pipeline v2 — C9 / C11: the video payload type is the *negotiated* one.
+# Video pipeline v2 鈥?C9 / C11: the video payload type is the *negotiated* one.
 #
 # Covers the two defects the negotiation work closes:
 #   - C9: the answer copied the offer's `a=rtpmap:` / `a=fmtp:` lines
 #     verbatim, which told the peer we would decode every codec it offered
-#     — including the ones NimRTC has no decoder for.  The answer now names
+#     鈥?including the ones NimRTC has no decoder for.  The answer now names
 #     exactly the negotiated payload type, and an undecodable codec rejects
 #     the media section (port 0) and reports kVideoCodecUnsupported once;
 #   - C11: the packet path demultiplexed inbound RTP by a *locally
@@ -2795,17 +2790,17 @@ if(NIMRTC_MODULE_VIDEO_PIPELINE AND NIMRTC_MODULE_VIDEO_SOURCE
 endif()
 
 # ---------------------------------------------------------------------------
-#     kAudioPayloadTypeUnknown instead of being decoded — B-4 (defect F-8);
+#     kAudioPayloadTypeUnknown instead of being decoded 鈥?B-4 (defect F-8);
 #   - a peer that offers a codec we cannot decode produces
 #     kAudioCodecUnsupported exactly once and the audio m-line is rejected
-#     — A-9 / spec Part D.
+#     鈥?A-9 / spec Part D.
 #
 # Shell transport strategy, no ICE/DTLS handshake involved.
 # ---------------------------------------------------------------------------
 nimrtc_add_engine_test(test_engine_audio_state test_engine_audio_state.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 audio pipeline WP-8 — the RTCP receiver report for the inbound
+# v1.2.0 audio pipeline WP-8 鈥?the RTCP receiver report for the inbound
 # audio stream and the audio statistics counters (spec B-12 / B-13).
 #
 # Shell transport strategy, no ICE/DTLS handshake involved.
@@ -2813,7 +2808,7 @@ nimrtc_add_engine_test(test_engine_audio_state test_engine_audio_state.cpp)
 nimrtc_add_engine_test(test_engine_audio_stats test_engine_audio_stats.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (plan Track S / S1, design plan DS-1) — the statistics snapshot
+# v1.2.0 (plan Track S / S1, design plan DS-1) 鈥?the statistics snapshot
 # lifecycle: the reading's identity (`snapshot_time_us` / `snapshot_seq`)
 # and the interval semantics (`stats_delta_since`).
 #
@@ -2822,7 +2817,7 @@ nimrtc_add_engine_test(test_engine_audio_stats test_engine_audio_stats.cpp)
 nimrtc_add_engine_test(test_engine_stats_snapshot test_engine_stats_snapshot.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (plan Track S / S2) — the per-source inbound RTP statistics
+# v1.2.0 (plan Track S / S2) 鈥?the per-source inbound RTP statistics
 # entries: one entry per inbound SSRC, the receive-side counterpart of
 # `VideoStreamStats`.
 #
@@ -2837,7 +2832,7 @@ nimrtc_add_engine_test(test_engine_stats_snapshot test_engine_stats_snapshot.cpp
 nimrtc_add_engine_test(test_engine_inbound_rtp_stats test_engine_inbound_rtp_stats.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (plan Track S / S4) — the per-stream audio statistics entries:
+# v1.2.0 (plan Track S / S4) 鈥?the per-stream audio statistics entries:
 # the audio counterpart of `VideoStreamStats`.
 #
 # Shell transport strategy, no ICE/DTLS handshake involved.
@@ -2845,7 +2840,7 @@ nimrtc_add_engine_test(test_engine_inbound_rtp_stats test_engine_inbound_rtp_sta
 nimrtc_add_engine_test(test_engine_audio_stream_stats test_engine_audio_stream_stats.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (plan Track S / S6) — the data-channel statistics surface:
+# v1.2.0 (plan Track S / S6) 鈥?the data-channel statistics surface:
 # `Stats::data_channels`, one entry per channel the host opened, with
 # the engine's inbound counters and the backend's outbound counters.
 #
@@ -2913,7 +2908,7 @@ add_test(NAME test_engine_transport_stats
     COMMAND $<TARGET_FILE:test_engine_transport_stats>)
 set_tests_properties(test_engine_transport_stats PROPERTIES TIMEOUT 90)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_transport_stats
+    nimrtc_gtest_discover_tests(test_engine_transport_stats
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -2971,14 +2966,14 @@ add_test(NAME test_engine_connectivity_diagnostics
     COMMAND $<TARGET_FILE:test_engine_connectivity_diagnostics>)
 set_tests_properties(test_engine_connectivity_diagnostics PROPERTIES TIMEOUT 90)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_connectivity_diagnostics
+    nimrtc_gtest_discover_tests(test_engine_connectivity_diagnostics
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 60)
 endif()
 nimrtc_copy_wolfssl_certs(test_engine_connectivity_diagnostics)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 audio pipeline WP-9 — the cross-end capture timestamp of an
+# v1.2.0 audio pipeline WP-9 鈥?the cross-end capture timestamp of an
 # inbound audio frame (spec B-17).
 #
 # Shell transport strategy, no ICE/DTLS handshake involved.
@@ -3065,22 +3060,22 @@ nimrtc_add_engine_test(test_engine_ice_send_gate test_engine_ice_send_gate.cpp)
 # The engine's DTLS handshake trace must be a *trace*, not a per-tick line.
 #
 # The 2026-11-20 Q5 impaired soak printed "DTLS reached Connected" 169 983
-# times in 22½ minutes — 15 % of every log line, projecting to ~2.6 GB for
+# times in 22陆 minutes 鈥?15 % of every log line, projecting to ~2.6 GB for
 # one 24 h window.  The guard was on the DTLS *state* rather than on the
 # *transition*, and `state() == Connected` holds on every tick for the whole
 # life of the connection.
 #
 # The test pins both halves of the fix: the line is emitted once per
 # handshake, while the SRTP install is still retried on every tick (the
-# RFC 5764 §4.2 material is only readable once Finished has been
+# RFC 5764 搂4.2 material is only readable once Finished has been
 # processed, so the install must be eventual, not lucky).
 # ---------------------------------------------------------------------------
 nimrtc_add_engine_test(test_engine_dtls_log_rate test_engine_dtls_log_rate.cpp)
 
 # ---------------------------------------------------------------------------
-# The audio send path's allocation budget (remediation Phase 3 §3.5).
+# The audio send path's allocation budget (remediation Phase 3 搂3.5).
 #
-# The plan asks for "音频路径 per-packet 堆分配次数 = 0".  The metric is
+# The plan asks for "闊抽璺緞 per-packet 鍫嗗垎閰嶆鏁?= 0".  The metric is
 # per *packet*, not per call: the host may hand the engine an arbitrary
 # block size and the engine accumulates samples until it has a whole
 # 20 ms frame.
@@ -3105,7 +3100,7 @@ nimrtc_add_engine_test(test_engine_audio_alloc test_engine_audio_alloc.cpp)
 nimrtc_add_engine_test(test_engine_audio_bitrate test_engine_audio_bitrate.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.1 T1/T2 — engine-side ref_frame <-> capture-ts map.
+# v1.1 T1/T2 鈥?engine-side ref_frame <-> capture-ts map.
 #
 # Covers OUR OWN frames (send_video auto-record + explicit
 # record_video_ref_frame), both lookup directions, the T2 age query, and
@@ -3114,30 +3109,30 @@ nimrtc_add_engine_test(test_engine_audio_bitrate test_engine_audio_bitrate.cpp)
 nimrtc_add_engine_test(test_engine_ref_frame test_engine_ref_frame.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (session capability plan) — the engine's renegotiation surface.
+# v1.2.0 (session capability plan) 鈥?the engine's renegotiation surface.
 #
-# N1 — the engine resolves a pluggable session model through the
+# N1 鈥?the engine resolves a pluggable session model through the
 #      registry's session slot and drives it only through
 #      `plugins::ISession` (no concrete module include in `src/engine/`).
-# N2 — `needs_negotiation()` flips on a mutation and clears on the offer.
-# N3 — a host-added track grows the media list; an existing mid never moves.
-# N4 — a track's direction lands on the m-line.
-# N5 / OD-A — a removed track keeps its m-line, marked `inactive`.
-# T2 / T3 — a multi-m-line offer is answered one-to-one, per mid.
+# N2 鈥?`needs_negotiation()` flips on a mutation and clears on the offer.
+# N3 鈥?a host-added track grows the media list; an existing mid never moves.
+# N4 鈥?a track's direction lands on the m-line.
+# N5 / OD-A 鈥?a removed track keeps its m-line, marked `inactive`.
+# T2 / T3 鈥?a multi-m-line offer is answered one-to-one, per mid.
 #
 # Shell transport strategy, no ICE/DTLS handshake involved.
 # ---------------------------------------------------------------------------
 nimrtc_add_engine_test(test_engine_session test_engine_session.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.2.0 (session capability plan) — D3 / D4: the RFC 4733 SDP declaration
+# v1.2.0 (session capability plan) 鈥?D3 / D4: the RFC 4733 SDP declaration
 # and the unknown-payload-type counting semantics.
 #
-# D3 — a default engine offers no telephone-event line (OD-B), an engine
+# D3 鈥?a default engine offers no telephone-event line (OD-B), an engine
 #      that was asked for DTMF declares `a=rtpmap:<pt> telephone-event/8000`
 #      and `a=fmtp:<pt> 0-16` exactly once, and the answer carries the
 #      *negotiated* event codes rather than a blind echo of the offer.
-# D4 — a negotiated telephone-event payload is decoded and reported, and is
+# D4 鈥?a negotiated telephone-event payload is decoded and reported, and is
 #      NOT counted as an unknown audio payload type; an unnegotiated one
 #      still counts as unknown.
 #
@@ -3149,23 +3144,23 @@ nimrtc_add_engine_test(test_engine_session test_engine_session.cpp)
 nimrtc_add_engine_test(test_engine_dtmf test_engine_dtmf.cpp)
 
 # ---------------------------------------------------------------------------
-# v1.4 R1 (redundancy slice) — the RFC 2198 RED payload format, the
+# v1.4 R1 (redundancy slice) 鈥?the RFC 2198 RED payload format, the
 # `plugins::IRedundancyCodec` seam, and the SDP write/parse helpers.
 #
-# test_r1_redundancy      — the RED framing (block headers, timestamp-offset
+# test_r1_redundancy      鈥?the RED framing (block headers, timestamp-offset
 #                           arithmetic, the corrupt-block negative control),
 #                           the seam resolution through the registry, and the
 #                           SDP rtpmap/fmtp golden lines (acceptance #1).
-# test_r1_redundancy_engine — the engine round-trip: an inbound packet on the
+# test_r1_redundancy_engine 鈥?the engine round-trip: an inbound packet on the
 #                           RED payload type is unwrapped and its primary
 #                           block reaches the media path; a corrupt redundant
 #                           block drops exactly one packet
-#                           (redundancy_drops() == 1) — the slice's negative
+#                           (redundancy_drops() == 1) 鈥?the slice's negative
 #                           control.
 #
 # Both link nimrtc::redundancy directly (Q1-a): referencing
 # `redundancy::build_payload` pulls the module's object in, which carries the
-# static initialiser that registers the codec under id "red" — so the engine
+# static initialiser that registers the codec under id "red" 鈥?so the engine
 # tests resolve the seam through the registry.
 # ---------------------------------------------------------------------------
 nimrtc_add_engine_test(test_r1_redundancy test_r1_redundancy.cpp)
@@ -3175,17 +3170,17 @@ nimrtc_add_engine_test(test_r1_redundancy_engine test_r1_redundancy_engine.cpp)
 target_link_libraries(test_r1_redundancy_engine PRIVATE nimrtc::redundancy)
 
 # ---------------------------------------------------------------------------
-# v1.4 R2 (FEC slice) — the sender's budget (acceptance #5) plus the
+# v1.4 R2 (FEC slice) 鈥?the sender's budget (acceptance #5) plus the
 # engine's FEC counters (acceptance #4 / #6).
 #
 # test_r2_fec_budget pins the budget deterministically at
-# `detail::FecState` — the cumulative cap (a group whose repair would push
+# `detail::FecState` 鈥?the cumulative cap (a group whose repair would push
 # the total repair bytes over `fec_overhead_percent` of the protected media
-# is dropped whole, 宁可不发) and the pacer clamp (repairs suspend while
+# is dropped whole, 瀹佸彲涓嶅彂) and the pacer clamp (repairs suspend while
 # the media alone saturates the scheduler's video pacing window, and the
 # actual overhead gauge decays to 0).  It also drives the shell-strategy
 # engine: recovery of a dropped media packet counts in `fec_recovered()`
-# (acceptance #4 — FEC, not RTX), and FEC is off by default (acceptance #6).
+# (acceptance #4 鈥?FEC, not RTX), and FEC is off by default (acceptance #6).
 #
 # The test drives the engine's implementation header directly, so the
 # engine's src/ directory is on its include path (the R4 negotiation test
@@ -3267,8 +3262,8 @@ nimrtc_add_engine_test(test_r4_simulcast_signaling
 # R5 (the ladder split): a multi-encoding stream's share, divided among
 # its encodings by the *same* rule the session split uses
 # (specs/slices/r5-ladder-split.md).  The pure split is tested against
-# the shared `allocate_bandwidth` function — one rule, not two — plus the
-# sum / zero-weight / high→low order / resolution-floor criteria; the
+# the shared `allocate_bandwidth` function 鈥?one rule, not two 鈥?plus the
+# sum / zero-weight / high鈫抣ow order / resolution-floor criteria; the
 # engine-level case drives the stats wiring with the fake BWE.  The
 # split lives in the engine's private headers, so the engine's
 # implementation directory is on the include path, exactly as
@@ -3280,21 +3275,21 @@ target_include_directories(test_r5_ladder_split PRIVATE
     # include two modules' public headers that the engine resolves via its
     # own private links (`nimrtc::video_sdp_attributes` /
     # `nimrtc::video_stats`) and `nimrtc_add_engine_test` does not link:
-    # `video_codec_config.hpp` → `nimrtc/video_sdp_attributes/*` and
-    # `video_stats_bridge.hpp` → `nimrtc/video_stats/*`.  Add their include
+    # `video_codec_config.hpp` 鈫?`nimrtc/video_sdp_attributes/*` and
+    # `video_stats_bridge.hpp` 鈫?`nimrtc/video_stats/*`.  Add their include
     # dirs directly (the modules themselves are already linked).
     "${CMAKE_SOURCE_DIR}/src/modules/video_sdp_attributes/include"
     "${CMAKE_SOURCE_DIR}/src/modules/video_stats/include")
 
 # R6 (the SVC receive): a VP9 SS stream is decoded only up to the
-# requested spatial layer — ancestors must decode, higher layers are
-# pure waste — and up/down switching does not freeze
+# requested spatial layer 鈥?ancestors must decode, higher layers are
+# pure waste 鈥?and up/down switching does not freeze
 # (specs/slices/r6-svc-receive-vp9.md).  `test_r6_svc_receive` pins the
-# per-layer decode accounting and the dependency closure (验收标准 1–2);
+# per-layer decode accounting and the dependency closure (楠屾敹鏍囧噯 1鈥?);
 # `test_r6_layer_switch` drives the runtime request knob up and down and
 # asserts the decode never resets, no keyframe request fires, and
-# `decoded_layer` follows the request (验收标准 3–4).  Both push VP9 RTP
-# into the engine's own receiver and read the engine's stats back — the
+# `decoded_layer` follows the request (楠屾敹鏍囧噯 3鈥?).  Both push VP9 RTP
+# into the engine's own receiver and read the engine's stats back 鈥?the
 # gating wrapper the engine installs is the one under test.
 nimrtc_add_engine_test(test_r6_svc_receive test_r6_svc_receive.cpp)
 nimrtc_add_engine_test(test_r6_layer_switch test_r6_layer_switch.cpp)
@@ -3324,12 +3319,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/CMakeLists.txt")
 endif()
 
 # ---------------------------------------------------------------------------
-# Chrome↔NimRTC DTLS-SRTP interop bridge (tests/wolfssl_dtls/bridge/).
+# Chrome鈫擭imRTC DTLS-SRTP interop bridge (tests/wolfssl_dtls/bridge/).
 #
 # This sub-project is gated by `NIMRTC_BUILD_BRIDGE_TESTS` (off by default)
 # because:
 #   1. It needs to be run interactively with a real browser (Chrome, Firefox,
-#      Safari) — it's not a unit test and CI would always skip it.
+#      Safari) 鈥?it's not a unit test and CI would always skip it.
 #   2. It builds a SECOND standalone wolfSSL (DTLS + SRTP + ECC + AES-GCM)
 #      which slows clean-configure times by 1-2 minutes.
 #   3. The bridge binary is launched by `run_bridge.py` and lives outside
@@ -3340,7 +3335,7 @@ endif()
 #   cmake --build build_msvc --target bridge
 # ---------------------------------------------------------------------------
 if(NIMRTC_BUILD_BRIDGE_TESTS)
-    message(STATUS "NIMRTC_BUILD_BRIDGE_TESTS=ON — adding "
+    message(STATUS "NIMRTC_BUILD_BRIDGE_TESTS=ON 鈥?adding "
                    "tests/wolfssl_dtls/bridge/ (interoperability responder)")
     add_subdirectory(wolfssl_dtls/bridge EXCLUDE_FROM_ALL)
 endif()
@@ -3348,7 +3343,7 @@ endif()
 # ---------------------------------------------------------------------------
 # P3 NVENC hardware encoder smoke test.
 #
-# Talks directly to the NVIDIA Video Codec SDK 13.1 — opens a D3D11 device,
+# Talks directly to the NVIDIA Video Codec SDK 13.1 鈥?opens a D3D11 device,
 # configures an H.264 session, encodes 30 frames of a synthetic gradient,
 # and verifies the output bitstream is valid Annex B (00 00 00 01 prefix
 # + IDR NAL unit).  Skipped (ctest code 77) when no NVIDIA GPU / SDK is
@@ -3388,7 +3383,7 @@ if(NIMRTC_HW_HAVE_NVENC)
         "${CMAKE_SOURCE_DIR}/src/core/include"
         "${NVENC_INCLUDE_DIR}")
     nimrtc_apply_options(test_nvenc_abi_probe LENIENT)
-    # Not registered with ctest — run manually as: cmake --build --target test_nvenc_abi_probe && build/tests/Debug/test_nvenc_abi_probe.exe
+    # Not registered with ctest 鈥?run manually as: cmake --build --target test_nvenc_abi_probe && build/tests/Debug/test_nvenc_abi_probe.exe
 endif()
 # ---------------------------------------------------------------------------
 # v1.2.0 (video plan F8) - the per-stream bandwidth share rule.
@@ -3418,19 +3413,19 @@ add_test(NAME test_bandwidth_allocation
     COMMAND $<TARGET_FILE:test_bandwidth_allocation>)
 set_tests_properties(test_bandwidth_allocation PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_bandwidth_allocation
+    nimrtc_gtest_discover_tests(test_bandwidth_allocation
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
 
 # ---------------------------------------------------------------------------
-# ADR-025 Decision 4 — the engine's RTP packet builder.
+# ADR-025 Decision 4 鈥?the engine's RTP packet builder.
 #
 # The engine's outbound RTP packets are built in exactly one place
 # (`src/engine/src/rtp_packetizer.cpp`), so that the engine's exemption
 # from Layout Invariant 4 has a visible boundary.  The test exercises the
-# `detail::RtpPacketizer` collaborator directly — no engine, no
-# transport, no clock — because that is the shape it has: a pure
+# `detail::RtpPacketizer` collaborator directly 鈥?no engine, no
+# transport, no clock 鈥?because that is the shape it has: a pure
 # function of a packet description.
 #
 # The reference is the *RTP module's own* builder: the test asserts that
@@ -3468,13 +3463,13 @@ add_test(NAME test_rtp_packetizer
     COMMAND $<TARGET_FILE:test_rtp_packetizer>)
 set_tests_properties(test_rtp_packetizer PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_rtp_packetizer
+    nimrtc_gtest_discover_tests(test_rtp_packetizer
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # ---------------------------------------------------------------------------
-# v1.4 plan A3 — the engine's RTCP plane (`detail::RtcpProcessor`).
+# v1.4 plan A3 鈥?the engine's RTCP plane (`detail::RtcpProcessor`).
 #
 # The RTCP behaviour used to be spread over four engine translation
 # units with no named owner, and it could not be tested without a whole
@@ -3483,8 +3478,7 @@ endif()
 # engine, no transport, no crypto, and a *virtual* clock so the report
 # cadences are exercised without sleeping.
 #
-# The test asserts the promises the slice specification enumerates —
-# one test per promise — because a mechanical move fails in exactly one
+# The test asserts the promises the slice specification enumerates 鈥?# one test per promise 鈥?because a mechanical move fails in exactly one
 # way: a promise that was true of the old code quietly stops being true
 # of the new code, and nothing notices because the code still looks
 # right.
@@ -3499,7 +3493,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(test_rtcp_processor
     test_rtcp_processor.cpp
-    # The TU under test, compiled straight into the test — the
+    # The TU under test, compiled straight into the test 鈥?the
     # collaborator is engine-private and the test is its unit test.
     "${CMAKE_SOURCE_DIR}/src/engine/src/rtcp_processor.cpp")
 target_link_libraries(test_rtcp_processor PRIVATE
@@ -3517,13 +3511,13 @@ add_test(NAME test_rtcp_processor
     COMMAND $<TARGET_FILE:test_rtcp_processor>)
 set_tests_properties(test_rtcp_processor PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_rtcp_processor
+    nimrtc_gtest_discover_tests(test_rtcp_processor
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # ---------------------------------------------------------------------------
-# v1.4 plan A1 (ADR-025 Decision 4) — the engine's video plane.
+# v1.4 plan A1 (ADR-025 Decision 4) 鈥?the engine's video plane.
 #
 # The video plane's *orchestration* used to live in `engine_media.cpp`,
 # in a 1329-line function that created and wired ten unrelated
@@ -3532,8 +3526,8 @@ endif()
 # *injected*: the plugin slots are borrowed and the engine-level actions
 # arrive as narrow callables.
 #
-# The test drives that collaborator directly — with fakes for the video
-# plugin seams — because that is the shape it has: a unit-testable
+# The test drives that collaborator directly 鈥?with fakes for the video
+# plugin seams 鈥?because that is the shape it has: a unit-testable
 # object with no engine, no ICE, no DTLS and no crypto behind it.  It
 # asserts one promise per test, so a promise that silently stopped
 # being true fails loudly instead of failing somewhere else.
@@ -3544,7 +3538,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(test_engine_video_pipeline
     test_engine_video_pipeline.cpp
-    # The TU under test, compiled straight into the test — the
+    # The TU under test, compiled straight into the test 鈥?the
     # collaborator is engine-private and the test is its unit test.
     "${CMAKE_SOURCE_DIR}/src/engine/src/video_pipeline.cpp"
     # The collaborator's collaborators: the three policy/resolution
@@ -3583,7 +3577,7 @@ endif()
 # that reaches them (`video_stats_bridge.hpp`) compiles to no-ops when
 # it is absent.  The engine's `VideoState` embeds that bridge **by
 # value**, so the layout of `VideoState` differs between the two
-# configurations — the test and the collaborator must agree on it, or
+# configurations 鈥?the test and the collaborator must agree on it, or
 # the object layout is undefined.
 #
 # So the test follows the engine: when the module is active, the test
@@ -3598,20 +3592,19 @@ add_test(NAME test_engine_video_pipeline
     COMMAND $<TARGET_FILE:test_engine_video_pipeline>)
 set_tests_properties(test_engine_video_pipeline PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_pipeline
+    nimrtc_gtest_discover_tests(test_engine_video_pipeline
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # ---------------------------------------------------------------------------
-# A2 (v1-audio-pipeline-collaborator) — the audio plane's orchestrator,
+# A2 (v1-audio-pipeline-collaborator) 鈥?the audio plane's orchestrator,
 # `detail::AudioPipeline`.
 #
 # The slice moved the audio plane's *behaviour* out of the engine and into
 # an engine-private collaborator (`src/engine/src/audio_pipeline.cpp`), and
-# the move was mechanical.  The test drives that collaborator directly —
-# with fakes for the audio plugin seams and narrow callables for the
-# engine-level actions it borrows — because that is the shape it has: a
+# the move was mechanical.  The test drives that collaborator directly 鈥?# with fakes for the audio plugin seams and narrow callables for the
+# engine-level actions it borrows 鈥?because that is the shape it has: a
 # unit-testable object with no engine, no ICE, no DTLS and no crypto
 # behind it.  It asserts one promise per test (B-16 init resolution, the
 # A-8 loss counters, the five send_audio judgment criteria, the render
@@ -3627,7 +3620,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(test_engine_audio_pipeline
     test_engine_audio_pipeline.cpp
-    # The TU under test, compiled straight into the test — the
+    # The TU under test, compiled straight into the test 鈥?the
     # collaborator is engine-private and the test is its unit test.
     "${CMAKE_SOURCE_DIR}/src/engine/src/audio_pipeline.cpp"
     # The collaborator's collaborators: the outbound RTP packetizer
@@ -3669,21 +3662,21 @@ add_test(NAME test_engine_audio_pipeline
     COMMAND $<TARGET_FILE:test_engine_audio_pipeline>)
 set_tests_properties(test_engine_audio_pipeline PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_audio_pipeline
+    nimrtc_gtest_discover_tests(test_engine_audio_pipeline
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # ---------------------------------------------------------------------------
-# WP-A (remote-desktop plan A1 / E1) — the decoded-frame delivery-path
+# WP-A (remote-desktop plan A1 / E1) 鈥?the decoded-frame delivery-path
 # rule and the frozen capture-capability semantics.
 #
 # Both rules are engine-private, header-only pure functions in
 # `src/engine/src/video_render_path.hpp`:
 #
-#   - `decide_video_render_path()` — GPU surface vs. CPU staging vs.
+#   - `decide_video_render_path()` 鈥?GPU surface vs. CPU staging vs.
 #     incompatible, from (decoder zero-copy, sink GPU, sink CPU);
-#   - `check_capture_capabilities()` — whether a requested capture
+#   - `check_capture_capabilities()` 鈥?whether a requested capture
 #     configuration is supported by the device's advertised
 #     capabilities.
 #
@@ -3715,16 +3708,16 @@ add_test(NAME test_video_render_path
     COMMAND $<TARGET_FILE:test_video_render_path>)
 set_tests_properties(test_video_render_path PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_render_path
+    nimrtc_gtest_discover_tests(test_video_render_path
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # ---------------------------------------------------------------------------
-# Architecture-remediation Phase 0.3 — the hot-path performance baseline.
+# Architecture-remediation Phase 0.3 鈥?the hot-path performance baseline.
 #
-# Phase 3 ("消除热路径上的分配与拷贝") needs a number to compare against,
-# and §0.3 asks for three of them: `send_video()` at 1080p30 (per-call
+# Phase 3 ("娑堥櫎鐑矾寰勪笂鐨勫垎閰嶄笌鎷疯礉") needs a number to compare against,
+# and 搂0.3 asks for three of them: `send_video()` at 1080p30 (per-call
 # heap allocations + CPU), `tick()` (p99), and the scheduler under load
 # (`drain_with()` vs. a concurrent `enqueue()`).
 #
@@ -3788,7 +3781,7 @@ nimrtc_copy_wolfssl_certs(bench_engine_hotpath)
 # The plan's M1 exit criterion is written in terms of *numbers*, and three
 # of them have never been measured: the capture rate (frames/s per
 # megapixel), the encode cost (ms per frame, per backend class, per
-# resolution) and the per-frame CPU budget of the §B.6 table (capture ->
+# resolution) and the per-frame CPU budget of the 搂B.6 table (capture ->
 # convert -> scale -> encode -> packetize).
 #
 # `bench_capture_encode` produces those three as a JSON document on stdout.
@@ -3854,7 +3847,7 @@ endif()
 # estimator (`nimrtc::bwe`), the *shipped* token-bucket pacer
 # (`nimrtc::pacing`) and the *shipped* resolution ladder
 # (`nimrtc::video_bitrate_control`) against a real UDP socket pair whose
-# capacity is enforced by a token bucket — so the congestion is a real
+# capacity is enforced by a token bucket 鈥?so the congestion is a real
 # loss of real packets, and the estimator's real loss path is what
 # reacts.
 #
@@ -3913,7 +3906,7 @@ endif()
 #   - the media plane is the *shipped* video pipeline sending real RTP
 #     over its *own* socket, whose receiving side enforces a
 #     token-bucket capacity (a datagram arriving with an empty bucket is
-#     dropped — a real loss of real packets);
+#     dropped 鈥?a real loss of real packets);
 #   - the two planes therefore ride **different 5-tuples**, which is
 #     exactly what G2 buys.
 #
@@ -3939,7 +3932,7 @@ if(TARGET nimrtc::engine AND TARGET nimrtc::raw_udp AND TARGET nimrtc::transport
         nimrtc::engine
         # The PAL Slice 2 kDefaultRegistrars[] table references every
         # concrete module's register_default_plugins() symbol, so the
-        # engine's open() → register_all_default_plugins() chain needs
+        # engine's open() 鈫?register_all_default_plugins() chain needs
         # all of them linked.  Same set as nimrtc_add_engine_test().
         nimrtc::ice
         nimrtc::rtp
@@ -3972,9 +3965,9 @@ endif()
 #
 # `bench_capture_encode` proves the *capture* side of the zero-copy claim
 # (`bytes_copied == 0` on the DXGI / WGC GPU path).  This probe answers
-# the other half — what the hardware encoder actually accepts on its
-# DirectX input path — because the answer decides the *shape* of the
-# capture → encoder seam:
+# the other half 鈥?what the hardware encoder actually accepts on its
+# DirectX input path 鈥?because the answer decides the *shape* of the
+# capture 鈫?encoder seam:
 #
 #   - an NV12 texture on the encoder's own D3D11 device,
 #   - a BGRA texture on the encoder's own device (the shape the capture
@@ -4011,12 +4004,11 @@ endif()
 # The zero-allocation regression gate.
 #
 # The benchmark itself is NOT a ctest case (see the comment above): the
-# timing numbers are machine-dependent.  The *allocation* count is not —
-# it is exact, and the engine runs no background threads in the "shell"
+# timing numbers are machine-dependent.  The *allocation* count is not 鈥?# it is exact, and the engine runs no background threads in the "shell"
 # profile, so every allocation counted during the measured region belongs
 # to the `send_video()` call itself.
 #
-# Architecture-remediation Phase 3 §3.5 requires `send_video()` at
+# Architecture-remediation Phase 3 搂3.5 requires `send_video()` at
 # 1080p30 to perform **zero** heap allocations per call.  This case turns
 # that requirement into a gate: `--assert-zero-allocs` makes the process
 # exit non-zero when the count is not zero.
@@ -4042,11 +4034,11 @@ if(NIMRTC_BUILD_TESTS)
 endif()
 
 # ---------------------------------------------------------------------------
-# Architecture-remediation Phase 4.2e — dead-module guard.
+# Architecture-remediation Phase 4.2e 鈥?dead-module guard.
 #
 # D2's principle: "either wire it in, or delete it."  A module with a
 # complete implementation, passing unit tests, and no path from the
-# composition root is the worst state — it manufactures the illusion
+# composition root is the worst state 鈥?it manufactures the illusion
 # that a feature exists.
 #
 # `tools/check_dead_modules.py` reads the CMake dependency graph and the
@@ -4058,7 +4050,7 @@ endif()
 # so that a developer sees it next to the other gates, and so that
 # `ctest` alone is enough to catch the regression.  It is skipped (not
 # failed) when no Python interpreter is available, because the check is
-# a build-graph audit, not a runtime behaviour — a missing interpreter
+# a build-graph audit, not a runtime behaviour 鈥?a missing interpreter
 # must not turn into a red build on a machine that has no Python.
 # ---------------------------------------------------------------------------
 if(NIMRTC_BUILD_TESTS)
@@ -4073,7 +4065,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "architecture;guard")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the dead-module guard "
+            "Python3 interpreter not found 鈥?skipping the dead-module guard "
             "(tools/check_dead_modules.py).  CI runs it as a dedicated step.")
     endif()
 endif()
@@ -4129,7 +4121,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "ci;guard")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the merge-gate guard "
+            "Python3 interpreter not found 鈥?skipping the merge-gate guard "
             "(tools/check_ci_ruleset.py).  CI runs it as a dedicated step.")
     endif()
 endif()
@@ -4141,7 +4133,7 @@ endif()
 # of a runner.  The safety of that workflow rests entirely on one
 # distinction: a job that never received a runner (no steps ran, no
 # runner assigned) is re-run, and a job that *ran* and failed is left
-# alone — because that failure belongs to the tree, and re-running it
+# alone 鈥?because that failure belongs to the tree, and re-running it
 # would hide exactly the defect the CI run was for.
 #
 # `tools/ci_retry_runner.py --self-test` pins that classification: the
@@ -4195,7 +4187,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "ci;guard;release")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the CI auto-retry "
+            "Python3 interpreter not found 鈥?skipping the CI auto-retry "
             "classifier self-test (tools/ci_retry_runner.py).  CI runs it "
             "as a dedicated step.")
     endif()
@@ -4207,12 +4199,12 @@ endif()
 # `tools/check_engine_layering.py` enforces three things about
 # `src/engine/`:
 #
-#   * Layout Invariant 4 (ADR-025) — the engine reaches a concrete
+#   * Layout Invariant 4 (ADR-025) 鈥?the engine reaches a concrete
 #     module only through its `plugins::I*` seam, with a named,
 #     enumerated set of exemptions;
-#   * ADR-025 Decision 4 — the outbound RTP packet building is
+#   * ADR-025 Decision 4 鈥?the outbound RTP packet building is
 #     concentrated in one file;
-#   * the remediation plan §4.3 line budget for the engine's internal
+#   * the remediation plan 搂4.3 line budget for the engine's internal
 #     state header (`engine_impl.hpp`), which two unrelated features
 #     have already pushed back over once each.
 #
@@ -4234,7 +4226,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "architecture;guard")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the engine-layering "
+            "Python3 interpreter not found 鈥?skipping the engine-layering "
             "guard (tools/check_engine_layering.py).  CI runs it as a "
             "dedicated step.")
     endif()
@@ -4262,7 +4254,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "release;guard")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the release-body "
+            "Python3 interpreter not found 鈥?skipping the release-body "
             "guard (tools/release_body.py).  CI runs it as a dedicated "
             "step.")
     endif()
@@ -4296,7 +4288,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "release;guard")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the README-release "
+            "Python3 interpreter not found 鈥?skipping the README-release "
             "guard (tools/check_readme_release.py).  CI runs it as a "
             "dedicated step.")
     endif()
@@ -4331,7 +4323,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "release;guard")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the release tag-filter "
+            "Python3 interpreter not found 鈥?skipping the release tag-filter "
             "guard (tools/check_release_tag_filter.py).  CI runs it as a "
             "dedicated step.")
     endif()
@@ -4360,7 +4352,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "ci;guard")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the workflow-expression "
+            "Python3 interpreter not found 鈥?skipping the workflow-expression "
             "guard (tools/check_workflow_expressions.py).  CI runs it as a "
             "dedicated step.")
     endif()
@@ -4396,7 +4388,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "ci;guard")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the workflow-PowerShell "
+            "Python3 interpreter not found 鈥?skipping the workflow-PowerShell "
             "guard (tools/check_workflow_powershell.py).  CI runs it as a "
             "dedicated step.")
     endif()
@@ -4405,11 +4397,11 @@ endif()
 # ---------------------------------------------------------------------------
 # The v1.4 plan's verification table, executed.
 #
-# The plan's §10 is a table of claims about the tree, each a `rg` a
+# The plan's 搂10 is a table of claims about the tree, each a `rg` a
 # person is meant to run by hand.  Hand-run tables drift: the tree moves,
 # the plan does not, and the next reader follows a table that describes
 # a tree that no longer exists -- which is exactly what happened to
-# §10 between 2026-11-19 and 2026-11-24 (three items landed and the
+# 搂10 between 2026-11-19 and 2026-11-24 (three items landed and the
 # table still said they had not).
 #
 # So the table is run, and a claim that no longer holds is *reported*.
@@ -4420,7 +4412,7 @@ endif()
 # It does not fail the build when a claim goes stale: a plan that has
 # moved on is a documentation task, not a code defect, and a build that
 # goes red for it teaches people to ignore the build.  The report is
-# the signal; §0a is where the correction goes.
+# the signal; 搂0a is where the correction goes.
 # ---------------------------------------------------------------------------
 if(NIMRTC_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -4434,7 +4426,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "ci;guard")
     else()
         message(STATUS
-            "Python3 interpreter not found — skipping the v1.4-plan status "
+            "Python3 interpreter not found 鈥?skipping the v1.4-plan status "
             "checker (tools/check_v14_plan_status.py).  CI runs it as a "
             "dedicated step.")
     endif()
@@ -4471,7 +4463,7 @@ if(NIMRTC_BUILD_TESTS)
             LABELS "ci;guard")
     else()
         message(STATUS
-            "node or python3 not found — skipping the TURN-server acceptance "
+            "node or python3 not found 鈥?skipping the TURN-server acceptance "
             "mutation test (tools/check_turn_server_acceptance_selftest.py).  "
             "CI runs it as a dedicated step.")
     endif()

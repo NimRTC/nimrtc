@@ -8,7 +8,7 @@
 ## Goal (this cut)
 
 The first demo target is **two engines in one page** (owner decision
-C5-1's default): an `Emscripten`/`wasm32` module that runs the `transport`
+C5-1's default): an `Emscripten`/wasm32 module that runs the `transport`
 profile twice, looped through the page's own memory, so the demo needs
 **no server** and no browser DTLS contract.  Chrome ↔ wasm is a later
 question, not this one.
@@ -22,23 +22,37 @@ question, not this one.
 
 ## What was checked in this tree
 
-Checked on the Windows host, 2026-12-12:
+Checked on the Windows host, 2026-12-12, with Emscripten **7.0.5**
+(`emsdk install latest`, SDK commit `0c579737`) and Ninja 1.12.1:
 
-- **No emscripten toolchain is installed** (`emcc` is not on `PATH`), so a
-  real spike could not run here.  This is the blocking fact for this cut.
-- The engine's platform surface is the usual one: threads
-  (`std::thread`), monotonic clocks, UDP sockets, and the vendored crypto
-  stack.  Emscripten supports all four (pthreads need
-  `-pthread -sPROXY_TO_PTHREAD`; UDP is emulated over WebSockets, so a
-  loopback pair is the natural first shape).
-- The `transport` profile is the right first target: it links L0 + L1 and
-  skips L2 codecs, which is exactly the layer set a browser demo needs
-  before it needs media.
+- **`transport` builds for wasm32.**  `emcmake cmake -G Ninja` configures
+  the tree, and `nimrtc_transport` compiles and links as static libraries,
+  including the vendored wolfSSL DTLS stack and the raw-UDP module.
+- **`ice` builds for wasm32** after four flag-level workarounds (below):
+  libjuice and `tcp_ice.cpp` both compile.
+- **`engine` does not build yet.**  Two vendored dependencies fail first:
+  - **msquic** (`web_transport`) has no wasm32 platform layer
+    (`msquic_posix.h: Unsupported Platform`),
+  - **quictls** (msquic's OpenSSL fork) fails its Makefile configure.
+  Both are WebTransport-only.  A wasm build must drop
+  `web_transport`/msquic (a configuration switch), not port it.
+
+### Flags the spike needed
+
+| Flag | Why |
+|---|---|
+| `-Wno-unsequenced-volatile` (C and C++) | wolfSSL's `misc.c` trips Clang 20's new `-Wunsequenced-volatile`; the tree builds with `-Werror` |
+| `-Wno-incompatible-pointer-types` (C) | libjuice's `agent.c` / `turn_tcp.c` pass `sockaddr_storage*` where `sockaddr*` is expected; wasm32's headers make this an error |
+| `-include stdlib.h -include locale.h -D_GNU_SOURCE` (C++) | Emscripten's libc++ locale fallback needs `uselocale` / `strtof_l` / `strtod_l` visible before `<chrono>` is parsed |
+
+The engine surface itself is wasm-compatible: threads (`std::thread`),
+monotonic clocks, UDP sockets (emulated over WebSockets) are all
+supported by Emscripten (`-pthread -sPROXY_TO_PTHREAD` for pthreads).
 
 ## What a spike must answer next
 
-1. Does wolfSSL's DTLS handshake complete under Emscripten with the
-   vendored configuration (`-pthread`, `ALLOW_MEMORY_GROWTH`)?
+1. Does wolfSSL's DTLS handshake **run** (not just compile) under
+   Emscripten with `-pthread` and `ALLOW_MEMORY_GROWTH`?
 2. Does libjuice's host-candidate path work when both peers are in the
    same wasm instance (loopback emulation)?
 3. What is the module's size, and does it fit a page's budget?
@@ -47,12 +61,12 @@ Checked on the Windows host, 2026-12-12:
 
 - **Backends:** wolfSSL DTLS + libsrtp, libjuice ICE (the shipped pair).
 - **First demo:** two engines in one page.
-- **Blocking fact:** no emscripten toolchain on the host, so the spike
-  could not run; this cut records the plan and the questions instead of
-  guessing answers.
+- **Build switch needed:** a wasm configuration that omits
+  `web_transport` (msquic has no wasm32 port).
+- **Open:** the handshake/loopback runtime questions above; compilation
+  alone does not answer them.
 
 The hidden `wasm` CMake preset and the toolchain file
 (`cmake/toolchains/wasm32-emscripten.cmake`) are deliberately **not**
-added yet: a preset that cannot configure anywhere in the repo is a
-decoration.  When a host has emcc, the spike adds them together with its
-results.
+added yet: they should land together with the msquic switch and the
+runtime spike, so the preset configures cleanly from a clean tree.

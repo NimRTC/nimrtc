@@ -28,12 +28,12 @@ if(NOT GTEST_FOUND)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_nvcodec_roundtrip — the hardware round-trip proof (plan item B10a)
+# test_nvcodec_roundtrip 鈥?the hardware round-trip proof (plan item B10a)
 # -----------------------------------------------------------------------------
 # This is a *host-dependent* test: it needs a real GPU with the matching
 # driver.  Every case calls GTEST_SKIP() when the backend is not compiled
 # in or not available on the host, so it never fails a machine without
-# NVIDIA hardware — it just reports the skip reason.
+# NVIDIA hardware 鈥?it just reports the skip reason.
 #
 # The covered paths are:
 #   - the NVENC -> NVDEC round trip,
@@ -44,10 +44,13 @@ endif()
 #   - the codec-generic leg (H.265 / AV1), which proves the driver
 #     integration really is codec-parameterised and not H.264-only,
 #   - and a decoder-only leg that decodes a self-contained H.264 bitstream
-#     checked into src/modules/nvcodec/tests/nvdec_test_vector.hpp — so the
+#     checked into src/modules/nvcodec/tests/nvdec_test_vector.hpp 鈥?so the
 #     decode path can be verified on a host whose NVENC session is
 #     unusable.
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_nvcodec_roundtrip test_nvcodec_roundtrip.cpp)
 
 set_target_properties(test_nvcodec_roundtrip PROPERTIES
@@ -72,13 +75,13 @@ set_tests_properties(modules_nvcodec_tests_test_nvcodec_roundtrip
     PROPERTIES TIMEOUT 120)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_nvcodec_roundtrip
+    nimrtc_gtest_discover_tests(test_nvcodec_roundtrip
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 60)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_nvcodec_zero_copy — the B10 zero-copy path, on real hardware
+# test_nvcodec_zero_copy 鈥?the B10 zero-copy path, on real hardware
 # -----------------------------------------------------------------------------
 # The zero-copy path is a claim about a *negative* ("the picture never
 # reached the CPU"), so the test has to make that negative observable:
@@ -117,18 +120,18 @@ set_tests_properties(modules_nvcodec_tests_test_nvcodec_zero_copy
     PROPERTIES TIMEOUT 120)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_nvcodec_zero_copy
+    nimrtc_gtest_discover_tests(test_nvcodec_zero_copy
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 60)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_vt_common — the platform-independent VideoToolbox helpers
+# test_vt_common 鈥?the platform-independent VideoToolbox helpers
 # -----------------------------------------------------------------------------
 # The VideoToolbox encoder / decoder are macOS-only, but the bitstream
 # plumbing they depend on (AV1 low-overhead OBU <-> Annex-B, AVCC ->
 # Annex-B, the Annex-B scanner, the OS-version gate) is pure byte
-# manipulation — so it is testable on every host, including the Windows
+# manipulation 鈥?so it is testable on every host, including the Windows
 # CI box.
 # -----------------------------------------------------------------------------
 add_executable(test_vt_common test_vt_common.cpp)
@@ -154,13 +157,13 @@ add_test(NAME modules_nvcodec_tests_test_vt_common
 set_tests_properties(modules_nvcodec_tests_test_vt_common PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_vt_common
+    nimrtc_gtest_discover_tests(test_vt_common
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_hevc_pts — Q1b: H.265 parameter-set parsing + the mid-stream switch
+# test_hevc_pts 鈥?Q1b: H.265 parameter-set parsing + the mid-stream switch
 # -----------------------------------------------------------------------------
 # Two halves, both in this module's private `src/` tree:
 #
@@ -198,7 +201,7 @@ add_test(NAME modules_nvcodec_tests_test_hevc_pts
 # Registered the explicit way, not through `gtest_discover_tests`: the
 # discovery step *runs the executable*, and this suite opens the GPU.  A
 # build that ran discovery would spin up NVENC / NVDEC on every `cmake
-# --build` — and a GPU driver that is slow or wedged would then stall
+# --build` 鈥?and a GPU driver that is slow or wedged would then stall
 # the build itself.  CTest still runs the whole binary; the case names
 # simply are not pre-expanded at build time.
 set_tests_properties(modules_nvcodec_tests_test_hevc_pts

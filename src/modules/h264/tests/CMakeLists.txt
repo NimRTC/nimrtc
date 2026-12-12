@@ -23,8 +23,11 @@ if(NOT GTEST_FOUND)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_h264_codec — bitstream + stub decoder + plugin adapter tests
+# test_h264_codec 鈥?bitstream + stub decoder + plugin adapter tests
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_h264_codec test_h264_codec.cpp)
 
 set_target_properties(test_h264_codec PROPERTIES
@@ -46,13 +49,13 @@ add_test(NAME modules_h264_tests_test_h264_codec
 set_tests_properties(modules_h264_tests_test_h264_codec PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_h264_codec
+    nimrtc_gtest_discover_tests(test_h264_codec
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_openh264_software — the REAL software H.264 codec (remote-desktop
+# test_openh264_software 鈥?the REAL software H.264 codec (remote-desktop
 # plan WP-B).  Only built when the vendored OpenH264 source tree is
 # present and NIMRTC_PLUGINS_OPENH264=ON; otherwise the synthetic stub
 # stays in charge and there is nothing to test here.
@@ -80,14 +83,14 @@ if(NIMRTC_PLUGINS_OPENH264 AND NIMRTC_VENDORED_OPENH264 AND
     set_tests_properties(modules_h264_tests_test_openh264_software PROPERTIES TIMEOUT 60)
 
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(test_openh264_software
+        nimrtc_gtest_discover_tests(test_openh264_software
             PROPERTIES TIMEOUT 60
             DISCOVERY_TIMEOUT 10)
     endif()
 endif()
 
 # -----------------------------------------------------------------------------
-# test_dxva_hardware — the Microsoft DXVA / Media Foundation decoder.
+# test_dxva_hardware 鈥?the Microsoft DXVA / Media Foundation decoder.
 #
 # Only built on Windows with NIMRTC_PLUGINS_DXVA=ON: the backend row
 # only exists in the registry when the plugin is compiled in, so on any
@@ -115,14 +118,14 @@ if(WIN32 AND NIMRTC_PLUGINS_DXVA)
     set_tests_properties(modules_h264_tests_test_dxva_hardware PROPERTIES TIMEOUT 60)
 
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(test_dxva_hardware
+        nimrtc_gtest_discover_tests(test_dxva_hardware
             PROPERTIES TIMEOUT 60
             DISCOVERY_TIMEOUT 10)
     endif()
 endif()
 
 # -----------------------------------------------------------------------------
-# test_hw_backends — HW backend registry + helper unit tests
+# test_hw_backends 鈥?HW backend registry + helper unit tests
 # -----------------------------------------------------------------------------
 # This test file accesses the private header src/hw_backend_base.hpp via the
 # include path. The PRIVATE include directory is added below so the test exe
@@ -147,14 +150,14 @@ target_link_libraries(test_hw_backends PRIVATE
     GTest::gtest)
 
 # Skip this test on hosts without a GPU/SDK link. The test itself probes the
-# SDK and is safe to run when none of the HW plugins are enabled — it just
+# SDK and is safe to run when none of the HW plugins are enabled 鈥?it just
 # verifies the dispatch surface and the helper functions.
 add_test(NAME modules_h264_tests_test_hw_backends
          COMMAND test_hw_backends)
 set_tests_properties(modules_h264_tests_test_hw_backends PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_hw_backends
+    nimrtc_gtest_discover_tests(test_hw_backends
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

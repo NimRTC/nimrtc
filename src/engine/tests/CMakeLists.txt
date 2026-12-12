@@ -19,11 +19,14 @@
 #
 # The connectivity half (`test_engine_connectivity.cpp`) pins the N4
 # projection vocabulary (`TransportStatsProjector`) and the D6 profile
-# resolution (`engine_connectivity_profile.hpp`) — both private engine
-# collaborators — with pure functions, so it needs no network and no
+# resolution (`engine_connectivity_profile.hpp`) 鈥?both private engine
+# collaborators 鈥?with pure functions, so it needs no network and no
 # plugin backends.
 # =============================================================================
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_engine_device_policy
     test_engine_device_policy.cpp
     )
@@ -73,20 +76,20 @@ set_tests_properties(engine_device_policy_tests PROPERTIES TIMEOUT 60)
 
 nimrtc_copy_wolfssl_certs(test_engine_device_policy)
 # The engine links the WebTransport / QUIC seam, so the test binary needs
-# msquic.dll next to it on Windows — otherwise the discovery probe (which
+# msquic.dll next to it on Windows 鈥?otherwise the discovery probe (which
 # runs the .exe to enumerate cases) dies with STATUS_DLL_NOT_FOUND.  The
 # PRE_TEST mode below defers that probe to test-time, by which point the
 # POST_BUILD DLL copy has completed (cmake/NimRTCTest.cmake:130-134).
 nimrtc_copy_msquic_dll(test_engine_device_policy)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_device_policy
+    nimrtc_gtest_discover_tests(test_engine_device_policy
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # -----------------------------------------------------------------------------
-# v1-audio-device-engine (D1) — the engine-driven audio device layer.
+# v1-audio-device-engine (D1) 鈥?the engine-driven audio device layer.
 #
 # The audio-device half drives a real `NimRTCEngine` with fake capture /
 # playback devices and the same fake ICE / DTLS / codec set the top-level
@@ -139,14 +142,14 @@ set_tests_properties(engine_audio_device_tests PROPERTIES TIMEOUT 60)
 nimrtc_copy_wolfssl_certs(test_engine_audio_device)
 nimrtc_copy_msquic_dll(test_engine_audio_device)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_audio_device
+    nimrtc_gtest_discover_tests(test_engine_audio_device
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # -----------------------------------------------------------------------------
-# v3-n4-d6 connectivity (N4 / D6) — pure-function tests of the two private
+# v3-n4-d6 connectivity (N4 / D6) 鈥?pure-function tests of the two private
 # engine collaborators.
 # -----------------------------------------------------------------------------
 add_executable(test_engine_connectivity
@@ -158,7 +161,7 @@ if(WIN32)
 endif()
 
 # The connectivity tests call only the private engine collaborators, so
-# they need no concrete plugin backends — the engine library carries the
+# they need no concrete plugin backends 鈥?the engine library carries the
 # two TUs (`engine_transport_stats.cpp`, `engine_connectivity_profile.cpp`)
 # whose symbols the tests resolve.
 #
@@ -166,7 +169,7 @@ endif()
 # unified registrar table, which holds a reference to
 # `&nimrtc::datachannel::register_default_plugins`.  `nimrtc::engine`
 # links that OBJECT library PUBLIC-ly, so the symbol has to resolve here
-# too — the same fix the top-level `tests/CMakeLists.txt` applies to every
+# too 鈥?the same fix the top-level `tests/CMakeLists.txt` applies to every
 # engine-linking test.
 target_link_libraries(test_engine_connectivity PRIVATE
     nimrtc::engine
@@ -191,14 +194,14 @@ nimrtc_apply_options(test_engine_connectivity LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_connectivity)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_connectivity
+    nimrtc_gtest_discover_tests(test_engine_connectivity
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # -----------------------------------------------------------------------------
-# v1-gm-srtp-profile (A8b) — tests of the private SRTP profile resolution
+# v1-gm-srtp-profile (A8b) 鈥?tests of the private SRTP profile resolution
 # table.
 #
 # `engine_srtp_profile.hpp` is a **private** engine TU header (same shape as
@@ -236,14 +239,14 @@ nimrtc_apply_options(test_engine_srtp_profile LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_srtp_profile)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_srtp_profile
+    nimrtc_gtest_discover_tests(test_engine_srtp_profile
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # -----------------------------------------------------------------------------
-# v1-ice-recovery (N3) — tests of the private ICE-recovery state machine.
+# v1-ice-recovery (N3) 鈥?tests of the private ICE-recovery state machine.
 #
 # `engine_ice_recovery.hpp` is a **private** engine TU header (same shape as
 # `engine_transport_stats.hpp` / `engine_connectivity_profile.hpp`), so the
@@ -281,7 +284,7 @@ nimrtc_apply_options(test_engine_ice_recovery LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_ice_recovery)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_ice_recovery
+    nimrtc_gtest_discover_tests(test_engine_ice_recovery
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -328,7 +331,7 @@ nimrtc_apply_options(test_engine_turn_credentials LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_turn_credentials)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_turn_credentials
+    nimrtc_gtest_discover_tests(test_engine_turn_credentials
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -377,7 +380,7 @@ nimrtc_apply_options(test_engine_path_change LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_path_change)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_path_change
+    nimrtc_gtest_discover_tests(test_engine_path_change
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -392,9 +395,9 @@ endif()
 # `failure_from_reason()` mapping with pure functions; the second half
 # drives a real `NimRTCEngine` with the stateful fake ICE transport and a
 # stateful fake DTLS session (reused from the recovery test's pattern) to
-# prove the wiring end-to-end: open() → kConnecting, ICE up → kConnected,
-# an N3 restart → kReconnecting, the terminal → kFailed + kIceFailed, a
-# DTLS failure → kDtlsFailed, and stop()/hangup() → kClosed, with the N3 /
+# prove the wiring end-to-end: open() 鈫?kConnecting, ICE up 鈫?kConnected,
+# an N3 restart 鈫?kReconnecting, the terminal 鈫?kFailed + kIceFailed, a
+# DTLS failure 鈫?kDtlsFailed, and stop()/hangup() 鈫?kClosed, with the N3 /
 # N8 details attached to every report.
 add_executable(test_engine_call_state
     test_engine_call_state.cpp
@@ -427,7 +430,7 @@ nimrtc_apply_options(test_engine_call_state LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_call_state)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_call_state
+    nimrtc_gtest_discover_tests(test_engine_call_state
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)

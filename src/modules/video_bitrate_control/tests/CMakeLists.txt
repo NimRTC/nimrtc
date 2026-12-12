@@ -1,4 +1,7 @@
 # modules/video_bitrate_control/tests/CMakeLists.txt
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_video_bitrate_control
     test_video_bitrate_control.cpp
     )

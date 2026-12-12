@@ -23,11 +23,14 @@ if(NOT GTEST_FOUND)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_hw_backends — the VP9 backend table (remote-desktop plan item B11).
+# test_hw_backends 鈥?the VP9 backend table (remote-desktop plan item B11).
 # The test verifies the *seam*: the stub row always exists, the optional
 # libvpx row is present only when the vendored build is compiled in, and
 # every unavailable row reports `available() == false` **with a reason**.
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_vp9_hw_backends test_hw_backends.cpp)
 
 set_target_properties(test_vp9_hw_backends PROPERTIES
@@ -48,13 +51,13 @@ add_test(NAME modules_vp9_tests_test_hw_backends
 set_tests_properties(modules_vp9_tests_test_hw_backends PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_vp9_hw_backends
+    nimrtc_gtest_discover_tests(test_vp9_hw_backends
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_vp9_svc — the slice r6-svc-receive-vp9 wire parsing (RFC 9559
+# test_vp9_svc 鈥?the slice r6-svc-receive-vp9 wire parsing (RFC 9559
 # payload descriptor + SS structure + the spatial-layer dependency
 # closure).  The receive gate in the engine relies on this module owning
 # the authoritative parse; these tests pin the wire bytes the module and
@@ -78,7 +81,7 @@ add_test(NAME modules_vp9_tests_test_vp9_svc
 set_tests_properties(modules_vp9_tests_test_vp9_svc PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_vp9_svc
+    nimrtc_gtest_discover_tests(test_vp9_svc
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()

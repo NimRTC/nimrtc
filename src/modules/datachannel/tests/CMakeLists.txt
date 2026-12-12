@@ -6,11 +6,11 @@
 #   - test_datachannel         (P1): IDataChannel interface + SimpleDataChannelFactory
 #                                    + DataChannelConfig / Reliability enum.
 #   - test_sctp_data_channel   (P2): SctpDataChannel + SctpDataChannelFactory +
-#                                    register_default_plugins() — backed by a
+#                                    register_default_plugins() 鈥?backed by a
 #                                    MockSctpSocket so no real SCTP handshake
 #                                    is required.
 #
-# Built via GoogleTest (FetchContent if not installed) — mirrors the
+# Built via GoogleTest (FetchContent if not installed) 鈥?mirrors the
 # layout in src/sctp/tests/CMakeLists.txt.
 # =============================================================================
 
@@ -33,8 +33,11 @@ if(NOT GTEST_FOUND)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_datachannel — interface + SimpleDataChannelFactory (P1 surface)
+# test_datachannel 鈥?interface + SimpleDataChannelFactory (P1 surface)
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_datachannel test_datachannel.cpp)
 
 set_target_properties(test_datachannel PROPERTIES
@@ -50,11 +53,11 @@ target_link_libraries(test_datachannel PRIVATE
     GTest::gtest)
 
 # -----------------------------------------------------------------------------
-# test_sctp_data_channel — SctpDataChannel / SctpDataChannelFactory / registration (P2)
+# test_sctp_data_channel 鈥?SctpDataChannel / SctpDataChannelFactory / registration (P2)
 #
 # P2 needs both nimrtc::datachannel (the SctpDataChannel class) and
 # nimrtc::sctp (the ISctpSocket seam type used in the test injection
-# constructor) — both are PUBLIC dependencies of nimrtc::datachannel
+# constructor) 鈥?both are PUBLIC dependencies of nimrtc::datachannel
 # (the latter transitively via the module's PUBLIC link to nimrtc::sctp).
 # -----------------------------------------------------------------------------
 add_executable(test_sctp_data_channel test_sctp_data_channel.cpp)
@@ -72,13 +75,13 @@ target_link_libraries(test_sctp_data_channel PRIVATE
     GTest::gtest_main
     GTest::gtest)
 
-# NOTE: No top-level add_test() —see modules/audio3a/tests/CMakeLists.txt
+# NOTE: No top-level add_test() 鈥攕ee modules/audio3a/tests/CMakeLists.txt
 # for the rationale (CMake 4.0 multi-config conditional bug).
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_datachannel
+    nimrtc_gtest_discover_tests(test_datachannel
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_sctp_data_channel
+    nimrtc_gtest_discover_tests(test_sctp_data_channel
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

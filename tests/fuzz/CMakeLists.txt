@@ -1,13 +1,13 @@
-# tests/fuzz/CMakeLists.txt — fuzz targets + corpus replay driver
+# tests/fuzz/CMakeLists.txt 鈥?fuzz targets + corpus replay driver
 # ----------------------------------------------------------------------------
 # Two things live here:
 #
-#   1. `nimrtc_fuzz_targets` — a static library holding the three
+#   1. `nimrtc_fuzz_targets` 鈥?a static library holding the three
 #      `run_*()` entry points (SDP / RTP / video payload).  The entry
 #      points are plain functions, so both the libFuzzer harnesses and
 #      the replay driver can call them.
 #
-#   2. `test_fuzz_replay` — an ordinary test executable that replays
+#   2. `test_fuzz_replay` 鈥?an ordinary test executable that replays
 #      the seed corpus (plus a deterministic mutation set) through
 #      those entry points.  It runs on every platform, on every
 #      commit, and it needs no special toolchain.
@@ -70,6 +70,9 @@ set_target_properties(nimrtc_fuzz_targets PROPERTIES
 # ----------------------------------------------------------------------------
 # The corpus replay driver (runs everywhere)
 # ----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_fuzz_replay
     fuzz_replay.cpp)
 
@@ -80,7 +83,7 @@ target_link_libraries(test_fuzz_replay
         nimrtc_fuzz_targets)
 
 # The corpus lives in the source tree; the driver reads it at runtime.
-# The seeds are *text* (`.hex`, plus the `.sdp` seeds) — binary blobs
+# The seeds are *text* (`.hex`, plus the `.sdp` seeds) 鈥?binary blobs
 # are not checked in.  `tools/make_corpus.py --materialize <dir>`
 # regenerates the raw byte corpus that libFuzzer wants.
 target_compile_definitions(test_fuzz_replay PRIVATE

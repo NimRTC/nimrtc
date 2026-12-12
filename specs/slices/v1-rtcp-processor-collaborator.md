@@ -153,26 +153,25 @@ RFC 3550 §6.4.1 的报告块计算、RFC 3611 的 XR 块、RFC 5104 的 TMMBR
 
 ADR-025 Decision 4 已经有形状了：**符号级**集中 + **自测**。
 
-本片把它扩到 RTCP 一侧：
+本片把它扩到 RTCP 一侧。**符号清单与例外表不在本文重复**（ZD-054）：
+唯一真源是 `tools/check_engine_layering.py` 里的
+`CONCENTRATED_SYMBOLS` / `CONCENTRATION_EXEMPTIONS` 两张表。
+本文只规定**判据**：
 
-```
-rtp::PacketBuilder   → 只能在 rtp_packetizer.cpp
-rtp::RrBuilder       → 只能在 rtcp_processor.cpp
-rtp::SrBuilder       → 只能在 rtcp_processor.cpp
-rtp::RtcpBlockKind   → 只能在 rtcp_processor.cpp
-rtp::demux_rtcp      → 只能在 rtcp_processor.cpp
-```
+- 每个 RTCP 词汇符号在引擎里**只有一个 owner 文件**；
+- 任何**例外**必须写进 `CONCENTRATION_EXEMPTIONS`，形如
+  `文件 × rtp::符号`（如 `engine_scratch.hpp × rtp::RtcpBlock`），且带理由注释；
+- 守卫的工具化对账（`check_spec_parity` / `check_stale_exemptions`）保证
+  例外表不会漂移：**本文写出的 `文件 × rtp::符号` 对必须在表里**，且**表里每一条
+  仍然被树需要**（没人用的例外 = 没人审过的洞，同样要删）。
 
 **为什么是符号级而不是 include 级**：与 Decision 4 的理由完全一样 ——
 引擎在**收**方向与**发**方向都要用 `rtp::`，而这两半各有各的 owner。
 include 级规则会把合法的另一半也禁掉。
 
-**为什么这五个符号**：它们是 RTCP 平面的**词汇表**。今天它们散在
-`engine_media.cpp`（`demux_rtcp` / `RtcpBlockKind` / `Parser::parse_sr`）、
-`engine_rtcp.cpp`（`RrBuilder` / `ReportBlock`）、`engine_rtcp_xr.cpp`
-（`SrBuilder` / `XrBlock` / `build_xr` / `TmmbrEntry`）里。
-搬完之后，**RTCP 的词汇表在一个文件里**，而「一个 RTCP 词汇表的第二处」
-就是漂移。
+**为什么清单只写一处**：这份规格的验收点曾与守卫各列一份清单，
+靠人同步。结果是 `engine_media.cpp` 里的 `rtp::SenderReport` **两边都没登记**
+—— checker 绿，验收点也过，而一处未登记的例外混进了「类型收口」的证明里。
 
 ### 五、行为不变的具体承诺
 
@@ -341,6 +340,19 @@ if (!sink_(ssrc, out)) { ... }     // ← out 已经悬垂
 
 4. **规格 §验收标准 8** 说 12 条行为承诺「逐条被单元测试断言」。实现做到了，
    但**多**了几条（cadence、协商闸门、SRTCP 路径），一共 26 个测试。
+
+5. **§四「守卫的形状」不再列符号清单**（ZD-054，2026-12-11）。本文原来列了五个
+   符号，守卫的 `CONCENTRATED_SYMBOLS` 是另一份十一个符号的清单，例外表又是第三份
+   —— 三份靠人同步。实际的漏子是 `engine_media.cpp` 里的 `rtp::SenderReport`
+   （SR 经不透明指针交给时间线，回调里 `static_cast` 回来）：**规格没写、守卫表也没有**
+   → checker 绿、验收点也过，一处未登记的例外混进了「类型收口」的证明里。
+
+   处置：清单的唯一真源是 `tools/check_engine_layering.py` 的两张表；
+   `rtp::SenderReport` 现在登记为 owner `rtcp_processor.cpp`，例外
+   `engine_media.cpp × rtp::SenderReport` 带理由注释。守卫新增两项工具化对账：
+   `check_spec_parity`（本文写出的 `(文件, 符号)` 对必须在表里）与
+   `check_stale_exemptions`（表里的每一条必须仍被树需要），两者都有自测反证用例。
+   §验收标准 11「守卫对当前树跑绿」已覆盖它们 —— 不新增验收点，避免改号。
 
 ### 五、验证
 

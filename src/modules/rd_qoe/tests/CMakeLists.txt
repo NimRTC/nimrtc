@@ -13,6 +13,9 @@
 #                            sharp picture must score above the blurred one)
 #   - qoe_bound_*              J3: the collector's own boundedness
 # =============================================================================
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_qoe_metrics.cpp
     DEPS nimrtc::rd_qoe)
 

@@ -21,6 +21,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_video_rtcp_feedback
     test_video_rtcp_feedback.cpp
     )
@@ -42,7 +45,7 @@ set_tests_properties(modules_video_rtcp_feedback_tests_test_video_rtcp_feedback
                      PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_rtcp_feedback
+    nimrtc_gtest_discover_tests(test_video_rtcp_feedback
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

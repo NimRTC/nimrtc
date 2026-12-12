@@ -36,10 +36,12 @@ test('wasm-runtime.md 明确第一个演示目标是一页两引擎', () => {
 // ---------------------------------------------------------------------------
 // 验收标准 3：阻塞被如实记录。
 // ---------------------------------------------------------------------------
-test('wasm-runtime.md 记录 emscripten 工具链缺失', () => {
+test('wasm-runtime.md 记录 wasm 构建的阻塞', () => {
   const doc = read(DOC);
   assert.match(doc, /emscripten/i);
-  assert.match(doc, /blocking/i);
+  // The spike ran with emsdk installed, so the record is now the
+  // engine-level blocker; a host without emcc still counts.
+  assert.match(doc, /msquic|blocking|emcc is not on/i);
 });
 
 // ---------------------------------------------------------------------------

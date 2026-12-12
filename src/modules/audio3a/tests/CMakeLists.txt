@@ -33,6 +33,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_audio3a_plugin test_audio3a_plugin.cpp)
 
 set_target_properties(test_audio3a_plugin PROPERTIES
@@ -60,7 +63,7 @@ target_link_libraries(test_audio3a_plugin PRIVATE
 # tests show as NOT_AVAILABLE under multi-config generators when ctest is
 # invoked without `-C <config>`).
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_audio3a_plugin
+    nimrtc_gtest_discover_tests(test_audio3a_plugin
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -86,7 +89,7 @@ target_link_libraries(test_webrtc_audio3a PRIVATE
     GTest::gtest)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_webrtc_audio3a
+    nimrtc_gtest_discover_tests(test_webrtc_audio3a
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -114,7 +117,7 @@ target_link_libraries(test_audio3a_erle PRIVATE
     GTest::gtest)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_audio3a_erle
+    nimrtc_gtest_discover_tests(test_audio3a_erle
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 60)
 endif()

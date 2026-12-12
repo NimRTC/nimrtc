@@ -15,13 +15,16 @@
 #                            reassembly across transport records, the
 #                            malformed-frame rejection and the counters
 # =============================================================================
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_rd_input.cpp
     DEPS nimrtc::rd_input)
 
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_rd_input_g5_g6.cpp
     DEPS nimrtc::rd_input)
 
-# Plan G1 / G2: the NimRTC-native control channel — the framing, the
+# Plan G1 / G2: the NimRTC-native control channel 鈥?the framing, the
 # reassembly and the malformed-frame rejection.
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_control_channel.cpp
     DEPS nimrtc::rd_input)

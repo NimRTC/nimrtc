@@ -129,6 +129,10 @@ option(NIMRTC_MODULE_AUDIO3A "Build audio 3A module"                  ON)
 option(NIMRTC_MODULE_ICE  "Build ICE module"                         ON)
 option(NIMRTC_MODULE_SRTP "Build SRTP module"                        ON)
 option(NIMRTC_MODULE_DTLS "Build DTLS module"                        ON)
+# v1.4.x Track C (C7, Android): the WebTransport / QUIC seam.  msquic has
+# no wasm32 or Android platform layer in this tree, so a cross build can
+# switch it off.  The default stays ON so no existing artifact changes.
+option(NIMRTC_MODULE_WEB_TRANSPORT "Build WebTransport / QUIC seam (needs msquic)" ON)
 # v1.1 X1 (ADR-013): the GmSSL-backed DTLS factory (id="gmssl").
 # Declared HERE (not in src/modules/dtls/CMakeLists.txt) so the cache
 # variable exists before src/third_party is added — the vendored GmSSL

@@ -34,6 +34,7 @@ src/modules/assembly/include/nimrtc/assembly/profiles.hpp
 src/modules/assembly/include/nimrtc/assembly/transport_bridge.hpp
 src/modules/audio3a/include/nimrtc/audio3a/audio3a.hpp
 src/modules/audio3a/include/nimrtc/audio3a/audio3a_plugin.hpp
+src/modules/audio_device/include/nimrtc/audio_device/aaudio_backend.hpp
 src/modules/audio_device/include/nimrtc/audio_device/aec_delay.hpp
 src/modules/audio_device/include/nimrtc/audio_device/audio_device.hpp
 src/modules/audio_device/include/nimrtc/audio_device/mixer.hpp

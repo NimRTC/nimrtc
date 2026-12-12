@@ -445,6 +445,7 @@ plugins::VideoEncoderBackend make_mediacodec_encoder_backend() {
     };
     be.create = [](plugins::VideoCodecConfig cfg)
                 -> std::unique_ptr<plugins::IVideoEncoder> {
+        (void)cfg;
         return nullptr;   // TODO: wire Android MediaCodec when Android target
     };
     return be;

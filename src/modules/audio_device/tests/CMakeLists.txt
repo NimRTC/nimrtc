@@ -1,4 +1,7 @@
 # modules/audio_device/tests/CMakeLists.txt
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_audio_device
     test_audio_device.cpp
     )
@@ -121,3 +124,23 @@ nimrtc_apply_options(test_aec_delay LENIENT)
 
 add_test(NAME aec_delay_tests
          COMMAND test_aec_delay)
+
+# The Android AAudio backend's tests (v1.4.x Track C, C7).  They run on
+# every platform: off Android they assert the honest nullptr / not-listed
+# path, on Android the real stream.
+add_executable(test_aaudio_backend
+    test_aaudio_backend.cpp
+    )
+
+target_link_libraries(test_aaudio_backend
+    PRIVATE
+        nimrtc::audio_device
+        nimrtc::core
+        nimrtc::plugins
+        GTest::gtest_main
+    )
+
+nimrtc_apply_options(test_aaudio_backend LENIENT)
+
+add_test(NAME aaudio_backend_tests
+         COMMAND test_aaudio_backend)

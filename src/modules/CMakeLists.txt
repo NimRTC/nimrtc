@@ -126,7 +126,9 @@ add_subdirectory(transport)
 
 # The WebTransport / QUIC seam (v0.14.0-beta.1, ADR-014).  Self-contained
 # (links only core + plugins + the vendored msquic).
-add_subdirectory(web_transport)
+if(NIMRTC_MODULE_WEB_TRANSPORT)
+    add_subdirectory(web_transport)
+endif()
 
 if(NIMRTC_MODULE_OPUS)
     add_subdirectory(opus)

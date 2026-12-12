@@ -2,6 +2,7 @@
 // The module's backend lookup.
 
 #include <nimrtc/audio_device/audio_device.hpp>
+#include <nimrtc/audio_device/aaudio_backend.hpp>
 #include <nimrtc/audio_device/system_audio.hpp>
 #include <nimrtc/core/api_version.hpp>
 #include <nimrtc/core/registry.hpp>
@@ -28,6 +29,12 @@ const SyntheticSinkFactory   g_synthetic_sink_factory;
 // never resolve "the system output" through the microphone's id.
 const SystemAudioSourceFactory g_system_audio_source_factory;
 const SyntheticSystemAudioSourceFactory g_synthetic_system_audio_source_factory;
+
+// The Android AAudio factories (v1.4.x Track C, C7).  They are
+// registered on every platform so the id "aaudio" is stable; off
+// Android their create() returns nullptr (see aaudio_backend.cpp).
+const AaudioSourceFactory g_aaudio_source_factory;
+const AaudioSinkFactory   g_aaudio_sink_factory;
 
 } // namespace
 
@@ -238,6 +245,13 @@ void do_register_default_plugins() noexcept {
                 reg.register_audio_source(
                     g_portaudio_source_factory.id(), &g_portaudio_source_factory);
             }
+            // v1.4.x Track C (C7): the Android AAudio backend.  Off
+            // Android it cannot open a stream, so it is only registered
+            // where it works; the id stays stable in the header.
+            if (aaudio_available()) {
+                reg.register_audio_source(
+                    g_aaudio_source_factory.id(), &g_aaudio_source_factory);
+            }
 
             // The playback devices.
             reg.register_audio_sink(
@@ -245,6 +259,10 @@ void do_register_default_plugins() noexcept {
             if (portaudio_available()) {
                 reg.register_audio_sink(
                     g_portaudio_sink_factory.id(), &g_portaudio_sink_factory);
+            }
+            if (aaudio_available()) {
+                reg.register_audio_sink(
+                    g_aaudio_sink_factory.id(), &g_aaudio_sink_factory);
             }
         }
     } s_registrar;

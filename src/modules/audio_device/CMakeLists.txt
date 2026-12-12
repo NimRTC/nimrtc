@@ -53,6 +53,9 @@ set(NIMRTC_AUDIO_DEVICE_SOURCES
     # PulseAudio).
     src/system_audio.cpp
     src/system_audio_platform.cpp
+    # v1.4.x Track C (C7): the Android AAudio backend.  Compiled on
+    # every platform; off Android the factories return nullptr.
+    src/aaudio_backend.cpp
     )
 
 add_library(nimrtc_audio_device STATIC
@@ -95,6 +98,13 @@ nimrtc_link_vendor_libsamplerate(nimrtc_audio_device)
 # dependency, so L5 is unaffected.
 if(WIN32)
     target_link_libraries(nimrtc_audio_device PRIVATE ole32)
+endif()
+
+# v1.4.x Track C (C7): the Android AAudio backend.  AAudio is part of the
+# NDK's platform library, so it is a system import library (like ole32
+# above), not a third-party dependency (L5 unaffected).
+if(ANDROID)
+    target_link_libraries(nimrtc_audio_device PRIVATE aaudio)
 endif()
 
 add_library(nimrtc::audio_device ALIAS nimrtc_audio_device)

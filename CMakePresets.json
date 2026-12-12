@@ -329,6 +329,27 @@
         "NIMRTC_UBSAN": "OFF",
         "NIMRTC_WARNINGS_AS_ERRORS": "ON"
       }
+    },
+
+    {
+      "name": "android-arm64",
+      "displayName": "Android (arm64-v8a, NDK cross)",
+      "description": "Cross build for Android arm64-v8a via the NDK toolchain. Requires ANDROID_NDK_HOME (or ANDROID_NDK_ROOT).",
+      "binaryDir": "${sourceDir}/build-android",
+      "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-26",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "NIMRTC_BUILD_TESTS": "OFF",
+        "NIMRTC_BUILD_EXAMPLES": "OFF",
+        "NIMRTC_MODULE_WEB_TRANSPORT": "OFF",
+        "NIMRTC_VENDORED_WEBRTC_APM": "OFF",
+        "CAN_COMPILE_SME": "FALSE",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -427,6 +448,11 @@
       "name": "release.ohos-arm64",
       "displayName": "Build: Release (OHOS aarch64)",
       "configurePreset": "release.ohos-arm64"
+    },
+    {
+      "name": "android-arm64",
+      "displayName": "Build: Android (arm64-v8a)",
+      "configurePreset": "android-arm64"
     }
   ],
   "testPresets": [

@@ -185,11 +185,23 @@
           },
           {
             "context": "linux-turn / reference TURN server"
+          },
+          {
+            "context": "android-arm64 / ndk"
           }
         ],
         "_comment": [
-          "The fifteen checks the CI matrix produces on `main` and on",
+          "The sixteen checks the CI matrix produces on `main` and on",
           "every pull request into `main`.",
+          "",
+          "`android-arm64 / ndk` cross-compiles the engine and the",
+          "audio_device module for arm64-v8a with the Android NDK",
+          "(r27c).  It is required like any other leg: a leg that runs",
+          "but does not gate a merge catches nothing, and the Android",
+          "preset is exactly the sort of configuration (a different",
+          "toolchain, a system library linked by name, a vendored",
+          "dependency with its own platform detection) that can rot",
+          "silently while every desktop leg stays green.",
           "",
           "Strict mode is on: the pull request head has to be up to date",
           "with the base, or a PR can merge on the checks of a commit",

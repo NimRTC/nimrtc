@@ -838,6 +838,45 @@ jobs:
           ctest --preset tests.msvc -R test_dtls_gmssl_tlcp --output-on-failure
 
   # ---------------------------------------------------------------------------
+  # Android (arm64-v8a): the NDK cross build (v1.4.x Track C, C7).
+  #
+  # The owner decided mobile is a product goal, Android first.  This leg
+  # proves the preset configures and the engine + audio-device modules
+  # compile for arm64-v8a on a clean runner.  It builds no tests (the
+  # NDK has no device to run them on), so the value is exactly that the
+  # cross toolchain accepts the tree.
+  # ---------------------------------------------------------------------------
+  android-arm64:
+    name: android-arm64 / ndk
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-android-arm64
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install the Android NDK
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+
+      - name: Configure (arm64-v8a)
+        run: cmake --preset android-arm64 -G Ninja
+
+      - name: Build the engine for Android
+        run: cmake --build build-android --target nimrtc_engine nimrtc_audio_device -j 2
+
+  # ---------------------------------------------------------------------------
   # Real WebRTC APM: the "3A is enabled by default" leg (plan E3).
   #
   # Every other CI leg configures with -DNIMRTC_VENDORED_WEBRTC_APM=OFF, so

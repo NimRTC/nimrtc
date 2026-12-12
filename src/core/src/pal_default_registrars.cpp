@@ -231,7 +231,12 @@ constexpr RegistrarFn kDefaultRegistrars[] = {
     // seams above so `register_all_default_plugins()` covers the full
     // transport stack. The web_transport module links nimrtc::vendor::msquic
     // so callers that don't need WebTransport don't need to link it.
+    // v1.4.x Track C (C7): cross builds (Android / wasm) switch the
+    // module off, so the entry is guarded by the same define the
+    // module's CMake target sets.
+#ifdef NIMRTC_HAS_WEB_TRANSPORT
     &nimrtc::web_transport::register_default_plugins,
+#endif
 };
 
 // ---------------------------------------------------------------------------

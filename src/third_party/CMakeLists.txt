@@ -197,7 +197,7 @@ endif()
 #   1. Add the msquic subdirectory so its "msquic" SHARED library target is created.
 #   2. Create a thin INTERFACE wrapper "nimrtc_vendor_msquic" that propagates the public
 #      include dir (src/inc) to every consumer and links against the "msquic" DLL.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/msquic/CMakeLists.txt")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/msquic/CMakeLists.txt" AND NIMRTC_MODULE_WEB_TRANSPORT)
     if(NOT TARGET nimrtc_vendor_msquic)
         # Add the msquic build (produces the SHARED "msquic" target).
         # QUIC_BUILD_TOOLS/QUIC_BUILD_TEST/QUIC_BUILD_PERF are all OFF by default

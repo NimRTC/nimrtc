@@ -794,7 +794,10 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     // feature's configuration now edits that feature's owner header
     // instead of engine.hpp, so its write set can be disjoint from a
     // sibling's -- which is what lets slices run in parallel.
-    constexpr std::size_t kBaselineHeaderCount = 209;
+    // v1.4x Track C (C7, Android) bump: +1 public header (209 -> 210) --
+    //   - audio_device/aaudio_backend.hpp (the AAudio capture/playback
+    //     factories + aaudio_available())
+    constexpr std::size_t kBaselineHeaderCount = 210;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

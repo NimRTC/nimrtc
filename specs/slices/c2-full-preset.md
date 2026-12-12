@@ -9,7 +9,7 @@
 （ADR-021 Decision 5 / V3-1 的「保持 OFF」决策不被覆盖）。
 
 来源：只读 `docs/plan/v1.4x-base-capabilities-plan.md` §1 C2；
-`docs/plan/post-v1.4-gap-inventory.md` §2。
+只读 `docs/plan/post-v1.4-gap-inventory.md` §2。
 
 ## Summary
 
@@ -46,6 +46,8 @@
 - `README.md`
 - `tests/acceptance/c2-full-preset/**`
 
+> **只读参考**：只读 `docs/plan/post-v1.4-gap-inventory.md` §2 —— 本片只引用，不改它。
+> 只读 `README` —— Quick Start 的现状参考；写集里对应的是 `README.md`。
 ## 设计
 
 preset 只是缓存变量的组合：`full` 继承 `dev.gcc`（Linux 主机）/`full.msvc`

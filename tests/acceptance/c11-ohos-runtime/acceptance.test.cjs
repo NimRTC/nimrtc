@@ -32,12 +32,14 @@ test('presets pin clang so the OHOS preset does not fall back to MSVC', () => {
 });
 
 test('build script builds the engine first, then the smoke executable', () => {
-  const sh = read('scripts/build_ohos.sh');
-  const buildIdx = sh.indexOf('--target nimrtc_engine');
-  const linkIdx = sh.indexOf('engine_smoke.cpp');
-  assert.ok(buildIdx > 0, 'script must build the engine');
-  assert.ok(linkIdx > buildIdx, 'smoke link must come after the engine build');
-  assert.match(sh, /OHOS_SDK_NATIVE/);
+  for (const p of ['scripts/build_ohos.sh', 'scripts/build_ohos.ps1']) {
+    const sh = read(p);
+    const buildIdx = sh.indexOf('--target nimrtc_engine');
+    const linkIdx = sh.indexOf('engine_smoke.cpp');
+    assert.ok(buildIdx > 0, `${p} must build the engine`);
+    assert.ok(linkIdx > buildIdx, `${p}: smoke link must come after the engine build`);
+    assert.match(sh, /OHOS_SDK_NATIVE/);
+  }
 });
 
 test('smoke covers registry, lifecycle and threads', () => {

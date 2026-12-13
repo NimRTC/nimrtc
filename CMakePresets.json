@@ -393,8 +393,8 @@
         "NIMRTC_ASAN": "OFF",
         "NIMRTC_UBSAN": "OFF",
         "NIMRTC_WARNINGS_AS_ERRORS": "OFF",
-        "CMAKE_C_FLAGS": "-Wno-unsequenced-volatile -Wno-incompatible-pointer-types",
-        "CMAKE_CXX_FLAGS": "-Wno-unsequenced-volatile -include stdlib.h -include locale.h -D_GNU_SOURCE"
+        "CMAKE_C_FLAGS": "-Wno-unsequenced-volatile -Wno-incompatible-pointer-types -pthread",
+        "CMAKE_CXX_FLAGS": "-Wno-unsequenced-volatile -pthread -include stdlib.h -include locale.h -D_GNU_SOURCE"
       }
     }
   ],

@@ -242,13 +242,26 @@ endif()
 # Linux box without either development package), the portable stub
 # provides the `detail::create_*` entry points, so a host that names a
 # Unix backend gets a clean "unsupported" rather than a link error.
+#
+# The portable *camera* stub is guarded on the same set of platform
+# macros the backend files use (_WIN32 / __APPLE__ / __linux__).  A host
+# like Emscripten defines __unix__ but not __linux__, so it lands in
+# `elseif(UNIX AND NOT APPLE ...)` -- yet without a Linux factory glue it
+# still needs the camera stub, which the capture-stub list does not cover.
+# Add it explicitly whenever no real camera backend is compiled.
 if(NOT APPLE AND NOT UNIX)
     list(APPEND NIMRTC_VIDEO_CAPTURE_SOURCES
         src/platform/portable/portable_capture_stubs.cpp
+        src/platform/portable/portable_camera_stubs.cpp
         )
 elseif(UNIX AND NOT APPLE AND NOT _nimrtc_linux_factory_glue)
     list(APPEND NIMRTC_VIDEO_CAPTURE_SOURCES
         src/platform/portable/portable_capture_stubs.cpp
+        src/platform/portable/portable_camera_stubs.cpp
+        )
+elseif(EMSCRIPTEN)
+    list(APPEND NIMRTC_VIDEO_CAPTURE_SOURCES
+        src/platform/portable/portable_camera_stubs.cpp
         )
 endif()
 

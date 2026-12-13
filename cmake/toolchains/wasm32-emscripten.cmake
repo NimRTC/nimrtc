@@ -10,7 +10,9 @@
 #   * no msquic / quictls (WebTransport) -- there is no wasm32 platform
 #     layer, so a wasm build must set NIMRTC_MODULE_WEB_TRANSPORT=OFF.
 #   * threads need -pthread and a browser Worker (or node with
-#     -sPROXY_TO_PTHREAD); the engine uses std::thread internally.
+#     -sPROXY_TO_PTHREAD); the engine uses std::thread internally.  The
+#     wasm preset puts -pthread in CMAKE_C/CXX_FLAGS (a cached variable
+#     here would override this file, so it lives in the preset).
 #
 # Usage in CMakePresets.json:
 #   "toolchainFile": "${sourceDir}/cmake/toolchains/wasm32-emscripten.cmake"

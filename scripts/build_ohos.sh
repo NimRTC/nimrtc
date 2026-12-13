@@ -21,7 +21,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="${OHOS_SDK_NATIVE:?set OHOS_SDK_NATIVE to the OHOS SDK native/ directory}"
+# Target CPU: aarch64 for real OHOS devices (default), x86_64 for the
+# HarmonyOS Emulator (x86_64 system image).
+ARCH="${OHOS_ARCH:-aarch64}"
 BUILD="${BUILD_DIR:-$ROOT/build-ohos}"
+if [ "${ARCH}" != "aarch64" ] && [ -z "${BUILD_DIR:-}" ]; then
+    BUILD="$ROOT/build-ohos-$ARCH"
+fi
 CLANG="$SDK/llvm/bin/clang"
 CLANGXX="$SDK/llvm/bin/clang++"
 SYSROOT="$SDK/sysroot"
@@ -29,7 +35,7 @@ SYSROOT="$SDK/sysroot"
 "$CLANG" --version | head -1
 
 cmake -S "$ROOT" -B "$BUILD" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/ohos-aarch64.cmake" \
+    -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/ohos-$ARCH.cmake" \
     -DCMAKE_BUILD_TYPE=Debug \
     -DNIMRTC_ASAN=OFF -DNIMRTC_UBSAN=OFF \
     -DNIMRTC_VENDORED_WEBRTC_APM=OFF \
@@ -58,7 +64,7 @@ RSP="$BUILD/ohos_smoke.rsp"
     echo "-static-libstdc++"
 } > "$RSP"
 
-"$CLANGXX" --target=aarch64-linux-ohos --sysroot="$SYSROOT" -std=c++20 \
+"$CLANGXX" --target="$ARCH-linux-ohos" --sysroot="$SYSROOT" -std=c++20 \
     "$SMOKE_SRC" -o "$SMOKE_OUT" "@$RSP"
 
 echo "built: $SMOKE_OUT"

@@ -10,6 +10,10 @@
 # PowerShell counterpart of scripts/build_ohos.sh (same steps, same output).
 param(
     [string]$BuildDir = "",
+    # Target CPU: aarch64 for real OHOS devices, x86_64 for the
+    # HarmonyOS Emulator (x86_64 system image).
+    [ValidateSet("aarch64", "x86_64")]
+    [string]$Arch = "aarch64",
     # The OHOS profile ships the GM/T backend (GMSSL DTLS).  Off by default
     # keeps the plain build; -EnableGmSsl builds the 国密 path too.
     [switch]$EnableGmSsl
@@ -17,7 +21,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-if (-not $BuildDir) { $BuildDir = Join-Path $Root "build-ohos" }
+if (-not $BuildDir) { $BuildDir = Join-Path $Root $(if ($Arch -eq 'aarch64') { "build-ohos" } else { "build-ohos-$Arch" }) }
+$GmSsl = if ($EnableGmSsl) { "ON" } else { "OFF" }
 
 $Sdk = $env:OHOS_SDK_NATIVE
 if (-not $Sdk) { throw "set OHOS_SDK_NATIVE to the OHOS SDK native/ directory" }
@@ -28,20 +33,27 @@ $Clang   = "$Sdk/llvm/bin/clang.exe"
 $Clangxx = "$Sdk/llvm/bin/clang++.exe"
 $Sysroot = "$Sdk/sysroot"
 
-& $Clang --version | Select-Object -First 1
+# Native tools write progress/warnings to stderr, and under
+# $ErrorActionPreference="Stop" PowerShell 5.1 turns that into a terminating
+# error (e.g. a harmless CMake deprecation warning).  Relax the preference
+# around the native calls and rely on $LASTEXITCODE for failure instead.
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+
+& $Clang --version 2>&1 | Select-Object -First 1
 
 cmake -S $Root -B $Build -G Ninja `
-    "-DCMAKE_TOOLCHAIN_FILE=$Root/cmake/toolchains/ohos-aarch64.cmake" `
+    "-DCMAKE_TOOLCHAIN_FILE=$Root/cmake/toolchains/ohos-$Arch.cmake" `
     -DCMAKE_BUILD_TYPE=Debug `
     -DNIMRTC_ASAN=OFF -DNIMRTC_UBSAN=OFF `
     -DNIMRTC_VENDORED_WEBRTC_APM=OFF `
     -DNIMRTC_MODULE_WEB_TRANSPORT=OFF `
-    -DNIMRTC_ENABLE_DTLS_GMSSL=$([int]$EnableGmSsl) `
+    -DNIMRTC_ENABLE_DTLS_GMSSL=$GmSsl `
     -DOHOS_STL=c++_static `
-    -DNIMRTC_BUILD_TESTS=OFF -DNIMRTC_BUILD_EXAMPLES=OFF
+    -DNIMRTC_BUILD_TESTS=OFF -DNIMRTC_BUILD_EXAMPLES=OFF 2>&1 | Out-Host
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-cmake --build $Build --target nimrtc_engine
+cmake --build $Build --target nimrtc_engine 2>&1 | Out-Host
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 # Smoke executable: the engine plus every module archive it registers,
@@ -60,9 +72,10 @@ $lines += Get-ChildItem $Build -Recurse -Filter "*.a" |
 $lines += "-static-libstdc++"
 $lines | Set-Content $Rsp -Encoding ascii
 
-& $Clangxx --target=aarch64-linux-ohos "--sysroot=$Sysroot" -std=c++20 `
-    $SmokeSrc -o $SmokeOut "@$Rsp"
+& $Clangxx --target="$Arch-linux-ohos" "--sysroot=$Sysroot" -std=c++20 `
+    $SmokeSrc -o $SmokeOut "@$Rsp" 2>&1 | Out-Host
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$ErrorActionPreference = $prevEap
 
 Write-Host "built: $SmokeOut"
 Write-Host "push with:"

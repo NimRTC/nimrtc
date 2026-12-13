@@ -35,21 +35,34 @@ set(CMAKE_SYSTEM_PROCESSOR aarch64)
 set(OHOS_STL "c++_shared" CACHE STRING "OHOS C++ STL: c++_shared or c++_static")
 
 # Detect the canonical cross compiler.
-find_program(_ohos_cc  NAMES aarch64-linux-gnu-gcc
+#
+# OHOS_SDK_NATIVE points at the unpacked SDK's `native/` directory (the one
+# that holds llvm/, sysroot/ and build-tools/).  The OpenHarmony public SDK
+# is host-agnostic: on Windows the compilers are `clang.exe` /
+# `clang++.exe`, on Linux/macOS plain `clang` / `clang++`, all in the same
+# `llvm/bin` layout -- so the layout is probed, not hard-coded per host.
+if(NOT OHOS_SDK_NATIVE AND DEFINED ENV{OHOS_SDK_NATIVE})
+    set(OHOS_SDK_NATIVE "$ENV{OHOS_SDK_NATIVE}" CACHE PATH "OHOS SDK native/ directory")
+endif()
+set(_ohos_sdk_candidates)
+if(OHOS_SDK_NATIVE)
+    list(APPEND _ohos_sdk_candidates "${OHOS_SDK_NATIVE}/llvm/bin")
+endif()
+list(APPEND _ohos_sdk_candidates
+    /opt/ohos-sdk/llvm/bin
+    /opt/ohos-sdk/native/llvm/bin)
+
+find_program(_ohos_cc  NAMES clang ohos-clang
+                             aarch64-linux-gnu-gcc
                              aarch64-linux-musl-gcc
-                             ohos-clang
-                             PATHS
-                             /opt/ohos-sdk/llvm/bin
-                             /opt/ohos-sdk/native/llvm/bin
+                             PATHS ${_ohos_sdk_candidates}
                              /usr/aarch64-linux-gnu
                              /usr/bin
                              /usr/local/bin)
-find_program(_ohos_cxx NAMES aarch64-linux-gnu-g++
+find_program(_ohos_cxx NAMES clang++ ohos-clang++
+                             aarch64-linux-gnu-g++
                              aarch64-linux-musl-g++
-                             ohos-clang++
-                             PATHS
-                             /opt/ohos-sdk/llvm/bin
-                             /opt/ohos-sdk/native/llvm/bin
+                             PATHS ${_ohos_sdk_candidates}
                              /usr/aarch64-linux-gnu
                              /usr/bin
                              /usr/local/bin)
@@ -58,14 +71,23 @@ if(_ohos_cc AND _ohos_cxx)
     # Real cross toolchain: explicit compiler + sysroot.
     set(CMAKE_C_COMPILER   "${_ohos_cc}")
     set(CMAKE_CXX_COMPILER "${_ohos_cxx}")
-    set(CMAKE_C_COMPILER_TARGET   aarch64-linux-gnu)
-    set(CMAKE_CXX_COMPILER_TARGET aarch64-linux-gnu)
+    # The OHOS target triple is aarch64-linux-ohos (musl).  The GNU triple
+    # is only the fallback when a Debian/Ubuntu aarch64 cross package is
+    # what was found -- the SDK's own clang understands -ohos.
+    if(OHOS_SDK_NATIVE)
+        set(_ohos_triple aarch64-linux-ohos)
+    else()
+        set(_ohos_triple aarch64-linux-gnu)
+    endif()
+    set(CMAKE_C_COMPILER_TARGET   ${_ohos_triple})
+    set(CMAKE_CXX_COMPILER_TARGET ${_ohos_triple})
 
     # When targeting a foreign system CMake needs the sysroot to find
-    # libc / libgcc.  OHOS SDK cross packages drop it under the toolchain
-    # prefix (/usr/aarch64-linux-gnu for the GNU triple, or
-    # /opt/ohos-sdk/native/sysroot for the musl triple).
-    if(EXISTS "/usr/aarch64-linux-gnu")
+    # libc / libgcc.  The OpenHarmony SDK ships it at native/sysroot; a
+    # GNU cross package drops it under /usr/aarch64-linux-gnu.
+    if(OHOS_SDK_NATIVE AND EXISTS "${OHOS_SDK_NATIVE}/sysroot")
+        set(CMAKE_SYSROOT "${OHOS_SDK_NATIVE}/sysroot" CACHE PATH "")
+    elseif(EXISTS "/usr/aarch64-linux-gnu")
         set(CMAKE_SYSROOT "/usr/aarch64-linux-gnu" CACHE PATH "")
     elseif(EXISTS "/opt/ohos-sdk/native/sysroot")
         set(CMAKE_SYSROOT "/opt/ohos-sdk/native/sysroot" CACHE PATH "")

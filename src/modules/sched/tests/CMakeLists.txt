@@ -13,7 +13,7 @@ nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_priority.cpp
 # scheduler owns).  The token bucket itself is tested in modules/pacing.
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_pacing_integration.cpp
     DEPS nimrtc::sched)
-# DC-2: P-family + S-family cross-plane priority integration (DataChannel 脳 RTP)
+# DC-2: P-family + S-family cross-plane priority integration (DataChannel × RTP)
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_sched_priority_dc.cpp
     DEPS nimrtc::sched)
 # Architecture remediation plan A8 / A9: the lock-free drain dispatch and
@@ -27,7 +27,7 @@ nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_scheduler_flow_control.cpp
 # This one is NOT built with nimrtc_add_test(): that helper builds a
 # GoogleTest executable, and a GoogleTest executable is C++.  The point of
 # this test is that it is compiled as **C11**, so that the C ABI header is
-# proven to be includable 鈥?and the symbols linkable 鈥?from a C
+# proven to be includable — and the symbols linkable — from a C
 # translation unit.  A C++ test could not prove either.
 #
 # It therefore does not use GoogleTest; it is a plain main() that returns

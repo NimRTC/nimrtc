@@ -121,7 +121,7 @@ endif()
 # The `rtx` module's own tests cover the *format* (the two-octet OSN
 # header, the `apt=` parameter).  These cover the part the format cannot
 # reach: that the receiver restores the original sequence number and that
-# the restored payload lands in the **right frame** 鈥?the v1.3 plan's
+# the restored payload lands in the **right frame** — the v1.3 plan's
 # definition of done for Q3.
 # -----------------------------------------------------------------------------
 add_executable(test_video_pipeline_rtx test_video_pipeline_rtx.cpp)

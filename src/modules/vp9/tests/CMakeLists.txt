@@ -23,7 +23,7 @@ if(NOT GTEST_FOUND)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_hw_backends 鈥?the VP9 backend table (remote-desktop plan item B11).
+# test_hw_backends — the VP9 backend table (remote-desktop plan item B11).
 # The test verifies the *seam*: the stub row always exists, the optional
 # libvpx row is present only when the vendored build is compiled in, and
 # every unavailable row reports `available() == false` **with a reason**.
@@ -57,7 +57,7 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_vp9_svc 鈥?the slice r6-svc-receive-vp9 wire parsing (RFC 9559
+# test_vp9_svc — the slice r6-svc-receive-vp9 wire parsing (RFC 9559
 # payload descriptor + SS structure + the spatial-layer dependency
 # closure).  The receive gate in the engine relies on this module owning
 # the authoritative parse; these tests pin the wire bytes the module and

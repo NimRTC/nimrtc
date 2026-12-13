@@ -3,7 +3,7 @@
 # Raw-UDP bypass unit tests (Slice 6).
 #
 # The 100 Hz simulated loopback test (test_raw_udp_arq.cpp) reports
-# p50 / p99 / p999 latency. The skeleton is allowed to be slow 鈥?this
+# p50 / p99 / p999 latency. The skeleton is allowed to be slow — this
 # test exists to prove the skeleton works, not to defend an SLO.
 # =============================================================================
 

@@ -4,12 +4,12 @@
 #
 # Two test binaries:
 #
-#   * `test_net_sim_impairment` 鈥?the impairment profile's *behaviour*:
+#   * `test_net_sim_impairment` — the impairment profile's *behaviour*:
 #     the loss rate, the jitter spread, the reorder (the packet really
 #     does arrive after its successors) and the rate limiter (the
 #     serialization delay, and the bounded queue).
 #
-#   * `test_net_sim_nat_relay` 鈥?the relay's *translation*: two peers
+#   * `test_net_sim_nat_relay` — the relay's *translation*: two peers
 #     that talk to each other through the relay never see each other's
 #     real address, the traffic arrives with the source address the
 #     peer was told to expect, and the impairments reach the wire.

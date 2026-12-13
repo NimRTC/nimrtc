@@ -8,7 +8,7 @@
 #                               broke every NimRTC-to-NimRTC handshake; this
 #                               test pins the invariant down.
 #
-# Uses GoogleTest (FetchContent if not installed) 鈥?mirrors the layout in
+# Uses GoogleTest (FetchContent if not installed) — mirrors the layout in
 # src/modules/audio3a/tests/CMakeLists.txt.
 # =============================================================================
 
@@ -61,7 +61,7 @@ if(COMMAND nimrtc_copy_msquic_dll)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_web_transport_dc_capability 鈥?the v1.2.0 data-channel capability
+# test_web_transport_dc_capability — the v1.2.0 data-channel capability
 # regression suite (WP-B framing / WP-C isolation / WP-D partial reliability
 # / WP-E priority).  The test drives WebTransportDataChannel against an
 # in-process mock session that implements the multicast inbound surface and
@@ -69,7 +69,7 @@ endif()
 #
 # The target is named `..._dc_capability` (not `..._data_channel`) because the
 # older DC-1 land test already owns the `test_web_transport_data_channel`
-# target in the top-level tests/ directory 鈥?two targets cannot share a name.
+# target in the top-level tests/ directory — two targets cannot share a name.
 # -----------------------------------------------------------------------------
 add_executable(test_web_transport_dc_capability test_web_transport_dc_capability.cpp)
 

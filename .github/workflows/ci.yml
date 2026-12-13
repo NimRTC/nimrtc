@@ -879,10 +879,13 @@ jobs:
   # ---------------------------------------------------------------------------
   # OpenHarmony: cross-compile the engine + smoke executable for aarch64.
   #
-  # The OHOS public SDK is host-agnostic, so this runs on the same arm64
-  # runner as `linux-aarch64` (aarch64 host, aarch64 target -- the only
-  # leg where that is true).  The SDK download is ~3.4 GiB, so it is
-  # cached and skipped when OHOS_SDK_NATIVE already points at a tree.
+  # Cross-compiling does NOT need an arm64 host: the target triple is
+  # fixed by the toolchain file, and the OHOS SDK's own clang is an
+  # x86_64 host binary (`native/llvm/bin/clang`).  Running on
+  # `ubuntu-24.04-arm` failed with "cannot execute binary file: Exec
+  # format error" (exit 126) -- the SDK toolchain cannot run there -- so
+  # this leg uses an x86_64 runner.  The SDK download is ~3.4 GiB, so it
+  # is cached and skipped when OHOS_SDK_NATIVE already points at a tree.
   #
   # This leg is BUILD ONLY on purpose: running the smoke executable needs
   # an OHOS device or the HarmonyOS Emulator (Windows + hypervisor + a
@@ -892,7 +895,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ohos-arm64:
     name: ohos-arm64 / cross-compile
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-ohos-arm64

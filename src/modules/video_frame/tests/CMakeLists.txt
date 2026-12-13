@@ -51,7 +51,7 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_video_frame_scaler 鈥?remote-desktop plan C2 (the libyuv-backed
+# test_video_frame_scaler — remote-desktop plan C2 (the libyuv-backed
 # VideoFrameScaler).
 #
 # The scaler itself lives in nimrtc_video_frame, so this target needs no

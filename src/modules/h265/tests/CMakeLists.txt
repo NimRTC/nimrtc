@@ -23,7 +23,7 @@ if(NOT GTEST_FOUND)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_hw_backends 鈥?the H.265 hardware backend table (remote-desktop plan
+# test_hw_backends — the H.265 hardware backend table (remote-desktop plan
 # item B5).  The test verifies the *seam*: every row exists on every
 # platform, carries a defined priority, and reports `available() == false`
 # **with a reason** on a host that cannot use it.

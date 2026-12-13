@@ -55,7 +55,7 @@ target_link_libraries(test_assembly PRIVATE
     # The transport-side adapter (`nimrtc/assembly/transport_bridge.hpp`)
     # needs the transport module's include path.  The adapter is
     # header-only, so this link exists purely to propagate the include
-    # path 鈥?it pulls no transport *symbol* into this target.
+    # path — it pulls no transport *symbol* into this target.
     nimrtc::transport
     GTest::gtest_main
     GTest::gtest)
@@ -92,7 +92,7 @@ set_tests_properties(modules_assembly_tests PROPERTIES
 # -----------------------------------------------------------------------------
 #
 # A separate target because it validates the shipped `profiles/*.json`
-# files against `profiles/schema/profile-v1.2.json` 鈥?it needs the JSON
+# files against `profiles/schema/profile-v1.2.json` — it needs the JSON
 # parser (nlohmann_json) and the **source tree** (the schema lives in a
 # subdirectory the copy step above does not mirror), but neither the
 # assembly module's own symbols nor the engine.
@@ -126,10 +126,10 @@ set_tests_properties(modules_assembly_profile_schema_tests PROPERTIES
     LABELS "assembly")
 
 # -----------------------------------------------------------------------------
-# The Profile 鈫?EngineConfig bridge (architecture remediation plan 搂4.2 / D2)
+# The Profile → EngineConfig bridge (architecture remediation plan 搂4.2 / D2)
 # -----------------------------------------------------------------------------
 #
-# A separate target because it links `nimrtc::assembly_engine` 鈥?the
+# A separate target because it links `nimrtc::assembly_engine` — the
 # INTERFACE target that carries the engine-facing half of the module.  The
 # plain `test_assembly` target above deliberately does NOT link the engine:
 # it exercises the Profile schema, the registry and the JSON loader, none

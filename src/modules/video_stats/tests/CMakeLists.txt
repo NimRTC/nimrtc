@@ -48,7 +48,7 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # The allocation probe replaces the global `operator new` / `operator
-# delete`, so it lives in its own binary 鈥?the general-purpose module
+# delete`, so it lives in its own binary — the general-purpose module
 # tests above must not have their allocations counted.
 add_executable(test_video_stats_alloc test_video_stats_alloc.cpp)
 

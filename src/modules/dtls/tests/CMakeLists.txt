@@ -3,12 +3,12 @@
 # DTLS module unit tests.
 #
 # After the v1.2 directory unification (architecture remediation plan
-# 搂4.1 / D3) this directory owns BOTH test suites that used to be split
+# §4.1 / D3) this directory owns BOTH test suites that used to be split
 # across two trees:
 #
-#   src/modules/dtls/tests/  鈥?the handshake-reassembly shim test
+#   src/modules/dtls/tests/  — the handshake-reassembly shim test
 #                               (was: src/modules/dtls/tests/)
-#   src/dtls/tests/          鈥?the seam factory tests
+#   src/dtls/tests/          — the seam factory tests
 #                               (was: src/dtls/tests/)
 #
 # They are merged here so the DTLS module has exactly ONE test root.
@@ -17,13 +17,13 @@
 # the public DtlsSession class (which delegates to DtlsSessionWolfSSL).
 # The pre-migration BCrypt-direct tests have been folded into this
 # directory; nothing under tests/ at the project root is BCrypt-specific
-# any more 鈥?the Windows-only sanity-check files (test_dtls_gcm_aead.cpp /
+# any more — the Windows-only sanity-check files (test_dtls_gcm_aead.cpp /
 # test_dtls_inproc.cpp / test_dtls_x25519.cpp) are governed by
 # tests/CMakeLists.txt at the repo root and gated on _WIN32.
 # =============================================================================
 
 # -----------------------------------------------------------------------------
-# PAL Slice 4 seam tests 鈥?verify the factory pattern
+# PAL Slice 4 seam tests — verify the factory pattern
 # (create() returns IDtlsSession, id() matches "wolfssl") and the
 # register_default_plugins() idempotency latch.
 #
@@ -65,16 +65,16 @@ function(nimrtc_add_dtls_seam_test name source)
     endif()
 endfunction()
 
-# Slice 4 factory smoke test (4 subtests 鈥?see test_dtls_factory.cpp).
+# Slice 4 factory smoke test (4 subtests — see test_dtls_factory.cpp).
 nimrtc_add_dtls_seam_test(test_dtls_factory test_dtls_factory.cpp)
 
-# TPAL-4 mock-factory test (5 subtests 鈥?see test_dtls_seam_mock_factory.cpp).
+# TPAL-4 mock-factory test (5 subtests — see test_dtls_seam_mock_factory.cpp).
 #
 # This one used to live in src/dtls/tests/ but was NOT registered with
 # ctest (the old src/dtls/tests/CMakeLists.txt only wired
 # test_dtls_factory).  The merge is the moment to fix that: the test is
 # the executable proof that a THIRD-PARTY DTLS backend can be injected
-# through the registry 鈥?exactly the "user can replace any module"
+# through the registry — exactly the "user can replace any module"
 # criterion the remediation plan is judged by.
 nimrtc_add_dtls_seam_test(test_dtls_seam_mock_factory
                           test_dtls_seam_mock_factory.cpp)
@@ -85,7 +85,7 @@ nimrtc_add_dtls_seam_test(test_dtls_seam_mock_factory
 # Direct GoogleTest coverage of the fragment-reassembly shim
 # (see src/modules/dtls/include/nimrtc/dtls/dtls_handshake_reassembler.hpp).
 # The shim is a small, pure C++ class with no wolfSSL dependencies, so it
-# can be tested in isolation 鈥?much cheaper than driving a full
+# can be tested in isolation — much cheaper than driving a full
 # DtlsSessionWolfSSL round-trip.
 # -----------------------------------------------------------------------------
 add_executable(test_dtls_handshake_reassembler

@@ -375,6 +375,27 @@
         "NIMRTC_UBSAN": "OFF",
         "NIMRTC_WARNINGS_AS_ERRORS": "ON"
       }
+    },
+
+    {
+      "name": "wasm",
+      "displayName": "WebAssembly (Emscripten, wasm32)",
+      "description": "Cross build for wasm32 via Emscripten. Requires an activated emsdk (emcc on PATH). WebTransport/msquic is off: it has no wasm32 platform layer.",
+      "binaryDir": "${sourceDir}/build-wasm",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/wasm32-emscripten.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "NIMRTC_BUILD_TESTS": "OFF",
+        "NIMRTC_BUILD_EXAMPLES": "OFF",
+        "NIMRTC_MODULE_WEB_TRANSPORT": "OFF",
+        "NIMRTC_VENDORED_WEBRTC_APM": "OFF",
+        "CAN_COMPILE_SME": "FALSE",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "OFF",
+        "CMAKE_C_FLAGS": "-Wno-unsequenced-volatile -Wno-incompatible-pointer-types",
+        "CMAKE_CXX_FLAGS": "-Wno-unsequenced-volatile -include stdlib.h -include locale.h -D_GNU_SOURCE"
+      }
     }
   ],
   "buildPresets": [

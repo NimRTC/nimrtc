@@ -2,9 +2,9 @@
 # =============================================================================
 # Transport Selector unit tests (Slice 7) + strategy + raw-udp-arq stack.
 #
-# Slice 7:  test_transport_selector  鈥?搂5.3 four-rule priority table
-# Slice 7.6: test_transport_strategy   鈥?5 named strategies + strategy_by_name
-# Slice 7.6: test_raw_udp_arq_stack    鈥?control-plane factory + lifecycle
+# Slice 7:  test_transport_selector  — §5.3 four-rule priority table
+# Slice 7.6: test_transport_strategy   — 5 named strategies + strategy_by_name
+# Slice 7.6: test_raw_udp_arq_stack    — control-plane factory + lifecycle
 # =============================================================================
 
 enable_testing()

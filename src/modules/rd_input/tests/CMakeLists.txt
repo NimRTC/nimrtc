@@ -24,7 +24,7 @@ nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_rd_input.cpp
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_rd_input_g5_g6.cpp
     DEPS nimrtc::rd_input)
 
-# Plan G1 / G2: the NimRTC-native control channel 鈥?the framing, the
+# Plan G1 / G2: the NimRTC-native control channel — the framing, the
 # reassembly and the malformed-frame rejection.
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_control_channel.cpp
     DEPS nimrtc::rd_input)

@@ -1,6 +1,6 @@
 # src/sctp/tests/CMakeLists.txt
 # =============================================================================
-# SCTP seam module unit tests (Transport PAL Slice 5 鈥?SEAM ONLY).
+# SCTP seam module unit tests (Transport PAL Slice 5 — SEAM ONLY).
 #
 # Verifies the Slice 5 DoD:
 #   - Factory creates a stub ISctpSocket.
@@ -9,7 +9,7 @@
 #   - Factory id is exactly "stub" (the only SCTP backend since v1.2.0).
 #   - register_default_plugins() is idempotent (Meyers-singleton latch).
 #
-# Built via GoogleTest (FetchContent if not installed) 鈥?mirrors the
+# Built via GoogleTest (FetchContent if not installed) — mirrors the
 # layout in src/modules/datachannel/tests/CMakeLists.txt.
 # =============================================================================
 
@@ -51,7 +51,7 @@ target_link_libraries(test_sctp_factory PRIVATE
     GTest::gtest)
 
 # -----------------------------------------------------------------------------
-# test_dcep 鈥?DCEP (RFC 8832) encode / decode round-trip
+# test_dcep — DCEP (RFC 8832) encode / decode round-trip
 # -----------------------------------------------------------------------------
 add_executable(test_dcep test_dcep.cpp)
 
@@ -70,7 +70,7 @@ target_link_libraries(test_dcep PRIVATE
 # Test needs the full `SctpStubFactory` definition (the public include root
 # only forward-declares it; the concrete definition lives in src/, which
 # is PRIVATE on nimrtc_sctp). Expose the private path only to the test
-# target 鈥?production code does NOT see the SctpStubFactory type.
+# target — production code does NOT see the SctpStubFactory type.
 target_include_directories(test_sctp_factory PRIVATE
     ${CMAKE_SOURCE_DIR}/src/modules/sctp/src)
 

@@ -2,8 +2,8 @@
 # =============================================================================
 # Remote-desktop input-injection module unit tests.
 #
-# The tests cover the *portable* half of the module 鈥?the key layout, the
-# injection state machine and the release-everything path 鈥?because that
+# The tests cover the *portable* half of the module — the key layout, the
+# injection state machine and the release-everything path — because that
 # is the half that can be tested on every CI leg.  The platform backends
 # need a real desktop session, so they are exercised by the example
 # application (examples/remote-desktop/) rather than by a unit test.

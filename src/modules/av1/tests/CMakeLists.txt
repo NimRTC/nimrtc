@@ -23,7 +23,7 @@ if(NOT GTEST_FOUND)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_hw_backends 鈥?the AV1 hardware backend table (remote-desktop plan
+# test_hw_backends — the AV1 hardware backend table (remote-desktop plan
 # item B6).  The test verifies the *seam*: every row exists on every
 # platform, carries a defined priority, and reports `available() == false`
 # **with a reason** on a host that cannot use it.
@@ -58,7 +58,7 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # -----------------------------------------------------------------------------
-# test_dav1d_software 鈥?the REAL software AV1 decoder (remote-desktop plan
+# test_dav1d_software — the REAL software AV1 decoder (remote-desktop plan
 # WP-B).  Only built when the vendored dav1d source tree is present and
 # NIMRTC_PLUGINS_DAV1D=ON; otherwise the synthetic stub stays in charge
 # and there is nothing to test here.
@@ -93,7 +93,7 @@ if(NIMRTC_PLUGINS_DAV1D AND NIMRTC_VENDORED_DAV1D AND
 endif()
 
 # -----------------------------------------------------------------------------
-# test_svt_av1_roundtrip 鈥?the SVT-AV1 -> dav1d software AV1 round-trip
+# test_svt_av1_roundtrip — the SVT-AV1 -> dav1d software AV1 round-trip
 # (slice v2-svt-av1-roundtrip).
 #
 # The executable is *always* built so the default (option-OFF) build

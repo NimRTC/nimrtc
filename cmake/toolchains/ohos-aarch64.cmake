@@ -52,20 +52,36 @@ list(APPEND _ohos_sdk_candidates
     /opt/ohos-sdk/llvm/bin
     /opt/ohos-sdk/native/llvm/bin)
 
-find_program(_ohos_cc  NAMES clang ohos-clang
-                             aarch64-linux-gnu-gcc
-                             aarch64-linux-musl-gcc
-                             PATHS ${_ohos_sdk_candidates}
-                             /usr/aarch64-linux-gnu
-                             /usr/bin
-                             /usr/local/bin)
-find_program(_ohos_cxx NAMES clang++ ohos-clang++
-                             aarch64-linux-gnu-g++
-                             aarch64-linux-musl-g++
-                             PATHS ${_ohos_sdk_candidates}
-                             /usr/aarch64-linux-gnu
-                             /usr/bin
-                             /usr/local/bin)
+# When the SDK is present, use its clang explicitly.  find_program()
+# searches the standard system paths before PATHS, so a system
+# /usr/bin/clang would shadow the SDK one -- and the system clang lacks
+# the OHOS sysroot runtimes (crtbeginS.o, libc++, libunwind,
+# libclang_rt.builtins.a for aarch64-linux-ohos), failing the compiler
+# check at configure time.
+if(OHOS_SDK_NATIVE)
+    find_program(_ohos_cc  NAMES clang ohos-clang
+                                 PATHS "${OHOS_SDK_NATIVE}/llvm/bin"
+                                 NO_DEFAULT_PATH)
+    find_program(_ohos_cxx NAMES clang++ ohos-clang++
+                                 PATHS "${OHOS_SDK_NATIVE}/llvm/bin"
+                                 NO_DEFAULT_PATH)
+endif()
+if(NOT _ohos_cc OR NOT _ohos_cxx)
+    find_program(_ohos_cc  NAMES clang ohos-clang
+                                 aarch64-linux-gnu-gcc
+                                 aarch64-linux-musl-gcc
+                                 PATHS ${_ohos_sdk_candidates}
+                                 /usr/aarch64-linux-gnu
+                                 /usr/bin
+                                 /usr/local/bin)
+    find_program(_ohos_cxx NAMES clang++ ohos-clang++
+                                 aarch64-linux-gnu-g++
+                                 aarch64-linux-musl-g++
+                                 PATHS ${_ohos_sdk_candidates}
+                                 /usr/aarch64-linux-gnu
+                                 /usr/bin
+                                 /usr/local/bin)
+endif()
 
 if(_ohos_cc AND _ohos_cxx)
     # Real cross toolchain: explicit compiler + sysroot.

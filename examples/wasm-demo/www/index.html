@@ -203,15 +203,15 @@ python tools/run_e2e_acceptance.py    # Chrome ↔ NimRTC Case D</code></pre>
   <div class="container">
     <h2>This page · and what comes next</h2>
     <p>
-      <b>This page is a placeholder.</b> It hosts a recording of the
-      in-process <code>loopback-p2p</code> example, not a runnable browser
-      demo. A real NimRTC-in-your-browser experience (Chrome ↔ NimRTC
-      audio + video, with <code>getUserMedia</code> on the browser side
-      and the <code>transport</code> profile compiled to
-      <code>wasm32-unknown-unknown</code>) has not landed yet and is a
-      longer-term candidate — it is not on the v1.0&ndash;v1.1 roadmap,
-      which covers quality, packaging, hardening, and the weak-network
-      chain.
+      <b>The wasm32 engine build has landed; the interactive demo is still to come.</b>
+      The engine now compiles for <code>wasm32</code> with Emscripten
+      (<code>cmake --preset wasm</code>, see <code>scripts/build_wasm.*</code>), and a
+      runtime smoke test in Node exercises the registry, engine lifecycle,
+      <code>std::thread</code> and a real wolfSSL DTLS handshake with SRTP key
+      export. ICE connectivity is skipped there because Node has no UDP socket
+      layer; a browser datagram shim is the next step. What this page still lacks
+      is the interactive part: Chrome ↔ NimRTC audio + video with
+      <code>getUserMedia</code> on the browser side.
     </p>
     <p>
       In the meantime, if you want to see NimRTC actually move audio and

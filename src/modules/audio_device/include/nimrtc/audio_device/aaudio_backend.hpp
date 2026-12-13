@@ -17,6 +17,7 @@
 
 #include <string_view>
 
+#include <nimrtc/core/api_version.hpp>
 #include <nimrtc/plugins/audio_sink.hpp>
 #include <nimrtc/plugins/audio_source.hpp>
 

@@ -1,7 +1,8 @@
 // OpenHarmony engine smoke test.
 //
 // Links the NimRTC engine static library and exercises the platform
-// seams that break first on a new libc/ABI: the plugin registry, engine
+// seams that break first on a new libc/ABI: the plugin registry, the
+// DTLS backend ids (wolfssl always; gmssl when enabled), engine
 // construction, the lifecycle (open/is_open/close), and std::thread.
 // It does not touch the network, so it runs on an emulator or device
 // with no peer.
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "nimrtc/core/registry.hpp"
+#include "nimrtc/dtls/dtls_session_factory.hpp"
 #include "nimrtc/engine/engine.hpp"
 
 namespace {
@@ -39,6 +41,21 @@ int main() {
     // 1. The default registrars must resolve on OHOS (musl + OHOS libc).
     nimrtc::core::register_all_default_plugins();
     check(true, "register_all_default_plugins");
+
+    // 1b. The DTLS backends resolve by id.  "wolfssl" is always built;
+    // "gmssl" only when the OHOS profile configures
+    // NIMRTC_ENABLE_DTLS_GMSSL=ON (the GM/T backends are the point of the
+    // OHOS target), so that one is reported rather than required.
+    {
+        const auto& reg = nimrtc::core::PluginRegistry::instance();
+        check(reg.get_dtls_session("wolfssl") != nullptr,
+              "dtls backend 'wolfssl' registered");
+        if (reg.get_dtls_session("gmssl") != nullptr) {
+            std::printf("INFO dtls backend 'gmssl' registered\n");
+        } else {
+            std::printf("INFO dtls backend 'gmssl' not built\n");
+        }
+    }
 
     // 2. Engine construction and the open/close lifecycle.
     nimrtc::engine::EngineConfig cfg{};

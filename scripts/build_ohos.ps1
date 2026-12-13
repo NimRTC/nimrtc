@@ -9,7 +9,10 @@
 #
 # PowerShell counterpart of scripts/build_ohos.sh (same steps, same output).
 param(
-    [string]$BuildDir = ""
+    [string]$BuildDir = "",
+    # The OHOS profile ships the GM/T backend (GMSSL DTLS).  Off by default
+    # keeps the plain build; -EnableGmSsl builds the 国密 path too.
+    [switch]$EnableGmSsl
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,6 +36,7 @@ cmake -S $Root -B $Build -G Ninja `
     -DNIMRTC_ASAN=OFF -DNIMRTC_UBSAN=OFF `
     -DNIMRTC_VENDORED_WEBRTC_APM=OFF `
     -DNIMRTC_MODULE_WEB_TRANSPORT=OFF `
+    -DNIMRTC_ENABLE_DTLS_GMSSL=$([int]$EnableGmSsl) `
     -DNIMRTC_BUILD_TESTS=OFF -DNIMRTC_BUILD_EXAMPLES=OFF
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 

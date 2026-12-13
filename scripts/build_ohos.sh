@@ -7,6 +7,9 @@
 #
 #   OHOS_SDK_NATIVE=/path/to/ohos-sdk/windows/native ./scripts/build_ohos.sh
 #
+# Set ENABLE_GMSSL=ON to also build the GM/T DTLS backend (GMSSL), which
+# the OHOS profile selects with `EngineConfig::dtls_name = "gmssl"`.
+#
 # The engine drives ICE/DTLS/SRTP through the plugin registry; the smoke
 # binary opens a session, closes it, and exercises a few threads so a
 # broken musl/threads port shows up immediately when it runs on device.
@@ -27,6 +30,7 @@ cmake -S "$ROOT" -B "$BUILD" -G Ninja \
     -DNIMRTC_ASAN=OFF -DNIMRTC_UBSAN=OFF \
     -DNIMRTC_VENDORED_WEBRTC_APM=OFF \
     -DNIMRTC_MODULE_WEB_TRANSPORT=OFF \
+    -DNIMRTC_ENABLE_DTLS_GMSSL="${ENABLE_GMSSL:-OFF}" \
     -DNIMRTC_BUILD_TESTS=OFF -DNIMRTC_BUILD_EXAMPLES=OFF
 
 cmake --build "$BUILD" --target nimrtc_engine

@@ -188,11 +188,23 @@
           },
           {
             "context": "android-arm64 / ndk"
+          },
+          {
+            "context": "ohos-arm64 / cross-compile"
           }
         ],
         "_comment": [
-          "The sixteen checks the CI matrix produces on `main` and on",
+          "The seventeen checks the CI matrix produces on `main` and on",
           "every pull request into `main`.",
+          "",
+          "`ohos-arm64 / cross-compile` cross-compiles the engine and the",
+          "smoke executable for OpenHarmony aarch64 with the OHOS SDK.  It",
+          "is build-only: running the smoke needs an OHOS device or the",
+          "HarmonyOS Emulator (Windows + hypervisor + a Huawei account),",
+          "which a GitHub-hosted runner cannot provide.  Like the Android",
+          "leg it is required, because a cross toolchain with its own",
+          "sysroot is exactly the configuration that rots silently while",
+          "the desktop legs stay green.",
           "",
           "`android-arm64 / ndk` cross-compiles the engine and the",
           "audio_device module for arm64-v8a with the Android NDK",

@@ -55,11 +55,15 @@ SMOKE_SRC="$ROOT/tests/ohos/engine_smoke.cpp"
 SMOKE_OUT="$BUILD/ohos_smoke"
 RSP="$BUILD/ohos_smoke.rsp"
 {
+    # Registry first, then every module archive: the linker resolves
+    # symbols left to right, and the registrars in libnimrtc_registry.a
+    # reference symbols defined in the individual module archives.
     for inc in $(find "$ROOT/src" -type d -name include); do
         echo "-I$inc"
     done
+    echo "$BUILD/src/core/libnimrtc_registry.a"
     echo "$BUILD/src/engine/libnimrtc_engine.a"
-    find "$BUILD" -name 'libnimrtc_*.a'
+    find "$BUILD" -name 'libnimrtc_*.a' ! -path '*/src/core/*' ! -path '*/src/engine/*'
     find "$BUILD" \( -name '*.a' ! -name 'libnimrtc_*' \)
     echo "-static-libstdc++"
 } > "$RSP"

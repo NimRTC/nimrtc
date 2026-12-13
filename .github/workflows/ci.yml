@@ -877,6 +877,75 @@ jobs:
         run: cmake --build build-android --target nimrtc_engine nimrtc_audio_device -j 2
 
   # ---------------------------------------------------------------------------
+  # OpenHarmony: cross-compile the engine + smoke executable for aarch64.
+  #
+  # The OHOS public SDK is host-agnostic, so this runs on the same arm64
+  # runner as `linux-aarch64` (aarch64 host, aarch64 target -- the only
+  # leg where that is true).  The SDK download is ~3.4 GiB, so it is
+  # cached and skipped when OHOS_SDK_NATIVE already points at a tree.
+  #
+  # This leg is BUILD ONLY on purpose: running the smoke executable needs
+  # an OHOS device or the HarmonyOS Emulator (Windows + hypervisor + a
+  # Huawei account), neither of which a GitHub-hosted runner offers.  The
+  # emulator run is done locally (see docs/guides/building-on-openharmony-windows.md);
+  # here we prove the cross-compile + link still work.
+  # ---------------------------------------------------------------------------
+  ohos-arm64:
+    name: ohos-arm64 / cross-compile
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-ohos-arm64
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build tar xz-utils
+
+      - name: Cache the OpenHarmony SDK
+        id: ohos-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ohos-sdk
+          key: ohos-sdk-7.0-Release-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Download the OpenHarmony SDK
+        if: steps.ohos-sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ohos-sdk.tar.gz" \
+            https://repo.huaweicloud.com/openharmony/os/7.0-Release/ohos-sdk-windows_linux-public_20260829.tar.gz
+          mkdir -p "$RUNNER_TEMP/ohos-sdk"
+          tar -xzf "$RUNNER_TEMP/ohos-sdk.tar.gz" -C "$RUNNER_TEMP/ohos-sdk" ohos-sdk/linux
+          cd "$RUNNER_TEMP/ohos-sdk/ohos-sdk/linux"
+          unzip -q native-linux-x64-*.zip        -d ../../sdk
+          unzip -q toolchains-linux-x64-*.zip    -d ../../sdk
+
+      - name: Build the engine + smoke for OpenHarmony (aarch64)
+        env:
+          OHOS_SDK_NATIVE: ${{ runner.temp }}/ohos-sdk/sdk/native
+          ENABLE_GMSSL: "ON"
+          BUILD_DIR: ${{ runner.temp }}/build-ohos
+        run: |
+          chmod +x scripts/build_ohos.sh
+          ./scripts/build_ohos.sh
+          file "$RUNNER_TEMP/build-ohos/ohos_smoke" | tee "$RUNNER_TEMP/ohos_smoke.file"
+          ! grep -q 'x86-64' "$RUNNER_TEMP/ohos_smoke.file"
+
+      - name: Upload the smoke executable on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-ohos-arm64-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-ohos
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
   # Real WebRTC APM: the "3A is enabled by default" leg (plan E3).
   #
   # Every other CI leg configures with -DNIMRTC_VENDORED_WEBRTC_APM=OFF, so

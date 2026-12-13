@@ -53,6 +53,11 @@ an emulator or device.
 - 没有 SDK 时退回 Debian/Ubuntu 的 `aarch64-linux-gnu` 交叉包或
   clang `--target` 的配置验证模式。
 
+冒烟可执行文件用 `-DOHOS_STL=c++_static` 构建：静态链接 libc++，
+`llvm-readelf -d` 的动态依赖只有 `libc.so`。默认的 `c++_shared`
+会额外依赖设备上的 `libc++.so`，而该库在设备上的路径并不固定，
+静态链接省掉一次运行时库查找。
+
 冒烟程序静态链接引擎和全部模块归档（注册表引用它们）以及 vendor
 归档。OHOS 的共享 libc **不导出** `pthread_cancel`（只有静态
 `libc.a` 里有），而 portaudio 的 `pa_unix_util.c` 引用它；冒烟程序
@@ -63,7 +68,8 @@ an emulator or device.
 1. 工具链在设置了 `OHOS_SDK_NATIVE` 时选中 SDK 的 clang，且
    `CMAKE_SYSROOT` 指向 SDK 的 sysroot。
 2. `libnimrth_engine.a` 的成员是 ELF64 AArch64。
-3. 冒烟 ELF 是 AArch64，动态依赖只有 `libc.so`。
+3. 冒烟 ELF 是 AArch64，动态依赖只有 `libc.so`（`-DOHOS_STL=c++_static`，
+   libc++ 静态链接）。
 4. `scripts/build_ohos.sh` 与 `tests/ohos/engine_smoke.cpp` 在树上，
    且脚本先构建引擎再链接冒烟程序。
 5. 冒烟程序覆盖注册表、引擎 open/close 和线程三项检查。

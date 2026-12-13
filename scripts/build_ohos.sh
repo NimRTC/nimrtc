@@ -10,6 +10,10 @@
 # Set ENABLE_GMSSL=ON to also build the GM/T DTLS backend (GMSSL), which
 # the OHOS profile selects with `EngineConfig::dtls_name = "gmssl"`.
 #
+# The smoke binary links libc++ statically (OHOS_STL=c++_static) so its
+# only dynamic dependency is libc.so -- the device does not have to expose
+# libc++.so at a known path.
+#
 # The engine drives ICE/DTLS/SRTP through the plugin registry; the smoke
 # binary opens a session, closes it, and exercises a few threads so a
 # broken musl/threads port shows up immediately when it runs on device.
@@ -31,6 +35,7 @@ cmake -S "$ROOT" -B "$BUILD" -G Ninja \
     -DNIMRTC_VENDORED_WEBRTC_APM=OFF \
     -DNIMRTC_MODULE_WEB_TRANSPORT=OFF \
     -DNIMRTC_ENABLE_DTLS_GMSSL="${ENABLE_GMSSL:-OFF}" \
+    -DOHOS_STL=c++_static \
     -DNIMRTC_BUILD_TESTS=OFF -DNIMRTC_BUILD_EXAMPLES=OFF
 
 cmake --build "$BUILD" --target nimrtc_engine

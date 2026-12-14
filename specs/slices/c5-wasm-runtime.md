@@ -59,7 +59,8 @@ msquic/quictls 阻塞。文档随实测结果更新，preset 仍不提前提交�
    （spike 实测；首次交付时则是主机没有 emscripten 工具链）。
    验证方式：验收脚本读文件断言。
 4. 仓库没有新增配置不了的 wasm preset。
-   验证方式：验收脚本读 CMakePresets.json 断言不含名为 wasm 的 configure preset。
+   验证方式：验收脚本读 CMakePresets.json 断言名为 wasm 的 configure preset
+   （若存在）指向已提交的工具链文件，且文档记录的正是它。
 5. 验收文件没有遗留 `test.todo`。
 
 ## Checklists

@@ -66,7 +66,9 @@ supported by Emscripten (`-pthread -sPROXY_TO_PTHREAD` for pthreads).
 - **Open:** the handshake/loopback runtime questions above; compilation
   alone does not answer them.
 
-The hidden `wasm` CMake preset and the toolchain file
-(`cmake/toolchains/wasm32-emscripten.cmake`) are deliberately **not**
-added yet: they should land together with the msquic switch and the
-runtime spike, so the preset configures cleanly from a clean tree.
+The `wasm` CMake preset and the toolchain file
+(`cmake/toolchains/wasm32-emscripten.cmake`) landed **after** the spike:
+with emsdk 7.0.5 on the host, `emcmake cmake --preset wasm` configures the
+tree cleanly (verified 2026-12-14), and the wasm CI leg builds the smoke,
+the unit suites and the engine example from it.  The preset keeps
+`NIMRTC_MODULE_WEB_TRANSPORT=OFF` (msquic has no wasm32 platform layer).

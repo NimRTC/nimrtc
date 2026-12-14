@@ -168,19 +168,34 @@ constexpr bool is_irap(std::uint8_t first_byte) noexcept {
     return t >= kNalIrapMin && t <= kNalIrapMax;
 }
 
-/** NV12 -> I420 into three separate planes. */
+/**
+ * NV12 -> I420 into three separate planes.
+ *
+ * The platform's output buffer is not tightly packed: each plane starts at
+ * a row boundary padded to the codec's stride, and the picture may sit in
+ * a taller slice.  @p uv_stride / @p slice_height come from the output
+ * format (`stride`, `slice-height`); when the platform does not report
+ * them they are 0 and the visible geometry is used.
+ */
 void nv12_to_i420(const std::uint8_t* nv12, std::uint32_t w, std::uint32_t h,
                   std::uint8_t* y_out, std::uint8_t* u_out,
-                  std::uint8_t* v_out) noexcept {
-    const std::size_t y_size = static_cast<std::size_t>(w) * h;
-    std::memcpy(y_out, nv12, y_size);
-    const std::uint8_t* uv = nv12 + y_size;
+                  std::uint8_t* v_out, std::uint32_t y_stride = 0,
+                  std::uint32_t uv_stride = 0,
+                  std::uint32_t slice_height = 0) noexcept {
+    const std::uint32_t ys = y_stride ? y_stride : w;
+    const std::uint32_t uvs = uv_stride ? uv_stride : ys;
+    const std::uint32_t sh = slice_height ? slice_height : h;
+    for (std::uint32_t row = 0; row < h; ++row) {
+        std::memcpy(y_out + static_cast<std::size_t>(row) * w,
+                    nv12 + static_cast<std::size_t>(row) * ys, w);
+    }
+    const std::uint8_t* uv = nv12 + static_cast<std::size_t>(sh) * ys;
     const std::size_t uv_w = w / 2;
     const std::size_t uv_h = h / 2;
     for (std::size_t row = 0; row < uv_h; ++row) {
         for (std::size_t col = 0; col < uv_w; ++col) {
-            u_out[row * uv_w + col] = uv[(row * w) + (col * 2)];
-            v_out[row * uv_w + col] = uv[(row * w) + (col * 2) + 1];
+            u_out[row * uv_w + col] = uv[(row * uvs) + (col * 2)];
+            v_out[row * uv_w + col] = uv[(row * uvs) + (col * 2) + 1];
         }
     }
 }
@@ -226,7 +241,8 @@ FormatPtr make_encoder_format(const plugins::VideoCodecConfig& cfg) {
     return fmt;
 }
 
-FormatPtr make_decoder_format(const plugins::VideoCodecConfig& cfg) {
+FormatPtr make_decoder_format(const plugins::VideoCodecConfig& cfg,
+                              const std::vector<std::uint8_t>& csd = {}) {
     FormatPtr fmt(AMediaFormat_new());
     if (!fmt) return nullptr;
     AMediaFormat_setString(fmt.get(), AMEDIAFORMAT_KEY_MIME, kMime);
@@ -243,7 +259,51 @@ FormatPtr make_decoder_format(const plugins::VideoCodecConfig& cfg) {
         AMediaFormat_setInt32(fmt.get(), AMEDIAFORMAT_KEY_HEIGHT,
                               static_cast<int32_t>(cfg.height));
     }
+    // The parameter sets (VPS/SPS/PPS) must be handed to the decoder out of
+    // band as csd-0: the HEVC decoder on Android does not pick them up from
+    // the bitstream alone (verified on device: in-band only decodes nothing).
+    if (!csd.empty()) {
+        AMediaFormat_setBuffer(fmt.get(), "csd-0", csd.data(), csd.size());
+    }
     return fmt;
+}
+
+/**
+ * Collect VPS / SPS / PPS from an Annex B access unit into @p out, in
+ * stream order, each prefixed with a 4-byte start code (the form csd-0
+ * takes).  Returns false when no parameter set is present.
+ */
+bool collect_parameter_sets(const std::uint8_t* p, std::size_t n,
+                            std::vector<std::uint8_t>& out) {
+    static const std::uint8_t kStartCode[4] = {0, 0, 0, 1};
+    bool found = false;
+    std::size_t i = 0;
+    while (i + 5 < n) {
+        std::size_t begin = 0;
+        if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 0 && p[i + 3] == 1) {
+            begin = i + 4;
+        } else if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1) {
+            begin = i + 3;
+        } else {
+            ++i;
+            continue;
+        }
+        std::size_t j = begin;
+        while (j + 3 < n &&
+               !(p[j] == 0 && p[j + 1] == 0 && p[j + 2] == 0 && p[j + 3] == 1) &&
+               !(p[j] == 0 && p[j + 1] == 0 && p[j + 2] == 1)) {
+            ++j;
+        }
+        if (j + 3 >= n) j = n;
+        const std::uint8_t t = nal_type_of(p[begin]);
+        if (t == kNalVps || t == kNalSps || t == kNalPps) {
+            out.insert(out.end(), kStartCode, kStartCode + 4);
+            out.insert(out.end(), p + begin, p + j);
+            found = true;
+        }
+        i = j;
+    }
+    return found;
 }
 
 /**
@@ -308,6 +368,81 @@ public:
     bool is_open() const noexcept {
         std::lock_guard<std::mutex> lock(mtx_);
         return opened_;
+    }
+
+    /**
+     * Push a live parameter change into the running session.
+     *
+     * Bitrate and frame rate go through `AMediaCodec_setParameters()`
+     * (the platform reconfigures in place).  A geometry change cannot be
+     * applied in place on the ByteBuffer API, so it is reported as
+     * unsupported and the engine restarts the encoder instead of being
+     * told a change went through when it did not.
+     */
+    plugins::Status apply_params(const plugins::VideoCodecConfig& cfg,
+                                 std::string& err) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (!opened_ || !codec_) {
+            err = "encoder not open";
+            return plugins::kErrNotReady;
+        }
+        if (cfg.width != cfg_.width || cfg.height != cfg_.height) {
+            err = "geometry change needs a restart";
+            return plugins::kErrUnsupported;
+        }
+        FormatPtr p(AMediaFormat_new());
+        if (!p) {
+            err = "AMediaFormat_new failed";
+            return plugins::kErrHardwareError;
+        }
+        if (cfg.bitrate_bps) {
+            AMediaFormat_setInt32(p.get(), AMEDIAFORMAT_KEY_BIT_RATE,
+                                  static_cast<int32_t>(cfg.bitrate_bps));
+        }
+        if (cfg.fps) {
+            AMediaFormat_setInt32(p.get(), AMEDIAFORMAT_KEY_FRAME_RATE,
+                                  static_cast<int32_t>(cfg.fps));
+        }
+        const media_status_t st = AMediaCodec_setParameters(codec_.get(), p.get());
+        if (st != AMEDIA_OK) {
+            err = "AMediaCodec_setParameters failed: " + std::to_string(st);
+            return plugins::kErrHardwareError;
+        }
+        if (cfg.bitrate_bps) cfg_.bitrate_bps = cfg.bitrate_bps;
+        if (cfg.fps) cfg_.fps = cfg.fps;
+        return plugins::kOk;
+    }
+
+    /**
+     * Ask the platform codec for a sync frame on the next input.
+     *
+     * The request is best effort: some vendor HEVC encoders accept
+     * "request-sync-frame" and ignore it (the keyframe flag and the IRAP
+     * NAL both stay absent).  The return value only says whether the
+     * request was delivered, never whether the encoder honoured it.
+     */
+    plugins::Status request_keyframe(std::string& err, bool& delivered) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        delivered = false;
+        if (!opened_ || !codec_) {
+            err = "encoder not open";
+            return plugins::kErrNotReady;
+        }
+        FormatPtr p(AMediaFormat_new());
+        if (!p) {
+            err = "AMediaFormat_new failed";
+            return plugins::kErrHardwareError;
+        }
+        // "request-sync-frame" has no NDK constant; the platform key is a string.
+        AMediaFormat_setInt32(p.get(), "request-sync-frame", 1);
+        const media_status_t st = AMediaCodec_setParameters(codec_.get(), p.get());
+        if (st != AMEDIA_OK) {
+            err = "AMediaCodec_setParameters(request-sync-frame) failed: " +
+                  std::to_string(st);
+            return plugins::kErrHardwareError;
+        }
+        delivered = true;
+        return plugins::kOk;
     }
 
     bool encode(const plugins::VideoFrame& raw,
@@ -436,13 +571,18 @@ public:
         bool is_key = (info.flags & AMEDIACODEC_BUFFER_FLAG_KEY_FRAME) != 0;
         if (!is_key) {
             // Some HEVC encoders do not set the keyframe flag; fall back
-            // to the NAL type of the first slice in the access unit.
+            // to the NAL types in the access unit.  An AU can start with
+            // a prefix SEI, so scan every NAL, not just the first.
             const std::uint8_t* p = out_buf + info.offset;
             for (std::size_t i = 0; i + 5 < data_size; ++i) {
+                std::size_t nal = 0;
                 if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 0 && p[i + 3] == 1) {
-                    if (is_irap(p[i + 4])) is_key = true;
-                    break;
+                    nal = i + 4;
+                } else if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1) {
+                    nal = i + 3;
                 }
+                if (nal && is_irap(p[nal])) { is_key = true; break; }
+                if (nal) i = nal - 1;
             }
         }
         if (data_size > capacity) {
@@ -564,36 +704,12 @@ public:
         height_ = cfg.height;
 
         ensure_binder_thread_pool();
-        codec_.reset(AMediaCodec_createDecoderByType(kMime));
-        if (!codec_) {
-            err = "AMediaCodec_createDecoderByType(video/hevc) failed";
-            return false;
-        }
-
-        FormatPtr fmt = make_decoder_format(cfg);
-        if (!fmt) {
-            err = "AMediaFormat_new failed";
-            codec_.reset();
-            return false;
-        }
-
-        media_status_t st = AMediaCodec_configure(
-            codec_.get(), fmt.get(), nullptr, nullptr, 0);
-        if (st != AMEDIA_OK) {
-            err = "AMediaCodec_configure(decode) failed: " + std::to_string(st);
-            codec_.reset();
-            return false;
-        }
-
-        st = AMediaCodec_start(codec_.get());
-        if (st != AMEDIA_OK) {
-            err = "AMediaCodec_start(decode) failed: " + std::to_string(st);
-            codec_.reset();
-            return false;
-        }
-
+        // The session is configured on the first keyframe, once the
+        // parameter sets are known (see decode()): the Android HEVC
+        // decoder needs them as csd-0 and silently decodes nothing
+        // without them.
         opened_ = true;
-        NIMRTC_LOG_INFO("mediacodec h265 decoder: opened");
+        NIMRTC_LOG_INFO("mediacodec h265 decoder: opened (configured on first keyframe)");
         return true;
     }
 
@@ -609,7 +725,7 @@ public:
                 std::string& err) {
         std::lock_guard<std::mutex> lock(mtx_);
 
-        if (!opened_ || !codec_) {
+        if (!opened_) {
             err = "decoder not open";
             ++stats_.decode_errors;
             return false;
@@ -620,6 +736,45 @@ public:
             err = "empty bitstream";
             ++stats_.decode_errors;
             return false;
+        }
+
+        // ---- configure on the first keyframe ---------------------------
+        // The parameter sets arrive in band on a keyframe; the HEVC decoder
+        // needs them as csd-0 before it will produce anything.
+        if (!codec_) {
+            std::vector<std::uint8_t> csd;
+            if (!collect_parameter_sets(encoded.payload.data(), in_size_need, csd)) {
+                err = "waiting for the first keyframe";
+                return false;
+            }
+            codec_.reset(AMediaCodec_createDecoderByType(kMime));
+            if (!codec_) {
+                err = "AMediaCodec_createDecoderByType(video/hevc) failed";
+                ++stats_.decode_errors;
+                return false;
+            }
+            FormatPtr fmt = make_decoder_format(cfg_, csd);
+            if (!fmt) {
+                err = "AMediaFormat_new failed";
+                codec_.reset();
+                ++stats_.decode_errors;
+                return false;
+            }
+            media_status_t st = AMediaCodec_configure(
+                codec_.get(), fmt.get(), nullptr, nullptr, 0);
+            if (st != AMEDIA_OK) {
+                err = "AMediaCodec_configure(decode) failed: " + std::to_string(st);
+                codec_.reset();
+                ++stats_.decode_errors;
+                return false;
+            }
+            st = AMediaCodec_start(codec_.get());
+            if (st != AMEDIA_OK) {
+                err = "AMediaCodec_start(decode) failed: " + std::to_string(st);
+                codec_.reset();
+                ++stats_.decode_errors;
+                return false;
+            }
         }
 
         // ---- queue the bitstream ----------------------------------------
@@ -659,15 +814,20 @@ public:
                 // Learn the real geometry from the platform format.
                 AMediaFormat* ofmt = AMediaCodec_getOutputFormat(codec_.get());
                 if (ofmt) {
-                    int32_t w = 0, h = 0;
+                    int32_t w = 0, h = 0, stride = 0, slice = 0;
                     AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_WIDTH, &w);
                     AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_HEIGHT, &h);
+                    AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_STRIDE, &stride);
+                    // "slice-height" is API 28+ as a symbol; the key is just
+                    // a string, so use it literally to stay linkable at 26.
+                    AMediaFormat_getInt32(ofmt, "slice-height", &slice);
                     AMediaFormat_delete(ofmt);
                     if (w > 0) width_ = static_cast<std::uint32_t>(w);
                     if (h > 0) height_ = static_cast<std::uint32_t>(h);
+                    if (stride > 0) stride_ = static_cast<std::uint32_t>(stride);
+                    if (slice > 0) slice_height_ = static_cast<std::uint32_t>(slice);
                 }
-                continue;
-            }
+                continue;            }
             if (out_idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
             if (out_idx < 0) break;
             if (info.size > 0) break;
@@ -716,7 +876,8 @@ public:
         }
 
         nv12_to_i420(out_buf + info.offset, w, h,
-                     cpu_buf->plane(0), cpu_buf->plane(1), cpu_buf->plane(2));
+                     cpu_buf->plane(0), cpu_buf->plane(1), cpu_buf->plane(2),
+                     stride_, stride_, slice_height_);
 
         AMediaCodec_releaseOutputBuffer(codec_.get(),
                                         static_cast<size_t>(out_idx), false);
@@ -741,6 +902,8 @@ private:
     plugins::VideoCodecConfig cfg_{};
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
+    std::uint32_t stride_ = 0;        // output row width, when the platform reports it
+    std::uint32_t slice_height_ = 0;  // output plane height, ditto
     mutable std::mutex mtx_;
     plugins::VideoCodecStats stats_{};
     bool opened_ = false;
@@ -790,14 +953,31 @@ public:
         return plugins::kOk;
     }
     plugins::Status force_keyframe() noexcept override {
-        if (!encoder_.is_open()) return plugins::kErrNotReady;
-        return plugins::kOk;
+        std::string err;
+        bool delivered = false;
+        const plugins::Status st = encoder_.request_keyframe(err, delivered);
+        if (st != plugins::kOk && st != plugins::kErrNotReady) {
+            NIMRTC_LOG_ERROR("mediacodec h265 encoder: force_keyframe failed: " << err);
+        }
+        return st;
     }
 
     plugins::VideoCodecConfig config() const noexcept override { return cfg_; }
     plugins::Status update_config(plugins::VideoCodecConfig cfg) noexcept override {
-        cfg_ = std::move(cfg);
-        return plugins::kOk;
+        std::string err;
+        const plugins::Status st = encoder_.apply_params(cfg, err);
+        if (st == plugins::kOk) {
+            cfg_ = std::move(cfg);
+        } else if (st == plugins::kErrUnsupported) {
+            // A geometry change: the running session was not
+            // reconfigured, so `config()` must keep reporting what is
+            // actually running.  The engine restarts the encoder with
+            // the new geometry instead.
+            NIMRTC_LOG_INFO("mediacodec h265 encoder: " << err);
+        } else if (st != plugins::kErrNotReady) {
+            NIMRTC_LOG_ERROR("mediacodec h265 encoder: update_config failed: " << err);
+        }
+        return st;
     }
     plugins::VideoCodecStats stats() const noexcept override { return encoder_.stats(); }
     std::uint8_t payload_type() const noexcept override { return cfg_.payload_type; }
@@ -837,7 +1017,8 @@ public:
         std::string err;
         if (!decoder_.decode(encoded, raw_out, output_buffers, err)) {
             if (err == "no input buffer available" ||
-                err == "no output buffer available") {
+                err == "no output buffer available" ||
+                err == "waiting for the first keyframe") {
                 return plugins::kErrNotReady;
             }
             NIMRTC_LOG_ERROR("mediacodec h265 decoder: decode failed: " << err);
@@ -848,6 +1029,11 @@ public:
 
     plugins::VideoCodecConfig config() const noexcept override { return cfg_; }
     plugins::Status update_config(plugins::VideoCodecConfig cfg) noexcept override {
+        if (cfg.width != cfg_.width || cfg.height != cfg_.height) {
+            // The decoder's geometry follows the stream, it cannot be
+            // changed under a running session.
+            return plugins::kErrUnsupported;
+        }
         cfg_ = std::move(cfg);
         return plugins::kOk;
     }

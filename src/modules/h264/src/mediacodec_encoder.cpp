@@ -158,10 +158,23 @@ FormatPtr make_encoder_format(const plugins::VideoCodecConfig& cfg) {
     return fmt;
 }
 
-FormatPtr make_decoder_format() {
+FormatPtr make_decoder_format(const plugins::VideoCodecConfig& cfg) {
     FormatPtr fmt(AMediaFormat_new());
     if (!fmt) return nullptr;
     AMediaFormat_setString(fmt.get(), AMEDIAFORMAT_KEY_MIME, "video/avc");
+    // A decoder cannot be configured with the MIME alone: the platform
+    // rejects the format with AMEDIA_ERROR_UNSUPPORTED (-10000) when the
+    // geometry is missing.  The engine knows the negotiated size, so set
+    // it here; the real geometry is still re-read from the output format
+    // once the decoder starts.
+    if (cfg.width > 0) {
+        AMediaFormat_setInt32(fmt.get(), AMEDIAFORMAT_KEY_WIDTH,
+                              static_cast<int32_t>(cfg.width));
+    }
+    if (cfg.height > 0) {
+        AMediaFormat_setInt32(fmt.get(), AMEDIAFORMAT_KEY_HEIGHT,
+                              static_cast<int32_t>(cfg.height));
+    }
     return fmt;
 }
 
@@ -303,49 +316,54 @@ public:
         }
 
         // ---- drain the output ------------------------------------------
+        //
+        // A hardware encoder pipelines.  The first events after start()
+        // are the output-format change and the codec-config (SPS/PPS)
+        // buffer; the first real frame comes back a few inputs later.
+        // Keep draining for a bounded time, absorbing those control
+        // events, and return the first real frame.
         AMediaCodecBufferInfo info{};
-        const ssize_t out_idx =
-            AMediaCodec_dequeueOutputBuffer(codec_.get(), &info, 10'000);
-        if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED ||
-            out_idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {
-            err = "encoder format changed; retry";
-            return false;
+        ssize_t out_idx = -1;
+        std::uint8_t* out_buf = nullptr;
+        std::size_t out_size = 0;
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            out_idx = AMediaCodec_dequeueOutputBuffer(codec_.get(), &info, 10'000);
+            if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED ||
+                out_idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {
+                continue;
+            }
+            if (out_idx < 0) break;  // timed out: the pipeline is still filling
+            out_buf = AMediaCodec_getOutputBuffer(
+                codec_.get(), static_cast<size_t>(out_idx), &out_size);
+            if (!out_buf) {
+                err = "AMediaCodec_getOutputBuffer returned null";
+                ++stats_.encode_errors;
+                return false;
+            }
+            if ((info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                // The parameter sets: cache them, and prepend on the next
+                // keyframe so the IDR is self-contained.
+                cache_parameter_sets(out_buf + info.offset, info.size);
+                AMediaCodec_releaseOutputBuffer(codec_.get(),
+                                                static_cast<size_t>(out_idx), false);
+                out_buf = nullptr;
+                continue;
+            }
+            if (info.size <= 0) {
+                AMediaCodec_releaseOutputBuffer(codec_.get(),
+                                                static_cast<size_t>(out_idx), false);
+                out_buf = nullptr;
+                continue;
+            }
+            break;
         }
-        if (out_idx < 0) {
+        if (out_idx < 0 || !out_buf) {
             err = "no output buffer available";
             return false;
         }
 
-        std::size_t out_size = 0;
-        std::uint8_t* out_buf = AMediaCodec_getOutputBuffer(
-            codec_.get(), static_cast<size_t>(out_idx), &out_size);
-        if (!out_buf) {
-            err = "AMediaCodec_getOutputBuffer returned null";
-            ++stats_.encode_errors;
-            return false;
-        }
-
-        const bool is_config =
-            (info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) != 0;
         const bool is_key = (info.flags & AMEDIACODEC_BUFFER_FLAG_KEY_FRAME) != 0;
-
-        if (is_config) {
-            // The parameter sets: cache them, and prepend on the next
-            // keyframe so the IDR is self-contained.
-            cache_parameter_sets(out_buf + info.offset, info.size);
-            AMediaCodec_releaseOutputBuffer(codec_.get(),
-                                            static_cast<size_t>(out_idx), false);
-            err = "codec config only; retry";
-            return false;
-        }
-
         const std::size_t data_size = static_cast<std::size_t>(info.size);
-        if (data_size == 0) {
-            AMediaCodec_releaseOutputBuffer(codec_.get(),
-                                            static_cast<size_t>(out_idx), false);
-            err = "empty output";
-            return false;
-        }
         if (data_size > capacity) {
             AMediaCodec_releaseOutputBuffer(codec_.get(),
                                             static_cast<size_t>(out_idx), false);
@@ -461,7 +479,7 @@ public:
             return false;
         }
 
-        FormatPtr fmt = make_decoder_format();
+        FormatPtr fmt = make_decoder_format(cfg);
         if (!fmt) {
             err = "AMediaFormat_new failed";
             codec_.reset();
@@ -540,22 +558,31 @@ public:
         }
 
         // ---- drain -----------------------------------------------------
+        // Same pipelining as the encoder: the output-format change
+        // arrives first, and the first decoded frame a few inputs later.
         AMediaCodecBufferInfo info{};
-        const ssize_t out_idx =
-            AMediaCodec_dequeueOutputBuffer(codec_.get(), &info, 10'000);
-        if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
-            // Learn the real geometry from the platform format.
-            AMediaFormat* ofmt = AMediaCodec_getOutputFormat(codec_.get());
-            if (ofmt) {
-                int32_t w = 0, h = 0;
-                AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_WIDTH, &w);
-                AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_HEIGHT, &h);
-                AMediaFormat_delete(ofmt);
-                if (w > 0) width_ = static_cast<std::uint32_t>(w);
-                if (h > 0) height_ = static_cast<std::uint32_t>(h);
+        ssize_t out_idx = -1;
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            out_idx = AMediaCodec_dequeueOutputBuffer(codec_.get(), &info, 10'000);
+            if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+                // Learn the real geometry from the platform format.
+                AMediaFormat* ofmt = AMediaCodec_getOutputFormat(codec_.get());
+                if (ofmt) {
+                    int32_t w = 0, h = 0;
+                    AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_WIDTH, &w);
+                    AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_HEIGHT, &h);
+                    AMediaFormat_delete(ofmt);
+                    if (w > 0) width_ = static_cast<std::uint32_t>(w);
+                    if (h > 0) height_ = static_cast<std::uint32_t>(h);
+                }
+                continue;
             }
-            err = "output format changed; retry";
-            return false;
+            if (out_idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
+            if (out_idx < 0) break;
+            if (info.size > 0) break;
+            AMediaCodec_releaseOutputBuffer(codec_.get(),
+                                            static_cast<size_t>(out_idx), false);
+            out_idx = -1;
         }
         if (out_idx < 0) {
             err = "no output buffer available";

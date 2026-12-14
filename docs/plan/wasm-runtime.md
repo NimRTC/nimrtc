@@ -102,5 +102,31 @@ the seam does not change:
   in the wasm configuration where the msquic module is off.  Off the web the
   session reports `kFailed` with an honest message rather than pretending.
 - The unit test (`test_web_transport_wasm_session`) covers the portable half on
-  every host; the JS bridge itself runs in the browser smoke.  The
-  Chrome-to-NimRTC echo interop for this backend is the next gate.
+  every host; the JS bridge itself runs in the browser smoke.
+
+### Chrome ↔ NimRTC end-to-end (wasm client, native server)
+
+`tests/wasm/wt_browser_client.cpp` is the wasm side of Case E: it runs the
+browser backend *inside Chrome* against the native `demo-wtserver` (msquic).
+`tests/wasm/wt_client_smoke.mjs` starts the server on a free UDP port, serves
+the client page with COOP/COEP headers, launches headless Chrome with the
+server certificate pinned via `--ignore-certificate-errors-spki-list`, and
+turns the page's posted output into an exit code.  It is registered as the
+`wasm_wt_client_e2e` ctest entry only when `NIMRTC_WT_E2E_SERVER` names the
+server binary.
+
+Two things the client needs that the plain browser smoke does not:
+
+- **`-sASYNCIFY` + `emscripten_sleep`.**  Under `PROXY_TO_PTHREAD` the C++
+  main loop runs in a worker; a blocking `sleep_for` would starve the browser
+  event loop, and the JS bridge's promise callbacks (`transport.ready`, the
+  reader/writer tasks) would never run.  `tick()` therefore calls
+  `emscripten_sleep(10)` on wasm so the promises get their turn.
+- **The stream framing is stripped in the test.**  Chrome's readable side of
+  a WebTransport-initiated bidi stream hands back the stream framing
+  (`0x40` bidi, `0x41` WebTransport, session-id varint) before the payload;
+  the server echoes it verbatim, so the client compares the payload after
+  that prefix.
+
+Observed on the Windows host (2026-12-14): connect, datagram echo and bidi
+stream echo all PASS against `demo-wtserver`.

@@ -174,3 +174,42 @@ if(NIMRTC_BUILD_WASM_TESTS)
     nimrtc_add_wasm_test(wasm_test_bwe
         ${CMAKE_SOURCE_DIR}/src/modules/bwe/tests/test_bwe.cpp nimrtc::bwe)
 endif()  # NIMRTC_BUILD_WASM_TESTS
+
+# ----------------------------------------------------------------------------
+# Browser WebTransport client -- the wasm side of Case E.
+#
+# An executable that runs the nimrtc::web_transport_browser backend inside a
+# real browser against a real WebTransport server (demo-wtserver, native).
+# The target is always built (so the code stays compiling); the ctest entry
+# is registered only when NIMRTC_WT_E2E_SERVER names the server binary, so a
+# plain `ctest` does not need one.
+# ----------------------------------------------------------------------------
+add_executable(nimrtc_wt_client wt_browser_client.cpp)
+set_target_properties(nimrtc_wt_client PROPERTIES SUFFIX ".html")
+target_link_libraries(nimrtc_wt_client PRIVATE
+    nimrtc::web_transport_browser
+    nimrtc::plugins
+)
+target_compile_options(nimrtc_wt_client PRIVATE -pthread)
+target_link_options(nimrtc_wt_client PRIVATE
+    -pthread
+    -sALLOW_MEMORY_GROWTH=1
+    -sEXIT_RUNTIME=1
+    -sPROXY_TO_PTHREAD=1
+    # The browser WebTransport bridge resolves promises on the browser
+    # event loop, so the C++ polling loop must yield to it (see tick()).
+    -sASYNCIFY
+    -sASYNCIFY_IMPORTS=emscripten_sleep
+    "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/wt_client_shell.html"
+)
+
+set(NIMRTC_WT_E2E_SERVER "" CACHE FILEPATH
+    "demo-wtserver binary; when set, ctest registers the browser WebTransport E2E")
+if(NIMRTC_WT_E2E_SERVER AND NODE_EXECUTABLE)
+    add_test(NAME wasm_wt_client_e2e
+             COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/wt_client_smoke.mjs
+                     $<TARGET_FILE:nimrtc_wt_client> ${NIMRTC_WT_E2E_SERVER})
+    set_tests_properties(wasm_wt_client_e2e PROPERTIES
+        LABELS "wasm;web_transport;browser;e2e"
+        TIMEOUT 180)
+endif()

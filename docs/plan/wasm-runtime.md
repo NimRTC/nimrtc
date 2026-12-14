@@ -73,7 +73,7 @@ tree cleanly (verified 2026-12-14), and the wasm CI leg builds the smoke,
 the unit suites and the engine example from it.  The preset keeps
 `NIMRTC_MODULE_WEB_TRANSPORT=OFF` (msquic has no wasm32 platform layer).
 
-## WebTransport on wasm32 (Phase 1: datagrams)
+## WebTransport on wasm32 (datagrams and streams)
 
 ICE cannot connect in a browser because there is no raw UDP socket, but the
 browser ships a QUIC stack behind the JavaScript `WebTransport` object.  The
@@ -86,14 +86,21 @@ the seam does not change:
   `state()` until `kConnected`, sends connection-level datagrams, and delivers
   inbound ones to the `set_on_datagram` / `subscribe_on_datagram` callbacks
   when the engine calls `pump()` from its tick.
-- The JS bridge is `EM_JS` (an inline JS library): `new WebTransport(url)`, a
-  datagram reader task that queues inbound payloads, and a writer task that
-  drains a send queue, so no JS callback ever re-enters C++ outside the tick.
+- `open_bidi_stream()` / `open_uni_stream()` start a real JS stream.  The
+  returned wrapper queues `send` bytes into the stream's JS writer, and its
+  `recv` drains a queue that `pump()` fills from the JS reader; `close()` sends
+  FIN and `reset()` aborts (STOP_SENDING + RESET_STREAM).  The multicast
+  `subscribe_on_data` surface is implemented the same way the msquic wrapper
+  implements it.
+- The JS bridge is one `EM_JS` library (`Module.__nimrtc_wt`): the datagram
+  reader/writer tasks, plus a per-stream writer task (drains a send queue and
+  honours FIN/abort) and reader task (queues inbound chunks and records FIN).
+  Every async operation pushes into a JS queue and `pump()` drains those queues
+  synchronously, so no JS callback ever re-enters C++ outside the tick.
 - `WebTransportBrowserSessionFactory` (id `"browser"`) is the seam's entry
   point; the target links core + plugins only (**not** msquic), so it builds
   in the wasm configuration where the msquic module is off.  Off the web the
   session reports `kFailed` with an honest message rather than pretending.
-- **Phase 1 is datagrams only**: `open_bidi_stream()` / `open_uni_stream()`
-  return nullptr.  Streams are the next phase.  The unit test
-  (`test_web_transport_wasm_session`) covers the portable half on every host;
-  the JS bridge itself runs in the browser smoke.
+- The unit test (`test_web_transport_wasm_session`) covers the portable half on
+  every host; the JS bridge itself runs in the browser smoke.  The
+  Chrome-to-NimRTC echo interop for this backend is the next gate.

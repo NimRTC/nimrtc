@@ -34,16 +34,19 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
-- **A browser WebTransport backend for wasm32 (Phase 1: datagrams).**
+- **A browser WebTransport backend for wasm32 (datagrams and streams).**
   ICE cannot connect in a browser (no raw UDP socket), but the browser's
   JavaScript `WebTransport` object is a QUIC stack.  The new
   `nimrtc::web_transport_browser` target adapts it to the existing
   `IWebTransportSession` seam: `WebTransportBrowserSession` connects to a
   URL, sends connection-level datagrams, and delivers inbound ones on
-  `pump()` from the engine tick, through an `EM_JS` bridge.  It links core +
-  plugins only (not msquic), so it builds in the wasm configuration where
-  the msquic module is switched off.  Streams are the next phase; off the
-  web the session reports `kFailed` honestly.
+  `pump()` from the engine tick, through an `EM_JS` bridge.  The
+  bidirectional and unidirectional stream openers are wired too: each
+  stream has a JS writer task (send queue, FIN, abort) and reader task
+  (inbound queue, peer FIN), drained by the same `pump()`.  The target
+  links core + plugins only (not msquic), so it builds in the wasm
+  configuration where the msquic module is switched off.  Off the web the
+  session reports `kFailed` honestly.
 
 ### Fixed
 

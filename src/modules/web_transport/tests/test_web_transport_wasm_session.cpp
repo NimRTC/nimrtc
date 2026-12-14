@@ -63,6 +63,8 @@ TEST(WebTransportWasmSession, HonestFailureOffTheWeb) {
     const std::uint8_t one = 1;
     EXPECT_EQ(s->send_datagram(std::span<const std::uint8_t>(&one, 1)),
               plugins::kErrNotReady);
+    // Streams cannot be opened before the session is connected, so the
+    // failure mode is a null pointer, not a half-built wrapper.
     EXPECT_EQ(s->open_bidi_stream(), nullptr);
     EXPECT_EQ(s->open_uni_stream(), nullptr);
     s->close();  // idempotent

@@ -13,16 +13,18 @@
  * `IWebTransportSession` seam the msquic backend implements, so the
  * engine above the seam does not change.
  *
- * ## Phase 1 scope (datagrams)
+ * ## Scope (datagrams and streams)
  *
  *  - connect to a URL, poll `state()` until `kConnected` / `kFailed`;
  *  - `send_datagram()` writes to the JS datagram writer;
- *  - inbound datagrams are drained from a JS queue and delivered to
- *    the `set_on_datagram` / `subscribe_on_datagram` callbacks when
- *    `pump()` runs (the engine tick calls it).
+ *  - `open_bidi_stream()` / `open_uni_stream()` start a JS stream and
+ *    return a wrapper whose `send` queues into the stream writer and
+ *    whose `recv` drains a queue filled by `pump()`;
+ *  - inbound datagrams and stream chunks are drained from JS queues and
+ *    delivered to the seam callbacks when `pump()` runs (the engine tick
+ *    calls it).
  *
- * Streams (`open_bidi_stream` / `open_uni_stream`) return nullptr in
- * Phase 1.  `close()` closes the JS transport.
+ * `close()` closes every stream and the transport.
  *
  * ## Threading
  *

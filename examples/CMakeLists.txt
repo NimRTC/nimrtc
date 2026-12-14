@@ -8,6 +8,30 @@ if(NOT NIMRTC_BUILD_EXAMPLES)
 endif()
 
 # -----------------------------------------------------------------------------
+# wasm32 (Emscripten): the native examples below link modules with no wasm32
+# platform layer (WebTransport/msquic, the capture devices), so on wasm only
+# the engine-API example is offered.  It is the counterpart of the native
+# demos: same engine seam, no sockets.
+# -----------------------------------------------------------------------------
+if(EMSCRIPTEN)
+    add_executable(wasm-engine-demo wasm-demo/engine-demo.cpp)
+    nimrtc_apply_options(wasm-engine-demo)
+    target_link_libraries(wasm-engine-demo PRIVATE nimrtc::engine)
+    target_compile_options(wasm-engine-demo PRIVATE -pthread)
+    target_link_options(wasm-engine-demo PRIVATE
+        -pthread
+        -sALLOW_MEMORY_GROWTH=1
+        -sEXIT_RUNTIME=1
+        -sPROXY_TO_PTHREAD=1
+        # The engine's DTLS session looks the certificate up under "certs/"
+        # relative to the wasm FS working directory ("/").  Preload the
+        # wolfSSL test pair there, exactly as the runtime smoke does.
+        "--preload-file=${CMAKE_SOURCE_DIR}/src/third_party/wolfssl/src/certs/server-ecc.pem@/certs/server-ecc.pem"
+        "--preload-file=${CMAKE_SOURCE_DIR}/src/third_party/wolfssl/src/certs/ecc-key.pem@/certs/ecc-key.pem")
+    return()
+endif()
+
+# -----------------------------------------------------------------------------
 # The runtime staging (msquic.dll + the DTLS certificate).
 #
 # Every example below links `nimrtc::web_transport` (directly or through

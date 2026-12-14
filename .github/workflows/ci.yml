@@ -1028,16 +1028,25 @@ jobs:
       - name: Install Ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
 
+      - name: Install Chrome for the browser smoke
+        run: |
+          # The browser leg runs the same smoke in headless Chrome (the
+          # only runtime with a real UDP socket layer).  The GitHub
+          # ubuntu runner has no Chrome preinstalled.
+          wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get install -y /tmp/chrome.deb
+
       - name: Set up Emscripten
         uses: mymindstorm/setup-emsdk@v14
         with:
           version: 7.0.5
 
       - name: Configure (wasm preset)
-        run: emcmake cmake --preset wasm
+        # Examples are on so the wasm engine example is built and run too.
+        run: emcmake cmake --preset wasm -DNIMRTC_BUILD_EXAMPLES=ON
 
       - name: Build the engine + smoke
-        run: cmake --build build-wasm --target nimrtc_wasm_smoke -j 2
+        run: cmake --build build-wasm --target nimrtc_wasm_smoke nimrtc_wasm_smoke_browser wasm-engine-demo -j 2
 
       - name: Run the smoke under Node
         working-directory: build-wasm/tests/wasm
@@ -1045,6 +1054,38 @@ jobs:
           # `ws` is the WebSocket layer Emscripten's socket shim expects.
           npm install --no-save ws
           node nimrtc_wasm_smoke.js /certs/server-ecc.pem /certs/ecc-key.pem
+
+      - name: Run the smoke in headless Chrome
+        # The browser runtime is the one with a real UDP socket layer, so
+        # here the ICE loopback is expected to connect instead of skipping.
+        # browser_smoke.mjs serves the page with the COOP/COEP headers
+        # SharedArrayBuffer needs and turns the page's exit code into ours.
+        working-directory: build-wasm/tests/wasm
+        run: node $GITHUB_WORKSPACE/tests/wasm/browser_smoke.mjs nimrtc_wasm_smoke_browser.html
+
+      - name: Build the wasm unit tests
+        run: cmake --build build-wasm --target wasm_test_sdp wasm_test_rtp wasm_test_jb wasm_test_bwe -j 2
+
+      - name: Run the wasm unit tests
+        # The pure-logic module suites, run under Node by ctest.
+        run: ctest --test-dir build-wasm -R "wasm_test_" --output-on-failure
+
+      - name: Run the wasm engine example
+        working-directory: build-wasm/examples
+        run: node wasm-engine-demo.js
+
+      - name: Collect wasm coverage
+        # The tests are built with LLVM source-based coverage (the wasm
+        # preset sets NIMRTC_WASM_COVERAGE); the script merges the profiles
+        # and writes build-wasm/coverage/wasm-lcov.info.
+        run: ./tools/wasm_coverage.sh --no-run
+
+      - name: Upload wasm coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-coverage-lcov
+          path: build-wasm/coverage/wasm-lcov.info
+          if-no-files-found: error
 
   # ---------------------------------------------------------------------------
   # Real WebRTC APM: the "3A is enabled by default" leg (plan E3).

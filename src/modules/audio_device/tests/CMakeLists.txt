@@ -144,3 +144,43 @@ nimrtc_apply_options(test_aaudio_backend LENIENT)
 
 add_test(NAME aaudio_backend_tests
          COMMAND test_aaudio_backend)
+
+# The OpenHarmony OHAudio backend's tests (v1.4.x Track C, C8).  They run
+# on every platform: off OpenHarmony they assert the honest nullptr /
+# not-listed path, on OpenHarmony the real stream.
+add_executable(test_ohaudio_backend
+    test_ohaudio_backend.cpp
+    )
+
+target_link_libraries(test_ohaudio_backend
+    PRIVATE
+        nimrtc::audio_device
+        nimrtc::core
+        nimrtc::plugins
+        GTest::gtest_main
+    )
+
+nimrtc_apply_options(test_ohaudio_backend LENIENT)
+
+add_test(NAME ohaudio_backend_tests
+         COMMAND test_ohaudio_backend)
+
+# The iOS AVAudioSession backend's tests (v1.4.x Track C, P2.1).  They
+# run on every platform: off iOS they assert the honest nullptr / not-
+# listed path, on iOS the real stream.
+add_executable(test_avaudiosession_backend
+    test_avaudiosession_backend.cpp
+    )
+
+target_link_libraries(test_avaudiosession_backend
+    PRIVATE
+        nimrtc::audio_device
+        nimrtc::core
+        nimrtc::plugins
+        GTest::gtest_main
+    )
+
+nimrtc_apply_options(test_avaudiosession_backend LENIENT)
+
+add_test(NAME avaudiosession_backend_tests
+         COMMAND test_avaudiosession_backend)

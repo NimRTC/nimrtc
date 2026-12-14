@@ -3,6 +3,8 @@
 
 #include <nimrtc/audio_device/audio_device.hpp>
 #include <nimrtc/audio_device/aaudio_backend.hpp>
+#include <nimrtc/audio_device/avaudiosession_backend.hpp>
+#include <nimrtc/audio_device/ohaudio_backend.hpp>
 #include <nimrtc/audio_device/system_audio.hpp>
 #include <nimrtc/core/api_version.hpp>
 #include <nimrtc/core/registry.hpp>
@@ -35,6 +37,18 @@ const SyntheticSystemAudioSourceFactory g_synthetic_system_audio_source_factory;
 // Android their create() returns nullptr (see aaudio_backend.cpp).
 const AaudioSourceFactory g_aaudio_source_factory;
 const AaudioSinkFactory   g_aaudio_sink_factory;
+
+// The OpenHarmony OHAudio factories (v1.4.x Track C, C8).  Registered on
+// every platform so the id "ohaudio" is stable; off OHOS their create()
+// returns nullptr (see ohaudio_backend.cpp).
+const OhAudioSourceFactory g_ohaudio_source_factory;
+const OhAudioSinkFactory   g_ohaudio_sink_factory;
+
+// The iOS AVAudioSession factories (v1.4.x Track C, P2.1).  Registered
+// on every platform so the id "avaudiosession" is stable; off iOS their
+// create() returns nullptr (see avaudiosession_backend.cpp).
+const AvaudioSessionSourceFactory g_avaudiosession_source_factory;
+const AvaudioSessionSinkFactory   g_avaudiosession_sink_factory;
 
 } // namespace
 
@@ -252,6 +266,18 @@ void do_register_default_plugins() noexcept {
                 reg.register_audio_source(
                     g_aaudio_source_factory.id(), &g_aaudio_source_factory);
             }
+            // v1.4.x Track C (C8): the OpenHarmony OHAudio backend.  Same
+            // rule: only registered where it can actually open a stream.
+            if (ohaudio_available()) {
+                reg.register_audio_source(
+                    g_ohaudio_source_factory.id(), &g_ohaudio_source_factory);
+            }
+            // v1.4.x Track C (P2.1): the iOS AVAudioSession backend.
+            if (avaudiosession_available()) {
+                reg.register_audio_source(
+                    g_avaudiosession_source_factory.id(),
+                    &g_avaudiosession_source_factory);
+            }
 
             // The playback devices.
             reg.register_audio_sink(
@@ -263,6 +289,15 @@ void do_register_default_plugins() noexcept {
             if (aaudio_available()) {
                 reg.register_audio_sink(
                     g_aaudio_sink_factory.id(), &g_aaudio_sink_factory);
+            }
+            if (ohaudio_available()) {
+                reg.register_audio_sink(
+                    g_ohaudio_sink_factory.id(), &g_ohaudio_sink_factory);
+            }
+            if (avaudiosession_available()) {
+                reg.register_audio_sink(
+                    g_avaudiosession_sink_factory.id(),
+                    &g_avaudiosession_sink_factory);
             }
         }
     } s_registrar;

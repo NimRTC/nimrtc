@@ -525,8 +525,20 @@ struct GoogCcBwe::Impl {
                 const double grown =
                     static_cast<double>(current_bps_) *
                     std::pow(config_.startup_probe_factor, elapsed_s);
-                std::uint32_t next = static_cast<std::uint32_t>(grown);
-                next = (std::min)(next, config_.max_bitrate_bps);
+                // Clamp in the double domain before converting.  Both
+                // factors are unbounded inputs -- `startup_probe_factor`
+                // is a public double and `elapsed_s` grows with the gap
+                // between reports -- so `grown` can exceed the range of
+                // `uint32_t`, and converting an out-of-range double is
+                // undefined behaviour, not saturation.  A NaN (a factor
+                // of NaN) is folded to 0 the same way.  `max_bitrate_bps`
+                // is the value it would be clamped to anyway.
+                const double max_bps =
+                    static_cast<double>(config_.max_bitrate_bps);
+                double capped = grown;
+                if (!(capped >= 0.0)) capped = 0.0;   // also catches NaN
+                if (capped > max_bps) capped = max_bps;
+                const std::uint32_t next = static_cast<std::uint32_t>(capped);
                 if (next > current_bps_) {
                     current_bps_ = next;
                     last_reason_ = plugins::BweEstimate::Reason::AIMDIncrease;

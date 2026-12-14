@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cmath>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -2052,6 +2053,43 @@ TEST(GoogCcBweTest, ALossEndsTheStartupPhaseForGood) {
                                 100, core::Milliseconds{50}));
     }
     EXPECT_LT(bwe.estimate().target_bitrate_bps, after_loss * 1.10);
+}
+
+TEST(GoogCcBweTest, AHugeStartupProbeIsClampedNotUndefined) {
+    // `startup_probe_factor` is a public double with no upper bound, and
+    // the elapsed time between two reports is unbounded too: 1.25^40 is
+    // about 7500x, which overflows the `uint32_t` the target is stored
+    // in.  Converting an out-of-range double to an integer is undefined
+    // behaviour, not saturation -- the result could wrap to a small
+    // value and *shrink* the target, or anything else.  The clamp has to
+    // happen in the double domain, before the conversion.
+    GoogCcBwe bwe(startup_config(1000.0));
+    const auto t0 = core::SteadyClock::now();
+    // One report, then a long gap: elapsed_s is large, the factor huge.
+    bwe.on_feedback(no_loss(t0, 100, core::Milliseconds{50}));
+    bwe.on_feedback(no_loss(t0 + std::chrono::seconds(30), 100,
+                            core::Milliseconds{50}));
+    // Clamped to the ceiling, never wrapped around.
+    EXPECT_LE(bwe.estimate().target_bitrate_bps,
+              startup_config(1000.0).max_bitrate_bps);
+    EXPECT_GE(bwe.estimate().target_bitrate_bps, 1'000'000u);
+}
+
+TEST(GoogCcBweTest, ANaNStartupProbeNeverWrapsTheTarget) {
+    // A NaN factor is reachable through the same public double.  The
+    // double-domain clamp folds it to 0, so the cast is defined and the
+    // startup step contributes nothing: the target may still move via
+    // the ordinary probe, but it must never shrink or wrap to a
+    // garbage value (an out-of-range cast is UB, not saturation).
+    GoogCcBwe bwe(startup_config(std::nan("")));
+    const auto t0 = core::SteadyClock::now();
+    bwe.on_feedback(no_loss(t0, 100, core::Milliseconds{50}));
+    const std::uint32_t before = bwe.estimate().target_bitrate_bps;
+    bwe.on_feedback(no_loss(t0 + std::chrono::milliseconds(500), 100,
+                            core::Milliseconds{50}));
+    EXPECT_GE(bwe.estimate().target_bitrate_bps, before);
+    EXPECT_LE(bwe.estimate().target_bitrate_bps,
+              startup_config(1.0).max_bitrate_bps);
 }
 
 // -----------------------------------------------------------------------------

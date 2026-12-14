@@ -5,7 +5,7 @@
 # ----------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------
-# v1.0.0-alpha.1 DoD 搂12.3.1 gate #6 — core API stability framework tests.
+# v1.0.0-alpha.1 DoD §12.3.1 gate #6 — core API stability framework tests.
 #
 # Two GoogleTest executables:
 #   - test_api_version:        macro framework smoke test (7/7 cases).
@@ -74,7 +74,7 @@ nimrtc_add_core_api_test(test_core_stats_registry test_core_stats_registry.cpp)
 # that carried it, and that a failed factory lookup yields a nullptr
 # rather than a half-built stack.
 #
-# See `docs/plan/architecture-remediation-plan.md` 搂0.2 (defects A1, A2,
+# See `docs/plan/architecture-remediation-plan.md` §0.2 (defects A1, A2,
 # A3, A11) and the file header of `test_registry_contract.cpp`.
 #
 # This test is deliberately RED on the unfixed tree — that is what makes
@@ -88,7 +88,7 @@ nimrtc_add_core_api_test(test_core_stats_registry test_core_stats_registry.cpp)
 
 # ----------------------------------------------------------------------------
 # v0.14.0 alpha.2 — WebTransport seam compile-only test
-# (`docs/plan/v0.14-plan.md` 搂3.1 Gate #2 + `docs/adr/ADR-014`).
+# (`docs/plan/v0.14-plan.md` §3.1 Gate #2 + `docs/adr/ADR-014`).
 #
 # The seam is pure-virtual + vendor-agnostic; this test only needs
 # `nimrtc::core` + the new seam headers (no msquic link).  The test
@@ -96,7 +96,7 @@ nimrtc_add_core_api_test(test_core_stats_registry test_core_stats_registry.cpp)
 #   - Every interface (`IWebTransportSession` / `IBidirectionalStream` /
 #     `IUnidirectionalStream` / `DatagramFacade`) is well-formed and
 #     its `static_assert`s fire at compile time.
-#   - The `WebTransportConfig` defaults match the v1.0-plan.md 搂10.4
+#   - The `WebTransportConfig` defaults match the v1.0-plan.md §10.4
 #     contract (RFC 9000 / RFC 9221).
 #   - The `WebTransportState` enum values round-trip.
 #
@@ -139,7 +139,7 @@ nimrtc_add_web_transport_seam_test(test_web_transport_seam
 # the `nimrtc_web_transport` library is linked PRIVATE so the test
 # does not need to know about msquic headers).
 #
-# What this test verifies (per v1.0-plan.md 搂12.3.3 Gate #2):
+# What this test verifies (per v1.0-plan.md §12.3.3 Gate #2):
 #   - `WebTransportDataChannelFactory` is registered with
 #     `core::PluginRegistry` under id `"web_transport"`.
 #   - The factory produces a channel that implements
@@ -529,7 +529,7 @@ set_tests_properties(test_dtls_pump_reentrancy
 #        Same as B, plus SRTP protect/unprotect round-trip with one RTP packet.
 #        Proves DTLS-SRTP key derivation + SRTP encrypt/decrypt work through ARQ.
 #   D. test_rtp_srtp_arq_e2e
-#        Full pipeline: 10-packet burst A鈫払 + 5-packet burst B鈫扐.
+#        Full pipeline: 10-packet burst A→B + 5-packet burst B→A.
 #        Proves bidirectional media delivery + ARQ stats + SRTP stats.
 #
 # All four tests are standalone (custom main(), no GoogleTest).  They use
@@ -600,7 +600,7 @@ nimrtc_copy_wolfssl_certs(test_dtls_replay_chrome_hello)
 set_tests_properties(test_rtp_srtp_arq_e2e PROPERTIES TIMEOUT 60)
 
 # ----------------------------------------------------------------------------
-# Cross-module DTLS鈫擲RTP timing integration test.
+# Cross-module DTLS↔SRTP timing integration test.
 # Two engines run on loopback, ICE+DTLS handshake; verifies that after
 # DTLS Connected, the engine's maybe_install_srtp_keys() flips
 # srtp_installed_ to true.
@@ -1374,7 +1374,7 @@ nimrtc_add_engine_codec_test(test_engine_video_codec
                               test_engine_video_codec.cpp)
 endif()
 
-# B6 (remediation plan 搂2.4) — the video codec family contract.
+# B6 (remediation plan §2.4) — the video codec family contract.
 # `IVideoCodec::kind()` is authoritative; the plugin id is only a
 # lookup hint.  The test needs the video pipeline (receiver / sender
 # "reference") and the H.264 module (the default codec), so it reuses
@@ -1585,7 +1585,7 @@ endif()
 # implementation ships inside `nimrtc_engine`, so the test includes the
 # engine's private header directory directly and links the engine for the
 # symbols `transport_manager.cpp` defines.  A4a verifies only the surface — # construct + call every method (the empty bodies must not crash) and the
-# header discipline (spec acceptance 搂涓€) — there is no behaviour to pin.
+# header discipline (spec acceptance §一) — there is no behaviour to pin.
 # ----------------------------------------------------------------------------
 add_executable(test_engine_transport_manager
     test_engine_transport_manager.cpp
@@ -1717,7 +1717,7 @@ nimrtc_add_engine_video_sync_test(test_engine_video_sync
 endif()
 
 # ----------------------------------------------------------------------------
-# The M1 exit criterion (remote-desktop plan 搂B.2 / 搂B.6) — the engine-level
+# The M1 exit criterion (remote-desktop plan §B.2 / §B.6) — the engine-level
 # video loopback.
 #
 # "Two native clients see each other's real desktop, in real pixels, over the
@@ -1727,7 +1727,7 @@ endif()
 # The test drives a *transmitting* and a *receiving* engine through the whole
 # media path:
 #
-#   capture device (BGRA) → engine pump → BGRA鈫扞420 staging → OpenH264
+#   capture device (BGRA) → engine pump → BGRA→I420 staging → OpenH264
 #   encode → STAP-A / FU-A packetization → RTP → fake ICE wire → #   feed_media_inbound() → depacketize → Annex-B reassembly → OpenH264
 #   decode → recording sink
 #
@@ -2007,7 +2007,7 @@ endif()
 # The per-stage CPU-time instrumentation (remote-desktop plan J1) and the
 # format normalisation counters (plan C3).
 #
-# 搂B.6's budget is written in terms of *time* ("CPU time per frame
+# §B.6's budget is written in terms of *time* ("CPU time per frame
 # (capture → encode → packetize)"), and C3 asks for the conversion count
 # to be in the stats.  Neither existed, so neither was checked by
 # anything.  This test asserts that the stage counters move when the
@@ -2152,7 +2152,7 @@ endif()
 
 # ----------------------------------------------------------------------------
 # The capture-*device* seam wiring (remote-desktop plan A1; architecture
-# remediation plan Phase 2 搂2.2).
+# remediation plan Phase 2 §2.2).
 #
 # `EngineConfig::video_capture_name` was the one `*_name` field the engine
 # never read — naming a capture device did nothing.  The test proves the
@@ -2650,7 +2650,7 @@ endif()
 nimrtc_add_engine_test(test_dtls_seam test_dtls_seam.cpp)
 
 # ---------------------------------------------------------------------------
-# P2 PCM tap test (audio3a pre/post 3A tap, 搂8.7).
+# P2 PCM tap test (audio3a pre/post 3A tap, §8.7).
 # Verifies round-trip: IAudio3A instance, install counting tap, feed 100 frames,
 # assert tap invocation count.
 # ---------------------------------------------------------------------------
@@ -2726,8 +2726,8 @@ nimrtc_add_engine_test(test_engine_xr_report test_engine_xr_report.cpp)
 #   - the offer advertises `a=rtcp-fb:<pt> ccm tmmbr` and
 #     `a=rtcp-xr:rcvr-rtt=all stat-summary=loss,jitt` (and does not, when the
 #     features are off);
-#   - the answer echoes the negotiated subset of both (RFC 3264 搂6.1,
-#     RFC 3611 搂5.2, RFC 5104 搂7.2);
+#   - the answer echoes the negotiated subset of both (RFC 3264 §6.1,
+#     RFC 3611 §5.2, RFC 5104 §7.2);
 #   - an inbound TMMBR clamps the peer's limit, the tightest limit wins,
 #     and a tuple about a foreign media source is ignored;
 #   - a malformed TMMBR is dropped, not fatal.
@@ -2743,11 +2743,11 @@ nimrtc_add_engine_test(test_engine_tmmbr test_engine_tmmbr.cpp)
 # Covers the part the wire-format tests cannot: that the engine actually
 # puts the packets on the wire and that they carry the right numbers — #   - the XR report (PT 207) carries the Receiver Reference Time block
 #     (BT = 4) and the DLRR block (BT = 5) that answers the peer's own
-#     report, and only when the peer named the format (RFC 3611 搂5.1);
+#     report, and only when the peer named the format (RFC 3611 §5.1);
 #   - the Statistics Summary block (BT = 6) reports the inbound audio
 #     stream and only the field indicators the peer asked for;
 #   - the TMMBR (RTPFB, FMT = 3) carries the live bandwidth estimate and
-#     is silent unless "ccm tmmbr" was negotiated (RFC 5104 搂7.2);
+#     is silent unless "ccm tmmbr" was negotiated (RFC 5104 §7.2);
 #   - `disable_tmmbr` vetoes the outbound TMMBR;
 #   - an inbound TMMBR is answered with exactly one TMMBN (RTPFB, FMT = 4)
 #     whose FCI entry names the owner of the bounding tuple.
@@ -3083,13 +3083,13 @@ nimrtc_add_engine_test(test_engine_ice_send_gate test_engine_ice_send_gate.cpp)
 #
 # The test pins both halves of the fix: the line is emitted once per
 # handshake, while the SRTP install is still retried on every tick (the
-# RFC 5764 搂4.2 material is only readable once Finished has been
+# RFC 5764 §4.2 material is only readable once Finished has been
 # processed, so the install must be eventual, not lucky).
 # ---------------------------------------------------------------------------
 nimrtc_add_engine_test(test_engine_dtls_log_rate test_engine_dtls_log_rate.cpp)
 
 # ---------------------------------------------------------------------------
-# The audio send path's allocation budget (remediation Phase 3 搂3.5).
+# The audio send path's allocation budget (remediation Phase 3 §3.5).
 #
 # The plan asks for "闊抽璺緞 per-packet 鍫嗗垎閰嶆鏁?= 0".  The metric is
 # per *packet*, not per call: the host may hand the engine an arbitrary
@@ -3279,7 +3279,7 @@ nimrtc_add_engine_test(test_r4_simulcast_signaling
 # its encodings by the *same* rule the session split uses
 # (specs/slices/r5-ladder-split.md).  The pure split is tested against
 # the shared `allocate_bandwidth` function — one rule, not two — plus the
-# sum / zero-weight / high鈫抣ow order / resolution-floor criteria; the
+# sum / zero-weight / high→low order / resolution-floor criteria; the
 # engine-level case drives the stats wiring with the fake BWE.  The
 # split lives in the engine's private headers, so the engine's
 # implementation directory is on the include path, exactly as
@@ -3335,7 +3335,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/CMakeLists.txt")
 endif()
 
 # ---------------------------------------------------------------------------
-# Chrome鈫擭imRTC DTLS-SRTP interop bridge (tests/wolfssl_dtls/bridge/).
+# Chrome↔NimRTC DTLS-SRTP interop bridge (tests/wolfssl_dtls/bridge/).
 #
 # This sub-project is gated by `NIMRTC_BUILD_BRIDGE_TESTS` (off by default)
 # because:
@@ -3733,7 +3733,7 @@ endif()
 # Architecture-remediation Phase 0.3 — the hot-path performance baseline.
 #
 # Phase 3 ("娑堥櫎鐑矾寰勪笂鐨勫垎閰嶄笌鎷疯礉") needs a number to compare against,
-# and 搂0.3 asks for three of them: `send_video()` at 1080p30 (per-call
+# and §0.3 asks for three of them: `send_video()` at 1080p30 (per-call
 # heap allocations + CPU), `tick()` (p99), and the scheduler under load
 # (`drain_with()` vs. a concurrent `enqueue()`).
 #
@@ -3797,7 +3797,7 @@ nimrtc_copy_wolfssl_certs(bench_engine_hotpath)
 # The plan's M1 exit criterion is written in terms of *numbers*, and three
 # of them have never been measured: the capture rate (frames/s per
 # megapixel), the encode cost (ms per frame, per backend class, per
-# resolution) and the per-frame CPU budget of the 搂B.6 table (capture ->
+# resolution) and the per-frame CPU budget of the §B.6 table (capture ->
 # convert -> scale -> encode -> packetize).
 #
 # `bench_capture_encode` produces those three as a JSON document on stdout.
@@ -4024,7 +4024,7 @@ endif()
 # profile, so every allocation counted during the measured region belongs
 # to the `send_video()` call itself.
 #
-# Architecture-remediation Phase 3 搂3.5 requires `send_video()` at
+# Architecture-remediation Phase 3 §3.5 requires `send_video()` at
 # 1080p30 to perform **zero** heap allocations per call.  This case turns
 # that requirement into a gate: `--assert-zero-allocs` makes the process
 # exit non-zero when the count is not zero.
@@ -4220,7 +4220,7 @@ endif()
 #     enumerated set of exemptions;
 #   * ADR-025 Decision 4 — the outbound RTP packet building is
 #     concentrated in one file;
-#   * the remediation plan 搂4.3 line budget for the engine's internal
+#   * the remediation plan §4.3 line budget for the engine's internal
 #     state header (`engine_impl.hpp`), which two unrelated features
 #     have already pushed back over once each.
 #
@@ -4413,11 +4413,11 @@ endif()
 # ---------------------------------------------------------------------------
 # The v1.4 plan's verification table, executed.
 #
-# The plan's 搂10 is a table of claims about the tree, each a `rg` a
+# The plan's §10 is a table of claims about the tree, each a `rg` a
 # person is meant to run by hand.  Hand-run tables drift: the tree moves,
 # the plan does not, and the next reader follows a table that describes
 # a tree that no longer exists -- which is exactly what happened to
-# 搂10 between 2026-11-19 and 2026-11-24 (three items landed and the
+# §10 between 2026-11-19 and 2026-11-24 (three items landed and the
 # table still said they had not).
 #
 # So the table is run, and a claim that no longer holds is *reported*.
@@ -4428,7 +4428,7 @@ endif()
 # It does not fail the build when a claim goes stale: a plan that has
 # moved on is a documentation task, not a code defect, and a build that
 # goes red for it teaches people to ignore the build.  The report is
-# the signal; 搂0a is where the correction goes.
+# the signal; §0a is where the correction goes.
 # ---------------------------------------------------------------------------
 if(NIMRTC_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter QUIET)

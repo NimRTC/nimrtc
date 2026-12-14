@@ -192,7 +192,7 @@ target_include_directories(test_tcp_framing_test PRIVATE
 target_include_directories(test_tcp_stun_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 
-# NOTE: No top-level add_test() 鈥攕ee modules/audio3a/tests/CMakeLists.txt
+# NOTE: No top-level add_test() —see modules/audio3a/tests/CMakeLists.txt
 # for the rationale (CMake 4.0 multi-config conditional bug).
 if(COMMAND gtest_discover_tests)
     nimrtc_gtest_discover_tests(test_ice_test

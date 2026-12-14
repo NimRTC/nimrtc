@@ -8,7 +8,7 @@
 #   - ProfileRegistry::all_names() includes all built-in profiles
 #   - ProfileRegistry::register_profile() overwrite semantics
 #   - Builder.load_profile() + override chain
-#   - JSON round-trip (profile_to_json_string 鈫抪rofile_from_json_file)
+#   - JSON round-trip (profile_to_json_string →profile_from_json_file)
 #   - Per-profile invariants (empty plugin names, feature flags)
 #
 # Uses GoogleTest (FetchContent if not installed).
@@ -39,7 +39,7 @@ endif()
 
 add_executable(test_assembly test_assembly.cpp)
 
-# Suppress MSVC C4996 (deprecated getenv) 鈥攕td::getenv is portable and
+# Suppress MSVC C4996 (deprecated getenv) —std::getenv is portable and
 # intentionally used here to locate the build dir.
 target_compile_definitions(test_assembly PRIVATE _CRT_SECURE_NO_WARNINGS)
 
@@ -61,11 +61,11 @@ target_link_libraries(test_assembly PRIVATE
     GTest::gtest)
 
 # Copy JSON profiles into the build directory for the tests.
-# Ensure target directory exists 鈥攃onfigure_file's COPYONLY mode doesn't
+# Ensure target directory exists —configure_file's COPYONLY mode doesn't
 # create missing parent directories, which silently skips the copy on
 # fresh builds.
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/profiles")
-# Source layout: src/modules/assembly/tests/CMakeLists.txt 鈫抪rofiles/ is at
+# Source layout: src/modules/assembly/tests/CMakeLists.txt →profiles/ is at
 # the repo root, i.e. ../../../../profiles/ from this file.
 file(GLOB profile_jsons "${CMAKE_CURRENT_SOURCE_DIR}/../../../../profiles/*.json")
 foreach(json_file IN LISTS profile_jsons)
@@ -126,7 +126,7 @@ set_tests_properties(modules_assembly_profile_schema_tests PROPERTIES
     LABELS "assembly")
 
 # -----------------------------------------------------------------------------
-# The Profile → EngineConfig bridge (architecture remediation plan 搂4.2 / D2)
+# The Profile → EngineConfig bridge (architecture remediation plan §4.2 / D2)
 # -----------------------------------------------------------------------------
 #
 # A separate target because it links `nimrtc::assembly_engine` — the

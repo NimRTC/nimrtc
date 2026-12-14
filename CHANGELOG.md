@@ -4394,7 +4394,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
   - `src/modules/nvcodec/src/hevc_pts.{hpp,cpp}` is a new private helper
     that parses `profile_tier_level` and the SPS geometry fields
-    (ITU-T H.265 搂7.3.3, 搂7.3.2.2.1) **independently of the driver**, and
+    (ITU-T H.265 §7.3.3, §7.3.2.2.1) **independently of the driver**, and
     summarises an Annex-B access unit into `plugins::HevcPtsSummary`:
     the visible size, FNV-1a hashes of the **VPS / SPS / PPS** RBSPs, and the
     profile idc with its compatibility flags.  The summary is what lets a
@@ -4403,10 +4403,10 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   - `IVideoEncoder::last_hevc_pts()` / `IVideoDecoder::last_hevc_pts()`
     expose the summary of the last keyframe each seam handled.
   - `HwPtsSwitch.GeometryChangeDecodesOnTheSameNvdecSession` holds one
-    NVDEC instance created for 320脳240, switches the sender to 640脳480
+    NVDEC instance created for 320×240, switches the sender to 640×480
     (NVENC re-initialises and emits an IRAP with inline VPS / SPS / PPS),
     and asserts the **first** decode call after the switch returns `kOk`
-    with a 640脳480 picture, the decoder's SPS hash equal to the
+    with a 640×480 picture, the decoder's SPS hash equal to the
     encoder's, and the receiver's key-frame-request counter still at
     zero — i.e. no PLI on the wire.
   -   `HwPtsSwitch.ParameterSetChangeAtTheSameGeometryIsNoticed` covers
@@ -4415,7 +4415,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
   The private parser reads `general_reserved_zero_44bits` (a 44-bit
   field, longer than any machine word) without truncation, skips the
-  sub-layer ordering-info block with the 搂7.3.3 rule that
+  sub-layer ordering-info block with the §7.3.3 rule that
   `maxNumSubLayersMinus1 > 0` is followed by `8 - maxNumSubLayersMinus1`
   `reserved_zero_2bits` words, and decodes `ue(v)` as
   `(1 << leading) - 1 + suffix`.  Each of those is a place a hand-rolled
@@ -5116,7 +5116,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   receiver's declared framing, not re-framed unconditionally.**
   `ReceiverConfig::h264_annex_b` now decides the single-NAL path: with
   the flag **off** (the default) the packet is handed to the decoder
-  byte for byte, which is the RFC 6184 搂5.1 shape — a bare NAL unit
+  byte for byte, which is the RFC 6184 §5.1 shape — a bare NAL unit
   arrives as `NaluFormat::kRaw`.  With the flag **on**, a bare unit gets
   an Annex-B start code and a unit that already carries one is forwarded
   as-is, so a frame assembled from a bare SPS + PPS + slice is still a

@@ -74,7 +74,7 @@ target_link_libraries(test_dcep PRIVATE
 target_include_directories(test_sctp_factory PRIVATE
     ${CMAKE_SOURCE_DIR}/src/modules/sctp/src)
 
-# NOTE: No top-level add_test() 鈥攕ee modules/audio3a/tests/CMakeLists.txt
+# NOTE: No top-level add_test() —see modules/audio3a/tests/CMakeLists.txt
 # for the rationale (CMake 4.0 multi-config conditional bug).
 if(COMMAND gtest_discover_tests)
     nimrtc_gtest_discover_tests(test_sctp_factory

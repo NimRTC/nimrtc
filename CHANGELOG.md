@@ -47,6 +47,21 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   Compile-verified against libvpl 2022.1 headers with `-Wall -Wextra`; the
   hardware round trip is deferred with the VA-API one (X-9).
 
+- **A real AMD AMF H.265 / HEVC encoder for Windows.**
+  `src/modules/h265/src/amf_h265_encoder.cpp` implements the Windows AMD
+  hardware leg of the HEVC backend table (plan item B5) against the
+  `AMFVideoEncoderHW_HEVC` component: the AMF runtime is loaded from
+  `amfrt64.dll`, a CBR low-latency session is configured, I420 is staged
+  into a host NV12 surface, and the Annex B output is classified by NAL
+  type (VPS / SPS / PPS and IRAP 16..21) rather than the driver's frame
+  type hint.  When the picture omits the parameter sets on an IRAP, the
+  separate `HevcExtraData` buffer is prepended.  `force_keyframe()`
+  forces an IDR on the next frame, and `update_config()` applies bitrate /
+  frame rate / GOP in place (a geometry change reports `kErrUnsupported`).
+  Compile-verified against the AMF headers with MSVC `/W4`; the hardware
+  round trip needs an AMD VCN GPU and is deferred with the VA-API one
+  (X-9).
+
 - **A real VA-API H.265 / HEVC encoder for Linux.**
   `src/modules/h265/src/vaapi_h265_encoder.cpp` implements the Linux
   Intel/AMD hardware leg of the HEVC backend table (plan item B5) against

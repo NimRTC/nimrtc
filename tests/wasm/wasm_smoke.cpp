@@ -104,11 +104,38 @@ void ice_loopback() {
     if (ok) {
         check(true, "ice loopback reaches Connected");
     } else {
-        // Emscripten's socket layer under Node is TCP-only (WebSocket
-        // backed); there is no UDP datagram path, so libjuice cannot
-        // complete a connectivity check here.  A browser build with a
-        // WebRTC datagram shim is the environment where this passes.
-        skip("ice loopback", "no UDP sockets on this wasm runtime");
+        // A timeout is only excusable when the runtime has no usable UDP
+        // path: Emscripten under Node exposes a TCP-only (WebSocket
+        // backed) socket layer, and libjuice cannot bind a UDP socket
+        // there -- it still reports a host candidate, but with port 0 and
+        // no socket behind it.  So the skip is keyed on the *evidence* --
+        // no UDP candidate on a real port -- rather than on the timeout
+        // itself.  A runtime that bound a UDP port but never connected is
+        // a real failure, and an unconditional SKIP would hide it forever.
+        auto has_udp = [](const std::vector<std::string>& cands) {
+            for (const auto& c : cands) {
+                // "candidate:<foundation> <component> UDP <prio> <ip> <port> ..."
+                if (c.find(" UDP ") == std::string::npos) continue;
+                const auto ip_end = c.rfind(' ', c.find(" typ "));
+                if (ip_end == std::string::npos) continue;
+                const auto port_start = c.rfind(' ', ip_end - 1);
+                if (port_start == std::string::npos) continue;
+                const std::string port = c.substr(port_start + 1,
+                                                  ip_end - port_start - 1);
+                if (port != "0") return true;
+            }
+            return false;
+        };
+        const bool udp_path = has_udp(a.gathered_local_candidates()) ||
+                              has_udp(b.gathered_local_candidates());
+        if (!udp_path) {
+            skip("ice loopback", "no UDP sockets on this wasm runtime "
+                                 "(no UDP candidate could be gathered)");
+        } else {
+            check(false, "ice loopback reaches Connected "
+                         "(a UDP candidate was gathered, so the socket path "
+                         "exists and the timeout is a real failure)");
+        }
         a.close();
         b.close();
         return;
@@ -180,6 +207,23 @@ void dtls_handshake(const char* cert, const char* key, const char* pass) {
         check(km_c.has_value() && km_s.has_value(), "dtls both sides export SRTP keying material");
         if (km_c && km_s) {
             check(km_c->profile == km_s->profile, "dtls both sides agree on the SRTP profile");
+            // The profile alone says nothing about the keys: both sides
+            // could agree on it and still derive different material, and
+            // a comparison that stops at the profile stays green.  The
+            // export carries both directions (RFC 5764 §4.2), so each
+            // side must report the same client and server keys -- and
+            // they must be non-zero and distinct from each other.
+            const bool nonempty =
+                km_c->client_master_key != std::array<std::uint8_t, kSrtpMasterKeyLen>{} &&
+                km_s->client_master_key != std::array<std::uint8_t, kSrtpMasterKeyLen>{};
+            check(nonempty, "dtls keying material is non-zero");
+            check(km_c->client_master_key == km_s->client_master_key &&
+                      km_c->server_master_key == km_s->server_master_key &&
+                      km_c->client_master_salt == km_s->client_master_salt &&
+                      km_c->server_master_salt == km_s->server_master_salt,
+                  "dtls both sides export identical keying material");
+            check(km_c->client_master_key != km_c->server_master_key,
+                  "dtls client and server keys differ");
         }
     }
     client.close();

@@ -194,10 +194,13 @@
           },
           {
             "context": "ios-arm64 / simulator cross-compile"
+          },
+          {
+            "context": "wasm32 / emscripten"
           }
         ],
         "_comment": [
-          "The eighteen checks the CI matrix produces on `main` and on",
+          "The nineteen checks the CI matrix produces on `main` and on",
           "every pull request into `main`.",
           "",
           "`ohos-arm64 / cross-compile` cross-compiles the engine and the",
@@ -225,6 +228,15 @@
           "simulator a GitHub-hosted macOS runner cannot boot.  Required",
           "because AVAudioSession / RemoteIO is Objective-C++ behind",
           "Apple-only frameworks -- code no desktop leg ever compiles.",
+          "",
+          "`wasm32 / emscripten` builds the engine and the runtime smoke",
+          "for WebAssembly and runs the smoke under Node.  Required for",
+          "the same reason the Android leg is: the wasm toolchain has its",
+          "own sysroot, its own socket layer and its own platform",
+          "detection, so it rots silently while every native leg stays",
+          "green.  The smoke's ICE loopback check skips under Node (no UDP",
+          "sockets), but the DTLS handshake and the SRTP key export run",
+          "for real.",
           "",
           "Strict mode is on: the pull request head has to be up to date",
           "with the base, or a PR can merge on the checks of a commit",

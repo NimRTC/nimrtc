@@ -40,6 +40,9 @@ endif()
 # -----------------------------------------------------------------------------
 # Declared BEFORE any include() so cache vars exist when helpers test them.
 option(NIMRTC_BUILD_TESTS      "Build unit tests"                  ON)
+# wasm32 smoke: tests/wasm/ links the engine and runs under Node.  It needs
+# Emscripten, so the `wasm` preset turns it on and a native build ignores it.
+option(NIMRTC_BUILD_WASM_SMOKE "Build the wasm32 runtime smoke (Emscripten only)" OFF)
 option(NIMRTC_BUILD_EXAMPLES   "Build examples"                    OFF)
 option(NIMRTC_BUILD_DOCS       "Build API documentation (Doxygen)" OFF)
 option(NIMRTC_BUILD_BRIDGE_TESTS
@@ -433,6 +436,14 @@ if(NIMRTC_MODULE_ASSEMBLY)
 endif()  # NIMRTC_MODULE_ASSEMBLY
 
 add_subdirectory(src/engine)   # Composition layer (wires plugins together)
+
+# wasm32 smoke (Emscripten only): an engine-linked executable that runs
+# under Node.  It is its own directory because it needs the Emscripten
+# link options, and it is built outside NIMRTC_BUILD_TESTS so the cross
+# build stays test-free while the smoke still exists as a target.
+if(EMSCRIPTEN AND NIMRTC_BUILD_WASM_SMOKE)
+    add_subdirectory(tests/wasm)
+endif()
 
 # Tests
 if(NIMRTC_BUILD_TESTS)

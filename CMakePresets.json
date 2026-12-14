@@ -386,6 +386,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "NIMRTC_BUILD_TESTS": "OFF",
+        "NIMRTC_BUILD_WASM_SMOKE": "ON",
         "NIMRTC_BUILD_EXAMPLES": "OFF",
         "NIMRTC_MODULE_WEB_TRANSPORT": "OFF",
         "NIMRTC_VENDORED_WEBRTC_APM": "OFF",

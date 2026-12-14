@@ -1068,7 +1068,11 @@ jobs:
 
       - name: Run the wasm unit tests
         # The pure-logic module suites, run under Node by ctest.
-        run: ctest --test-dir build-wasm -R "wasm_test_" --output-on-failure
+        # NIMRTC_COV_DIR is what coverage_pre.js mounts so the .profraw
+        # files the Collect step merges actually land on disk.
+        run: |
+          mkdir -p build-wasm/coverage
+          NIMRTC_COV_DIR="$PWD/build-wasm/coverage" ctest --test-dir build-wasm -R "wasm_test_" --output-on-failure
 
       - name: Run the wasm engine example
         working-directory: build-wasm/examples

@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -189,4 +190,58 @@ TEST(H265MediaCodecRoundTrip, EncodesAndDecodesOneFrame) {
     }
     EXPECT_GT(bottom, top + 40) << "the decoded picture lost the vertical gradient";
     EXPECT_LE(max_row_delta, 20) << "rows are not uniform: a stride / slice-height bug";
+}
+
+TEST(H265MediaCodecRoundTrip, ReconfigurationAndKeyframeRequest) {
+    const auto cfg = make_config();
+    const auto* enc_be = mediacodec_encoder();
+    ASSERT_NE(enc_be, nullptr);
+    if (!enc_be->available(cfg)) {
+        GTEST_SKIP() << "MediaCodec HEVC encoder unavailable: "
+                     << (enc_be->unavailable_reason ? enc_be->unavailable_reason(cfg)
+                                                    : std::string("(no reason)"));
+    }
+    auto encoder = enc_be->create(cfg);
+    ASSERT_NE(encoder, nullptr);
+    ASSERT_EQ(encoder->open(), plugins::kOk);
+
+    std::vector<std::uint8_t> out(1u << 20);
+    plugins::EncodedVideoFrame encoded;
+    auto pump = [&](std::uint32_t seq) {
+        for (int i = 0; i < 30; ++i) {
+            if (encoder->encode(make_source_frame(seq + i), out.data(), out.size(),
+                                encoded) == plugins::kOk &&
+                !encoded.payload.empty()) {
+                return encoded.is_keyframe;
+            }
+        }
+        return false;
+    };
+    pump(1);
+
+    // A bitrate change is applied in place.
+    auto cfg2 = cfg;
+    cfg2.bitrate_bps = 2'000'000;
+    EXPECT_EQ(encoder->update_config(cfg2), plugins::kOk);
+
+    // A geometry change cannot be applied in place: it must say so, and
+    // config() must keep reporting the geometry that is actually running.
+    auto cfg3 = cfg;
+    cfg3.width  = 160;
+    cfg3.height = 120;
+    EXPECT_EQ(encoder->update_config(cfg3), plugins::kErrUnsupported);
+    EXPECT_EQ(encoder->config().width, cfg.width);
+    EXPECT_EQ(encoder->config().height, cfg.height);
+
+    // force_keyframe() is best effort on the first call (the platform may
+    // ignore it), but a later call must produce a keyframe: once the
+    // ignore is observed the backend restarts the session, which starts
+    // with an IRAP.
+    EXPECT_EQ(encoder->force_keyframe(), plugins::kOk);
+    bool got = pump(100);
+    if (!got) {
+        EXPECT_EQ(encoder->force_keyframe(), plugins::kOk);
+        got = pump(200);
+    }
+    EXPECT_TRUE(got) << "no keyframe came out after force_keyframe()";
 }

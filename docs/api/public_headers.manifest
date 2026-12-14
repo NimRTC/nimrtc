@@ -187,6 +187,7 @@ src/modules/web_transport/include/nimrtc/web_transport/web_transport_server.hpp
 src/modules/web_transport/include/nimrtc/web_transport/web_transport_session_factory.hpp
 src/modules/web_transport/include/nimrtc/web_transport/web_transport_session_iface.hpp
 src/modules/web_transport/include/nimrtc/web_transport/web_transport_state.hpp
+src/modules/web_transport/include/nimrtc/web_transport/web_transport_wasm_session.hpp
 src/plugins/include/nimrtc/plugins/audio3a.hpp
 src/plugins/include/nimrtc/plugins/audio_decoder.hpp
 src/plugins/include/nimrtc/plugins/audio_device.hpp

@@ -31,6 +31,11 @@ set(_wt_srcs
     src/web_transport_msquic_alpn.hpp
     )
 
+# The msquic-backed seam (v0.14.0-beta.1) needs msquic, which has no wasm32 /
+# Android platform layer in this tree -- cross builds set
+# NIMRTC_MODULE_WEB_TRANSPORT=OFF.  The browser adapter below is a separate
+# target and is built regardless.
+if(NIMRTC_MODULE_WEB_TRANSPORT)
 add_library(nimrtc_web_transport STATIC
     ${_wt_srcs}
     )
@@ -72,6 +77,46 @@ target_compile_definitions(nimrtc_web_transport PRIVATE
 target_compile_features(nimrtc_web_transport PRIVATE cxx_std_17)
 
 add_library(nimrtc::web_transport ALIAS nimrtc_web_transport)
+endif()  # NIMRTC_MODULE_WEB_TRANSPORT
+
+# ----------------------------------------------------------------------------
+# Browser WebTransport adapter (wasm32 / Emscripten) -- separate target.
+#
+# In a browser there is no raw UDP socket, so ICE cannot connect; the
+# browser's own JS `WebTransport` object is the supported QUIC path there.
+# This target adapts it to the same IWebTransportSession seam.  It needs
+# core + plugins only -- NOT msquic -- so a wasm build (which switches the
+# msquic module off) still gets a WebTransport client.
+#
+# The class is compiled on every platform (the header is API); only the
+# JS bridge inside is wasm-only, and off the web the session reports
+# kFailed honestly.
+# ----------------------------------------------------------------------------
+add_library(nimrtc_web_transport_browser STATIC
+    src/web_transport_wasm_session.cpp
+    )
+
+nimrtc_apply_options(nimrtc_web_transport_browser LENIENT)
+
+target_link_libraries(nimrtc_web_transport_browser
+    PUBLIC
+        nimrtc::core
+        nimrtc::plugins
+    )
+
+target_include_directories(nimrtc_web_transport_browser
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    )
+
+if(EMSCRIPTEN)
+    # EM_JS functions live in the JS runtime; the pthread flags come from
+    # the wasm preset, matching the rest of the wasm targets.
+    target_compile_options(nimrtc_web_transport_browser PRIVATE -pthread)
+    target_link_options(nimrtc_web_transport_browser PRIVATE -pthread)
+endif()
+
+add_library(nimrtc::web_transport_browser ALIAS nimrtc_web_transport_browser)
 
 # Tests
 if(NIMRTC_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")

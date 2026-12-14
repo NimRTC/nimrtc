@@ -108,6 +108,17 @@ struct NIMRTC_API_UNSTABLE WebTransportConfig {
     std::string peer_hostname;
 
     /**
+     * @brief Full WebTransport URL, for backends that connect to one.
+     *
+     * Browser-backed transports (the wasm32 WebTransport client) connect
+     * to a URL -- `https://host:port/path` -- rather than a host/port
+     * pair.  Empty string means "derive it from peer_hostname /
+     * peer_port" (`https://<host>:<port>`).  The msquic backend ignores
+     * this field and keeps using the host/port pair above.
+     */
+    std::string url;
+
+    /**
      * @brief Peer QUIC port number.
      *
      * The port on `peer_hostname` that the QUIC server is listening

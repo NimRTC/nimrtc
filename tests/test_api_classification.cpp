@@ -803,7 +803,11 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //     factories + ohaudio_available())
     //   - audio_device/avaudiosession_backend.hpp (the AVAudioSession /
     //     RemoteIO capture/playback factories + avaudiosession_available())
-    constexpr std::size_t kBaselineHeaderCount = 213;
+    //
+    // v1.4.x bump: +1 public header (213 -> 214) for the browser
+    //   WebTransport adapter (wasm32 Phase 1, datagrams):
+    //     - web_transport/web_transport_wasm_session.hpp
+    constexpr std::size_t kBaselineHeaderCount = 214;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

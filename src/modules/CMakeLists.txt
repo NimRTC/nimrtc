@@ -126,9 +126,11 @@ add_subdirectory(transport)
 
 # The WebTransport / QUIC seam (v0.14.0-beta.1, ADR-014).  Self-contained
 # (links only core + plugins + the vendored msquic).
-if(NIMRTC_MODULE_WEB_TRANSPORT)
-    add_subdirectory(web_transport)
-endif()
+#
+# v1.4.x Track C: the directory is always entered.  NIMRTC_MODULE_WEB_TRANSPORT
+# gates only the msquic-backed target inside it; the browser (wasm32)
+# adapter links core + plugins alone and must exist even when msquic is off.
+add_subdirectory(web_transport)
 
 if(NIMRTC_MODULE_OPUS)
     add_subdirectory(opus)

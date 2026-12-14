@@ -72,3 +72,28 @@ with emsdk 7.0.5 on the host, `emcmake cmake --preset wasm` configures the
 tree cleanly (verified 2026-12-14), and the wasm CI leg builds the smoke,
 the unit suites and the engine example from it.  The preset keeps
 `NIMRTC_MODULE_WEB_TRANSPORT=OFF` (msquic has no wasm32 platform layer).
+
+## WebTransport on wasm32 (Phase 1: datagrams)
+
+ICE cannot connect in a browser because there is no raw UDP socket, but the
+browser ships a QUIC stack behind the JavaScript `WebTransport` object.  The
+`nimrtc::web_transport_browser` target adapts it to the same
+`IWebTransportSession` seam the msquic backend implements, so the engine above
+the seam does not change:
+
+- `WebTransportBrowserSession` (`web_transport_wasm_session.hpp`) connects to a
+  URL (`WebTransportConfig::url`, or `https://<host>:<port>`), polls
+  `state()` until `kConnected`, sends connection-level datagrams, and delivers
+  inbound ones to the `set_on_datagram` / `subscribe_on_datagram` callbacks
+  when the engine calls `pump()` from its tick.
+- The JS bridge is `EM_JS` (an inline JS library): `new WebTransport(url)`, a
+  datagram reader task that queues inbound payloads, and a writer task that
+  drains a send queue, so no JS callback ever re-enters C++ outside the tick.
+- `WebTransportBrowserSessionFactory` (id `"browser"`) is the seam's entry
+  point; the target links core + plugins only (**not** msquic), so it builds
+  in the wasm configuration where the msquic module is off.  Off the web the
+  session reports `kFailed` with an honest message rather than pretending.
+- **Phase 1 is datagrams only**: `open_bidi_stream()` / `open_uni_stream()`
+  return nullptr.  Streams are the next phase.  The unit test
+  (`test_web_transport_wasm_session`) covers the portable half on every host;
+  the JS bridge itself runs in the browser smoke.

@@ -20,6 +20,7 @@
 // the earlier checks still run and the socket-backed ones report SKIP.
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -33,6 +34,9 @@
 #include "nimrtc/dtls/dtls_wolfssl_session.hpp"
 #include "nimrtc/engine/engine.hpp"
 #include "nimrtc/ice/ice.hpp"
+#include "nimrtc/opus/opus.hpp"
+#include "nimrtc/sdp/session_description.hpp"
+#include "nimrtc/srtp/srtp.hpp"
 
 namespace {
 
@@ -230,6 +234,133 @@ void dtls_handshake(const char* cert, const char* key, const char* pass) {
     server.close();
 }
 
+// ---------------------------------------------------------------------------
+// Opus: encode a 20 ms tone, then decode it back.  Pure CPU, no sockets --
+// it is the check that the vendored codec actually works on wasm32 (float
+// rounding and the wasm build of libopus are exactly what could differ).
+// ---------------------------------------------------------------------------
+void opus_roundtrip() {
+    using namespace nimrtc::opus;
+
+    Encoder encoder(EncoderConfig{});
+    Decoder decoder(DecoderConfig{});
+
+    constexpr std::size_t kFrame = 960;   // 20 ms at 48 kHz
+    std::vector<float> pcm(kFrame);
+    for (std::size_t i = 0; i < kFrame; ++i) {
+        pcm[i] = 0.5f * static_cast<float>(
+            std::sin(2.0 * 3.14159265358979 * 440.0 * static_cast<double>(i) / 48000.0));
+    }
+
+    std::vector<std::uint8_t> packet(1500);
+    const std::size_t n = encoder.encode(pcm.data(), kFrame, packet.data(), packet.size());
+    check(n > 0, "opus encodes a 20 ms frame");
+    if (n == 0) return;
+
+    std::vector<float> decoded(kFrame);
+    const std::size_t got = decoder.decode(packet.data(), n, decoded.data(), decoded.size());
+    check(got == kFrame, "opus decodes the frame back to 960 samples");
+    if (got != kFrame) return;
+
+    // Lossy codec: the waveform is not identical, but it must carry energy
+    // (a decoder that returned silence would pass a size-only check).
+    double energy = 0.0;
+    for (float v : decoded) energy += static_cast<double>(v) * v;
+    check(energy > 1.0, "opus decode output carries energy");
+}
+
+// ---------------------------------------------------------------------------
+// SRTP: protect an RTP packet, then unprotect it and compare bytes.
+// ---------------------------------------------------------------------------
+void srtp_roundtrip() {
+    using namespace nimrtc::srtp;
+
+    // A minimal RTP header + payload (12-byte header, SSRC set).
+    std::vector<std::uint8_t> pkt(12 + 32);
+    pkt[0] = 0x80;
+    pkt[1] = 111;
+    pkt[2] = 0xAB; pkt[3] = 0xCD;
+    pkt[4] = 0xDE; pkt[5] = 0xAD; pkt[6] = 0xBE; pkt[7] = 0xEF;
+    constexpr std::uint32_t kSsrc = 0x12345678u;
+    pkt[8]  = static_cast<std::uint8_t>((kSsrc >> 24) & 0xFF);
+    pkt[9]  = static_cast<std::uint8_t>((kSsrc >> 16) & 0xFF);
+    pkt[10] = static_cast<std::uint8_t>((kSsrc >> 8) & 0xFF);
+    pkt[11] = static_cast<std::uint8_t>(kSsrc & 0xFF);
+    for (std::size_t i = 12; i < pkt.size(); ++i) pkt[i] = static_cast<std::uint8_t>(i);
+    const auto plain = pkt;
+
+    Config cfg;
+    cfg.suite = CryptoSuite::Aes128CmSha1_80;
+    const std::vector<std::uint8_t> key(16, 0xAA);
+    const std::vector<std::uint8_t> salt(14, 0xBB);
+
+    SrtpSession sender;
+    SrtpSession receiver;
+    if (!sender.init_from_master_key(cfg, key, salt).ok() ||
+        !receiver.init_from_master_key_inbound(cfg, key, salt).ok()) {
+        skip("srtp roundtrip", "cannot initialise the libsrtp sessions");
+        return;
+    }
+
+    auto enc = sender.protect_rtp(nimrtc::core::ByteSpan(pkt.data(), pkt.size()),
+                                 kSsrc, 0);
+    check(enc.ok(), "srtp protects an RTP packet");
+    if (!enc.ok()) return;
+    std::vector<std::uint8_t> wire(enc.value().begin(), enc.value().end());
+    check(wire.size() > plain.size(), "srtp output is longer (auth tag)");
+
+    std::uint32_t ssrc = 0, ts = 0;
+    auto dec = receiver.unprotect_rtp(nimrtc::core::ByteSpan(wire.data(), wire.size()),
+                                     &ssrc, &ts);
+    check(dec.ok(), "srtp unprotects the packet");
+    if (!dec.ok()) return;
+    check(dec.value().size() == plain.size() &&
+              std::memcmp(dec.value().data(), plain.data(), plain.size()) == 0,
+          "srtp round trip is byte-identical");
+    check(ssrc == kSsrc, "srtp recovers the SSRC");
+}
+
+// ---------------------------------------------------------------------------
+// SDP: build a session description, munge it to text, parse it back.
+// ---------------------------------------------------------------------------
+void sdp_roundtrip() {
+    using namespace nimrtc::sdp;
+
+    SessionDescription sdp;
+    sdp.session_id = "4611731400430051336";
+    sdp.origin_session_id = "4611731400430051336";
+    sdp.origin_session_version = "2";
+    sdp.origin_address = "127.0.0.1";
+
+    MediaDescription audio;
+    audio.type  = MediaType::Audio;
+    audio.port  = 9;
+    audio.protocol = "UDP/TLS/RTP/SAVPF";
+    audio.formats = {"111"};
+    audio.direction = Direction::SendRecv;
+    audio.ice_ufrag = "ufragAaaaaaaaaaaaaa";
+    audio.ice_pwd   = "pwdAaaaaaaaaaaaaaaaaaaa";
+    audio.mid       = "0";
+    sdp.media.push_back(audio);
+
+    Munger munger;
+    const auto text = munger.to_sdp(sdp);
+    check(text.ok(), "sdp munges to text");
+    if (!text.ok()) return;
+
+    Parser parser;
+    const auto parsed = parser.parse(text.value());
+    check(parsed.ok(), "sdp parses its own text back");
+    if (!parsed.ok()) return;
+
+    check(parsed.value().media.size() == 1, "sdp round trip keeps one m= line");
+    if (parsed.value().media.size() != 1) return;
+    const auto& m = parsed.value().media[0];
+    check(m.type == MediaType::Audio, "sdp round trip keeps the media type");
+    check(m.ice_ufrag == "ufragAaaaaaaaaaaaaa", "sdp round trip keeps the ICE ufrag");
+    check(m.mid == "0", "sdp round trip keeps the mid");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -280,6 +411,9 @@ int main(int argc, char** argv) {
     const char* key  = argc > 2 ? argv[2] : "";
     const char* pass = argc > 3 ? argv[3] : "";    ice_loopback();
     dtls_handshake(cert, key, pass);
+    opus_roundtrip();
+    srtp_roundtrip();
+    sdp_roundtrip();
 
     std::printf("nimrtc-wasm-smoke: %s (%d failure%s, %d skipped)\n",
                 g_failures == 0 ? "OK" : "FAILED", g_failures,

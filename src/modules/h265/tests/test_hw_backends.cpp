@@ -190,6 +190,26 @@ TEST(H265HwBackends, VideoToolboxRowIsUnavailableOnThisHostWithAReason) {
 }
 #endif
 
+#if !defined(__ANDROID__)
+TEST(H265HwBackends, MediaCodecRowIsUnavailableOffAndroidWithAReason) {
+    h265::register_default_video_backends();
+
+    const auto* enc = find_encoder("mediacodec_h265");
+    ASSERT_NE(enc, nullptr);
+
+    const auto cfg = test_config();
+    // Off Android the NDK backend is a stub: the probe says no, the
+    // reason names MediaCodec, and the factory returns nullptr rather
+    // than a codec that would fail on its first call.
+    EXPECT_FALSE(enc->available(cfg));
+    const std::string reason = enc->unavailable_reason(cfg);
+    EXPECT_FALSE(reason.empty());
+    EXPECT_NE(reason.find("MediaCodec"), std::string::npos);
+    ASSERT_TRUE(static_cast<bool>(enc->create));
+    EXPECT_EQ(enc->create(cfg), nullptr);
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // Priority ordering
 // ---------------------------------------------------------------------------

@@ -46,6 +46,18 @@
 
 namespace nimrtc::h265 {
 
+// MediaCodec entry points (mediacodec_encoder.cpp).  Declared at
+// namespace scope, *outside* the anonymous namespace below, so the call
+// sites resolve to the external-linkage definitions rather than to a
+// file-local name.  The symbols exist on every platform (stubs off
+// Android).
+extern bool mediacodec_h265_available() noexcept;
+extern std::string mediacodec_h265_unavailable_reason();
+extern std::unique_ptr<plugins::IVideoEncoder>
+make_mediacodec_h265_encoder(plugins::VideoCodecConfig cfg);
+extern std::unique_ptr<plugins::IVideoDecoder>
+make_mediacodec_h265_decoder(plugins::VideoCodecConfig cfg);
+
 // ---------------------------------------------------------------------------
 // The backend entry points exported by each backend's source file.
 //
@@ -193,46 +205,54 @@ plugins::VideoDecoderBackend make_nvdec_decoder_backend() {
 // MediaCodec — Android. Priority 420.
 //
 // The seam is registered on every platform so the id and the
-// `HwBackend::MediaCodec` kind stay stable.  The Android leg is **not
-// implemented** (the NDK MediaCodec integration needs the NDK's
-// `AMediaCodec` API, which this tree does not carry), so the probe
-// honestly reports "not available" everywhere — including on an Android
-// device — rather than pretending the row works.
-//
-// When the Android leg lands, the row's `available()` becomes a
-// `MediaCodecList` query and `create()` builds the encoder; the
-// priority, the kind and the id do not change.
+// `HwBackend::MediaCodec` kind stay stable.  The NDK AMediaCodec backend
+// lives in mediacodec_encoder.cpp: on Android it opens a real
+// `video/hevc` encoder / decoder, and elsewhere (or on a device without
+// HEVC) the probe honestly reports "not available".
 // ---------------------------------------------------------------------------
 
 plugins::VideoEncoderBackend make_mediacodec_encoder_backend() {
     plugins::VideoEncoderBackend be;
     be.id             = "mediacodec_h265";
-    be.description    = "Android MediaCodec H.265 / HEVC encoder "
-                         "(seam only — the Android leg is not implemented; "
-                         "available() is false everywhere)";
+    be.description    = "Android MediaCodec H.265 / HEVC encoder (NDK AMediaCodec)";
     be.backend        = plugins::HwBackend::MediaCodec;
     be.priority       = 420;
     be.codec_kind     = plugins::VideoCodecKind::kH265;
     be.is_hw          = true;
-    // No encoder exists yet, so no GPU output surface can be produced.
+    // The ByteBuffer path copies the frame through the CPU, so no GPU
+    // output surface is produced.
     be.zero_copy_supported = false;
     be.available = [](const plugins::VideoCodecConfig&) noexcept -> bool {
-        // The Android leg is not implemented (ADR: the NDK MediaCodec
-        // integration is out of the current tree scope), so the honest
-        // answer is "not available" on every platform.
-        return false;
+        return mediacodec_h265_available();
     };
-    be.unavailable_reason = [](const plugins::VideoCodecConfig&)
-        -> std::string {
-        return "mediacodec: the NDK MediaCodec integration is not implemented "
-               "in this tree, so the Android HEVC hardware encoder is not "
-               "available on any host (the row exists so the seam id and "
-               "the HwBackend::MediaCodec kind stay stable)";
+    be.unavailable_reason = [](const plugins::VideoCodecConfig&) -> std::string {
+        return mediacodec_h265_unavailable_reason();
     };
     be.create = [](plugins::VideoCodecConfig cfg)
                 -> std::unique_ptr<plugins::IVideoEncoder> {
-        (void)cfg;
-        return nullptr;
+        return make_mediacodec_h265_encoder(std::move(cfg));
+    };
+    return be;
+}
+
+plugins::VideoDecoderBackend make_mediacodec_decoder_backend() {
+    plugins::VideoDecoderBackend be;
+    be.id             = "mediacodec_h265";
+    be.description    = "Android MediaCodec H.265 / HEVC decoder (NDK AMediaCodec)";
+    be.backend        = plugins::HwBackend::MediaCodec;
+    be.priority       = 420;
+    be.codec_kind     = plugins::VideoCodecKind::kH265;
+    be.is_hw          = true;
+    be.zero_copy_supported = false;
+    be.available = [](const plugins::VideoCodecConfig&) noexcept -> bool {
+        return mediacodec_h265_available();
+    };
+    be.unavailable_reason = [](const plugins::VideoCodecConfig&) -> std::string {
+        return mediacodec_h265_unavailable_reason();
+    };
+    be.create = [](plugins::VideoCodecConfig cfg)
+                -> std::unique_ptr<plugins::IVideoDecoder> {
+        return make_mediacodec_h265_decoder(std::move(cfg));
     };
     return be;
 }
@@ -405,6 +425,7 @@ void register_default_video_backends() noexcept {
     // must stay stable across the tree, and the availability probe is
     // what decides whether a row is usable on this host.
     reg.register_encoder(make_mediacodec_encoder_backend());
+    reg.register_decoder(make_mediacodec_decoder_backend());
     reg.register_encoder(make_videotoolbox_encoder_backend());
     reg.register_decoder(make_videotoolbox_decoder_backend());
     reg.register_encoder(make_amf_encoder_backend());

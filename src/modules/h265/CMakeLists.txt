@@ -24,6 +24,7 @@ add_library(nimrtc_h265 STATIC
     src/vaapi_h265_encoder.cpp
     src/qsv_h265_encoder.cpp
     src/amf_h265_encoder.cpp
+    src/mediacodec_encoder.cpp
     )
 
 nimrtc_apply_options(nimrtc_h265)
@@ -45,6 +46,12 @@ target_include_directories(nimrtc_h265
 target_compile_definitions(nimrtc_h265 PUBLIC NIMRTC_HAS_H265=1)
 
 add_library(nimrtc::h265 ALIAS nimrtc_h265)
+
+# Android MediaCodec comes from the NDK's libmediandk (a platform
+# library, like aaudio in audio_device) -- L5 does not apply to it.
+if(ANDROID)
+    target_link_libraries(nimrtc_h265 PRIVATE mediandk log)
+endif()
 
 # Tests
 if(NIMRTC_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")

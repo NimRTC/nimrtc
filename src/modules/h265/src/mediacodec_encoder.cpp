@@ -47,6 +47,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <dlfcn.h>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -60,6 +61,54 @@
 namespace nimrtc::h265::mediacodec_backend {
 
 namespace {
+
+/**
+ * Ensure this process has a binder thread pool.
+ *
+ * `AMediaCodec` delivers buffer-callback events over binder.  A process
+ * that never started a thread pool (a bare shell / CLI tool, for example)
+ * has "Thread Pool max thread count is 0": the codec queues and consumes
+ * input but its work-done callbacks are never delivered, so no output
+ * frame ever appears and `stop()` / `delete()` block forever.  Apps get a
+ * pool from the framework; native tools must start it themselves.
+ *
+ * `libbinder_ndk` exports the two C entry points but the NDK ships no
+ * public header for them, so they are declared here.  Idempotent, and
+ * safe to call from several threads.
+ */
+/**
+ * Ensure this process has a binder thread pool.
+ *
+ * `AMediaCodec` delivers buffer-callback events over binder.  A process
+ * that never started a thread pool (a bare shell / CLI tool, for example)
+ * has "Thread Pool max thread count is 0": the codec queues and consumes
+ * input but its work-done callbacks are never delivered, so no output
+ * frame ever appears and `stop()` / `delete()` block forever.  Apps get a
+ * pool from the framework; native tools must start it themselves.
+ *
+ * The two entry points live in the platform's `libbinder_ndk`, but the
+ * NDK only ships a link stub for them from API 29, while this project's
+ * Android floor is API 26.  They are resolved at run time through
+ * `dlsym` instead (the library is preloaded in every Android process), so
+ * there is no link-time dependency and no API-level guard.  Idempotent,
+ * and safe to call from several threads.
+ */
+void ensure_binder_thread_pool() noexcept {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        using SetMaxFn  = int (*)(unsigned);
+        using StartFn   = void (*)();
+        void* h         = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!h) h       = dlopen("libbinder_ndk.so", RTLD_NOW);
+        if (!h) return;
+        auto set_max    = reinterpret_cast<SetMaxFn>(dlsym(h, "ABinderProcess_setThreadPoolMaxThreadCount"));
+        auto start      = reinterpret_cast<StartFn>(dlsym(h, "ABinderProcess_startThreadPool"));
+        if (set_max && start) {
+            set_max(4);
+            start();
+        }
+    });
+}
 
 constexpr const char* kMime        = "video/hevc";
 constexpr std::uint8_t kNalVps      = 32;
@@ -100,6 +149,7 @@ using FormatPtr = std::unique_ptr<AMediaFormat, FormatDeleter>;
  * the first frame.
  */
 bool probe(const char* mime, bool encoder) noexcept {
+    ensure_binder_thread_pool();
     AMediaCodec* c = encoder ? AMediaCodec_createEncoderByType(mime)
                              : AMediaCodec_createDecoderByType(mime);
     if (!c) return false;
@@ -213,6 +263,7 @@ public:
         if (opened_) return true;
 
         cfg_ = cfg;
+        ensure_binder_thread_pool();
         codec_.reset(AMediaCodec_createEncoderByType(kMime));
         if (!codec_) {
             err = "AMediaCodec_createEncoderByType(video/hevc) failed";
@@ -512,6 +563,7 @@ public:
         width_ = cfg.width;
         height_ = cfg.height;
 
+        ensure_binder_thread_pool();
         codec_.reset(AMediaCodec_createDecoderByType(kMime));
         if (!codec_) {
             err = "AMediaCodec_createDecoderByType(video/hevc) failed";

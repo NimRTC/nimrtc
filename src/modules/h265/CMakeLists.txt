@@ -49,8 +49,10 @@ add_library(nimrtc::h265 ALIAS nimrtc_h265)
 
 # Android MediaCodec comes from the NDK's libmediandk (a platform
 # library, like aaudio in audio_device) -- L5 does not apply to it.
+# libbinder_ndk is resolved at run time with dlsym (it has no link stub
+# below API 29), so only libdl is linked here.
 if(ANDROID)
-    target_link_libraries(nimrtc_h265 PRIVATE mediandk log)
+    target_link_libraries(nimrtc_h265 PRIVATE mediandk log dl)
 endif()
 
 # Tests

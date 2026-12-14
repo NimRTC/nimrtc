@@ -34,6 +34,19 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **A real oneVPL / Quick Sync H.265 encoder (Windows and Linux).**
+  `src/modules/h265/src/qsv_h265_encoder.cpp` replaces the empty seam with
+  a `plugins::IVideoEncoder` implementation: a oneVPL dispatcher session
+  (hardware implementation preferred), `MFX_CODEC_HEVC` with
+  `MFX_PROFILE_HEVC_MAIN` and CBR rate control, NV12 surface staging of
+  I420 input, and conversion of the driver's length-prefixed NAL units to
+  Annex B.  The keyframe verdict is read from the NAL types (IRAP) rather
+  than the driver's frame-type hint, `force_keyframe()` forces an IDR on
+  the next frame, and `update_config()` applies a bitrate change through
+  `MFXVideoENCODE_Reset` (a geometry change reports `kErrUnsupported`).
+  Compile-verified against libvpl 2022.1 headers with `-Wall -Wextra`; the
+  hardware round trip is deferred with the VA-API one (X-9).
+
 - **A real VA-API H.265 / HEVC encoder for Linux.**
   `src/modules/h265/src/vaapi_h265_encoder.cpp` implements the Linux
   Intel/AMD hardware leg of the HEVC backend table (plan item B5) against

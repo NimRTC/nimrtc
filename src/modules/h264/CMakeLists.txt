@@ -62,7 +62,7 @@ include(NimRTHwPlugins)
 nimrtc_link_amf(nimrtc_h264)
 nimrtc_link_qsv(nimrtc_h264)
 nimrtc_link_dxva(nimrtc_h264)
-nimrtc_link_vaapi(nimrtc_h264)
+nimrtc_link_vaapi(nimrtc_h264 "${CMAKE_CURRENT_SOURCE_DIR}/src/vaapi_encoder.cpp")
 nimrtc_link_openh264(nimrtc_h264)
 
 # Android MediaCodec comes from the NDK's libmediandk (a platform

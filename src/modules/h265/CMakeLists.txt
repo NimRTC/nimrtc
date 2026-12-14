@@ -55,6 +55,13 @@ if(ANDROID)
     target_link_libraries(nimrtc_h265 PRIVATE mediandk log dl)
 endif()
 
+# The Linux VA-API HEVC encoder (plan B5).  nimrtc_link_vaapi is a no-op
+# unless NimRTHwPlugins found libva; when it is on it links NimRTC::va and
+# defines NIMRTC_PLUGINS_VAAPI_ON for src/vaapi_h265_encoder.cpp (which is
+# always compiled -- off Linux it carries a no-VA-API fallback).
+include(NimRTHwPlugins)
+nimrtc_link_vaapi(nimrtc_h265)
+
 # Tests
 if(NIMRTC_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
     enable_testing()

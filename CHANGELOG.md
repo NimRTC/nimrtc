@@ -34,6 +34,22 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **A real VA-API H.265 / HEVC encoder for Linux.**
+  `src/modules/h265/src/vaapi_h265_encoder.cpp` implements the Linux
+  Intel/AMD hardware leg of the HEVC backend table (plan item B5) against
+  `VAProfileHEVCMain` / `VAEntrypointEncSlice`: an NV12 surface pool,
+  `VAEncSequenceParameterBufferHEVC` /
+  `VAEncPictureParameterBufferHEVC` / `VAEncSliceParameterBufferHEVC` per
+  access unit, CPU staging of I420 into the surface, and Annex B output
+  read back from the coded buffer.  The VPS / SPS / PPS are cached from
+  the driver's first keyframe and re-prepended to every later IDR so an
+  IRAP picture is always self-contained.  `force_keyframe()` forces the
+  next picture to be an IDR, and `update_config()` applies bitrate / frame
+  rate in place (a geometry change reports `kErrUnsupported` and needs a
+  session restart).  The source compiles on every platform: off Linux, or
+  when `NimRTHwPlugins.cmake` does not find libva, it carries a probe that
+  returns `false` with an explicit reason rather than a link error.
+
 - **A browser WebTransport backend for wasm32 (datagrams and streams).**
   ICE cannot connect in a browser (no raw UDP socket), but the browser's
   JavaScript `WebTransport` object is a QUIC stack.  The new

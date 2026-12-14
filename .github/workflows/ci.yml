@@ -1080,7 +1080,7 @@ jobs:
         # The tests are built with LLVM source-based coverage (the wasm
         # preset sets NIMRTC_WASM_COVERAGE); the script merges the profiles
         # and writes build-wasm/coverage/wasm-lcov.info.
-        run: ./tools/wasm_coverage.sh --no-run
+        run: bash ./tools/wasm_coverage.sh --no-run
 
       - name: Upload wasm coverage
         uses: actions/upload-artifact@v4

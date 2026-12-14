@@ -76,7 +76,6 @@ constexpr std::uint8_t kNalVps       = 32;
 constexpr std::uint8_t kNalSps       = 33;
 constexpr std::uint8_t kNalPps       = 34;
 constexpr std::uint8_t kNalIdrWRADL  = 19;
-constexpr std::uint8_t kNalIdrNLp    = 20;
 
 /** Open the first usable DRM render node.  Returns -1 when there is none. */
 int open_drm_node() noexcept {

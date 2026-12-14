@@ -69,7 +69,7 @@ RSP="$BUILD/ohos_smoke.rsp"
 } > "$RSP"
 
 "$CLANGXX" --target="$ARCH-linux-ohos" --sysroot="$SYSROOT" -std=c++20 \
-    "$SMOKE_SRC" -o "$SMOKE_OUT" "@$RSP"
+    "$SMOKE_SRC" -o "$SMOKE_OUT" "@$RSP" -lohaudio
 
 echo "built: $SMOKE_OUT"
 echo "push with:"

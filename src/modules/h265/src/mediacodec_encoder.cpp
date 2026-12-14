@@ -748,6 +748,7 @@ public:
     MediaCodecDecoder& operator=(const MediaCodecDecoder&) = delete;
 
     bool open(const plugins::VideoCodecConfig& cfg, std::string& err) {
+        (void)err;
         std::lock_guard<std::mutex> lock(mtx_);
         if (opened_) return true;
 

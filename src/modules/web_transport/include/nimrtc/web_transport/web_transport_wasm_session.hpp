@@ -134,7 +134,7 @@ public:
  * Only called from the module's `register_default_plugins()` in wasm32
  * builds; exposed so a host can register it explicitly.
  */
-void register_browser_web_transport() noexcept;
+NIMRTC_API_UNSTABLE void register_browser_web_transport() noexcept;
 
 } // namespace nimrtc::web_transport
 

@@ -955,7 +955,7 @@ jobs:
   # iOS: cross-compile the engine for the arm64 simulator.
   #
   # This leg proves the iOS build still compiles and links on an Apple
-  # runner (macos-14 is arm64, so the simulator slice is native).  It is
+  # runner (macos-15 is arm64, so the simulator slice is native).  It is
   # BUILD ONLY: running on the simulator would need `xcrun simctl` and a
   # booted device, which the C9/C10 slices already verified by hand on a
   # real Mac (8/8 checks) -- here we keep the compile from regressing.
@@ -967,7 +967,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ios-arm64:
     name: ios-arm64 / simulator cross-compile
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}-ios-arm64
@@ -1061,7 +1061,7 @@ jobs:
         # browser_smoke.mjs serves the page with the COOP/COEP headers
         # SharedArrayBuffer needs and turns the page's exit code into ours.
         working-directory: build-wasm/tests/wasm
-        run: node $GITHUB_WORKSPACE/tests/wasm/browser_smoke.mjs nimrtc_wasm_smoke_browser.html
+        run: node "$GITHUB_WORKSPACE/tests/wasm/browser_smoke.mjs" nimrtc_wasm_smoke_browser.html
 
       - name: Build the wasm unit tests
         run: cmake --build build-wasm --target wasm_test_sdp wasm_test_rtp wasm_test_jb wasm_test_bwe -j 2
@@ -1072,7 +1072,9 @@ jobs:
 
       - name: Run the wasm engine example
         working-directory: build-wasm/examples
-        run: node wasm-engine-demo.js
+        run: |
+          npm install --no-save ws
+          node wasm-engine-demo.js
 
       - name: Collect wasm coverage
         # The tests are built with LLVM source-based coverage (the wasm

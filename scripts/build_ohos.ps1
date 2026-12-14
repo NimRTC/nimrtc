@@ -70,6 +70,7 @@ $lines += Get-ChildItem $Build -Recurse -Filter "libnimrtc_*.a" | ForEach-Object
 $lines += Get-ChildItem $Build -Recurse -Filter "*.a" |
     Where-Object { $_.Name -notmatch '^libnimrtc_' } | ForEach-Object { $_.FullName -replace '\\', '/' }
 $lines += "-static-libstdc++"
+$lines += "-lohaudio"
 $lines | Set-Content $Rsp -Encoding ascii
 
 & $Clangxx --target="$Arch-linux-ohos" "--sysroot=$Sysroot" -std=c++20 `

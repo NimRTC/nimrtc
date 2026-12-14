@@ -191,10 +191,13 @@
           },
           {
             "context": "ohos-arm64 / cross-compile"
+          },
+          {
+            "context": "ios-arm64 / simulator cross-compile"
           }
         ],
         "_comment": [
-          "The seventeen checks the CI matrix produces on `main` and on",
+          "The eighteen checks the CI matrix produces on `main` and on",
           "every pull request into `main`.",
           "",
           "`ohos-arm64 / cross-compile` cross-compiles the engine and the",
@@ -214,6 +217,14 @@
           "toolchain, a system library linked by name, a vendored",
           "dependency with its own platform detection) that can rot",
           "silently while every desktop leg stays green.",
+          "",
+          "`ios-arm64 / simulator cross-compile` cross-compiles the engine",
+          "and the audio_device module for arm64 with the iOS SDK",
+          "(`cmake/toolchains/ios-arm64.cmake`).  It is build-only for the",
+          "same reason the OHOS leg is: running needs a device or a",
+          "simulator a GitHub-hosted macOS runner cannot boot.  Required",
+          "because AVAudioSession / RemoteIO is Objective-C++ behind",
+          "Apple-only frameworks -- code no desktop leg ever compiles.",
           "",
           "Strict mode is on: the pull request head has to be up to date",
           "with the base, or a PR can merge on the checks of a commit",

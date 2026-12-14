@@ -798,7 +798,12 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //   - audio_device/aaudio_backend.hpp (the AAudio capture/playback
     //     factories + aaudio_available())
     // merge(origin/main) bump: +1 public header (210 -> 211) from main.
-    constexpr std::size_t kBaselineHeaderCount = 211;
+    // P1.3/P2.1 mobile audio HALs: +2 public headers (211 -> 213) --
+    //   - audio_device/ohaudio_backend.hpp (the OHAudio capture/playback
+    //     factories + ohaudio_available())
+    //   - audio_device/avaudiosession_backend.hpp (the AVAudioSession /
+    //     RemoteIO capture/playback factories + avaudiosession_available())
+    constexpr std::size_t kBaselineHeaderCount = 213;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

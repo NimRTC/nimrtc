@@ -633,6 +633,58 @@ public:
         return true;
     }
 
+    /**
+     * Rebuild the encoder session so the next input starts a fresh stream.
+     *
+     * This is the fallback for encoders that ignore "request-sync-frame":
+     * a new session always begins with an IRAP.  It is not free (the first
+     * frame after the restart pays the session setup), so the caller only
+     * uses it when the in-place request is known not to work.
+     */
+    plugins::Status restart_for_keyframe(std::string& err) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (!opened_ || !codec_) {
+            err = "encoder not open";
+            return plugins::kErrNotReady;
+        }
+        codec_.reset();
+        params_.clear();
+        ensure_binder_thread_pool();
+        codec_.reset(AMediaCodec_createEncoderByType(kMime));
+        if (!codec_) {
+            opened_ = false;
+            err = "AMediaCodec_createEncoderByType(video/hevc) failed";
+            return plugins::kErrHardwareError;
+        }
+        FormatPtr fmt = make_encoder_format(cfg_);
+        if (!fmt) {
+            codec_.reset();
+            opened_ = false;
+            err = "AMediaFormat_new failed";
+            return plugins::kErrHardwareError;
+        }
+        media_status_t st = AMediaCodec_configure(
+            codec_.get(), fmt.get(), nullptr, nullptr,
+            AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
+        if (st != AMEDIA_OK) {
+            codec_.reset();
+            opened_ = false;
+            err = "AMediaCodec_configure(encode) failed after restart: " +
+                  std::to_string(st);
+            return plugins::kErrHardwareError;
+        }
+        st = AMediaCodec_start(codec_.get());
+        if (st != AMEDIA_OK) {
+            codec_.reset();
+            opened_ = false;
+            err = "AMediaCodec_start(encode) failed after restart: " +
+                  std::to_string(st);
+            return plugins::kErrHardwareError;
+        }
+        NIMRTC_LOG_INFO("mediacodec h265 encoder: restarted for a keyframe");
+        return plugins::kOk;
+    }
+
     plugins::VideoCodecStats stats() const noexcept {
         std::lock_guard<std::mutex> lock(mtx_);
         return stats_;
@@ -941,7 +993,21 @@ public:
                            plugins::EncodedVideoFrame& encoded_out) noexcept override {
         bool is_key = false;
         std::string err;
-        if (!encoder_.encode(raw, output, capacity, encoded_out, is_key, err)) {
+        const bool ok = encoder_.encode(raw, output, capacity, encoded_out, is_key, err);
+        if (ok) {
+            if (awaiting_keyframe_) {
+                if (is_key) {
+                    awaiting_keyframe_ = false;
+                } else {
+                    // The platform accepted the request but this frame is not
+                    // a keyframe: remember that the in-place request does not
+                    // work, so the next force_keyframe() restarts instead.
+                    sync_frame_request_ignored_ = true;
+                }
+            }
+            return plugins::kOk;
+        }
+        {
             // "no buffer in time" is a retry, not a hardware error.
             if (err == "no input buffer available" ||
                 err == "no output buffer available") {
@@ -950,7 +1016,6 @@ public:
             NIMRTC_LOG_ERROR("mediacodec h265 encoder: encode failed: " << err);
             return plugins::kErrHardwareError;
         }
-        return plugins::kOk;
     }
     plugins::Status force_keyframe() noexcept override {
         std::string err;
@@ -958,7 +1023,25 @@ public:
         const plugins::Status st = encoder_.request_keyframe(err, delivered);
         if (st != plugins::kOk && st != plugins::kErrNotReady) {
             NIMRTC_LOG_ERROR("mediacodec h265 encoder: force_keyframe failed: " << err);
+            return st;
         }
+        if (st != plugins::kOk) return st;
+        // Some vendor HEVC encoders accept "request-sync-frame" and ignore
+        // it (measured on the Qualcomm encoder in a Xiaomi 2410DPN6CC: no
+        // keyframe flag and no IRAP NAL followed).  A fresh session always
+        // starts with an IRAP, so it is the fallback -- but it is not free,
+        // so it only runs once the in-place request is *known* not to work.
+        if (awaiting_keyframe_ && sync_frame_request_ignored_) {
+            const plugins::Status rs = encoder_.restart_for_keyframe(err);
+            if (rs != plugins::kOk) {
+                NIMRTC_LOG_ERROR("mediacodec h265 encoder: keyframe restart failed: "
+                                 << err);
+                return rs;
+            }
+            awaiting_keyframe_ = false;  // the fresh session's first frame is an IRAP
+            return plugins::kOk;
+        }
+        awaiting_keyframe_ = true;
         return st;
     }
 
@@ -986,6 +1069,11 @@ public:
 private:
     plugins::VideoCodecConfig cfg_;
     MediaCodecEncoder encoder_;
+    // Learned from the platform: once a sync-frame request was accepted but
+    // no keyframe followed, later requests take the restart path instead.
+    bool sync_frame_request_ignored_ = false;
+    // A force_keyframe() was issued and its keyframe has not come out yet.
+    bool awaiting_keyframe_ = false;
 };
 
 class MediaCodecDecoderCodec final : public plugins::IVideoDecoder {

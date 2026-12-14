@@ -8,8 +8,11 @@
 > `XCFramework` that a consumer links **on its own** — one archive per
 > slice, headers inside the bundle, every transitive module and vendored
 > dependency merged in.  Android as a static library you link into your
-> own `arm64-v8a` native code.  Packaging (CocoaPods/SPM, AAR/prefab) is
-> not part of this tree yet.
+> own `arm64-v8a` native code.  On iOS the audio path is the
+> `AVAudioSession` + RemoteIO backend (not PortAudio), and the XCFramework
+> is consumable through `Package.swift` (SPM) or `NimRTC.podspec`
+> (CocoaPods).  AAR/prefab packaging for Android is not part of this tree
+> yet.
 >
 > The reasoning behind every platform guard below is in
 > [the mobile-platform plan](../plan/mobile-platform.md),
@@ -211,6 +214,26 @@ or have the app write to its own `Documents` directory and read it back:
 ```sh
 xcrun simctl get_app_container booted com.example.myapp data
 ```
+
+### 2.7 Consuming it: SPM or CocoaPods
+
+The XCFramework at the repository root is consumed by either manifest,
+both of which point at the same artefact:
+
+```sh
+scripts/package_ios_xcframework.sh     # produces ./NimRTC.xcframework
+```
+
+- **SPM** (`Package.swift`): a binary target on `NimRTC.xcframework`.
+  `swift build` after packaging.  The manifest needs Swift 5.7+.
+- **CocoaPods** (`NimRTC.podspec`): `s.vendored_frameworks` points at the
+  same bundle, with the platform frameworks a consumer must link
+  (AVFAudio, AVFoundation, AudioToolbox, CoreAudio, ... UIKit).
+
+Both manifests describe the *same* artefact, so a release only has to
+publish the XCFramework once.  The iOS CI leg (`ios-arm64 /
+simulator cross-compile` in `ci.yml`) builds the engine and the audio
+device for the simulator and fails if either stops compiling.
 
 ## 3. Android
 

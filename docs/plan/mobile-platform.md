@@ -167,5 +167,9 @@ OHOS is **not** an item here.  It has its own plan
       359 headers inside the bundle, 0 symbols lost in the merge, and a
       consumer that links the bundle **alone** compiles and runs 8/8 on the
       iOS 16.0 simulator.  `scripts/package_ios_xcframework.sh` reproduces it.
-      Still open: CocoaPods/SPM, an iOS CI leg, real devices, and
-      `AVAudioSession` audio I/O.
+- [x] Packaging + CI + audio (P2.1/P2.2/P2.3): `Package.swift` (SPM) and
+      `NimRTC.podspec` (CocoaPods) consume the same XCFramework, the
+      `ios-arm64 / simulator cross-compile` leg builds it on a `macos-14`
+      runner, and the iOS audio path is the AVAudioSession + RemoteIO
+      backend compiled with OBJCXX against the iOS SDK.
+      Still open: real devices (signing) and AAR/prefab for Android.

@@ -949,6 +949,50 @@ jobs:
           retention-days: 7
 
   # ---------------------------------------------------------------------------
+  # iOS: cross-compile the engine for the arm64 simulator.
+  #
+  # This leg proves the iOS build still compiles and links on an Apple
+  # runner (macos-14 is arm64, so the simulator slice is native).  It is
+  # BUILD ONLY: running on the simulator would need `xcrun simctl` and a
+  # booted device, which the C9/C10 slices already verified by hand on a
+  # real Mac (8/8 checks) -- here we keep the compile from regressing.
+  #
+  # NIMRTC_USE_PORTAUDIO is off on iOS by design: PortAudio's Apple
+  # backend is Core Audio *HAL*, which the iOS SDK does not expose.  The
+  # audio path is the AVAudioSession + RemoteIO backend (P2.1) or the
+  # synthetic device.
+  # ---------------------------------------------------------------------------
+  ios-arm64:
+    name: ios-arm64 / simulator cross-compile
+    runs-on: macos-14
+    timeout-minutes: 60
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-ios-arm64
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Configure (iOS simulator, arm64)
+        run: |
+          cmake -S . -B build-ios -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/ios-arm64.cmake" \
+            -DNIMRTC_IOS_SDK=simulator \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DNIMRTC_BUILD_TESTS=OFF \
+            -DNIMRTC_BUILD_EXAMPLES=OFF \
+            -DNIMRTC_MODULE_WEB_TRANSPORT=OFF \
+            -DNIMRTC_VENDORED_WEBRTC_APM=OFF \
+            -DNIMRTC_VENDORED_PORTAUDIO=OFF
+
+      - name: Build the engine + audio device for iOS
+        run: cmake --build build-ios --target nimrtc_engine nimrtc_audio_device -j 2
+
+  # ---------------------------------------------------------------------------
   # Real WebRTC APM: the "3A is enabled by default" leg (plan E3).
   #
   # Every other CI leg configures with -DNIMRTC_VENDORED_WEBRTC_APM=OFF, so

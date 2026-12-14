@@ -387,6 +387,7 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "NIMRTC_BUILD_TESTS": "OFF",
         "NIMRTC_BUILD_WASM_SMOKE": "ON",
+  "NIMRTC_BUILD_WASM_TESTS": "ON",
         "NIMRTC_BUILD_EXAMPLES": "OFF",
         "NIMRTC_MODULE_WEB_TRANSPORT": "OFF",
         "NIMRTC_VENDORED_WEBRTC_APM": "OFF",
@@ -395,7 +396,8 @@
         "NIMRTC_UBSAN": "OFF",
         "NIMRTC_WARNINGS_AS_ERRORS": "OFF",
         "CMAKE_C_FLAGS": "-Wno-unsequenced-volatile -Wno-incompatible-pointer-types -pthread",
-        "CMAKE_CXX_FLAGS": "-Wno-unsequenced-volatile -pthread -include stdlib.h -include locale.h -D_GNU_SOURCE"
+        "CMAKE_CXX_FLAGS": "-Wno-unsequenced-volatile -pthread -include stdlib.h -include locale.h -D_GNU_SOURCE",
+  "NIMRTC_WASM_COVERAGE": "ON"
       }
     }
   ],

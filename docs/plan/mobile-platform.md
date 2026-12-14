@@ -33,8 +33,7 @@ The facts the decision rests on (from
 | Platform backend | CoreAudio / AudioToolbox, VideoToolbox codec | AAudio / AudioRecord, MediaCodec codec |
 | Build | Xcode project or CMake with the iOS toolchain; a preset | NDK toolchain file; a preset |
 | CI | macOS runner (GitHub-hosted is available) | NDK on the Linux runner |
-| Packaging | XCFramework / CocoaPods/SPM | AAR / prefab |
-| The gap the engine already has | device module is a plugin seam (`device`), so the backend is where the work is | same, plus filling the MediaCodec stub |
+| Packaging | XCFramework / CocoaPods/SPM | AAR / prefab || The gap the engine already has | device module is a plugin seam (`device`), so the backend is where the work is | same, plus filling the MediaCodec stub |
 
 **Platform constraint:** iOS builds require a macOS host with Xcode, so it
 cannot be compiled on this Windows machine.  It was therefore verified on a
@@ -172,4 +171,11 @@ OHOS is **not** an item here.  It has its own plan
       `ios-arm64 / simulator cross-compile` leg builds it on a `macos-14`
       runner, and the iOS audio path is the AVAudioSession + RemoteIO
       backend compiled with OBJCXX against the iOS SDK.
-      Still open: real devices (signing) and AAR/prefab for Android.
+- [x] The Android AAR is a deliverable (P2.5):
+      `scripts/package_android_aar.ps1` produces `NimRTC.aar` with a Prefab
+      package (`dev.nimrtc:nimrtc`, module `nimrtc`): one flat merged
+      `libnimrtc.a` (506 members from the 57 installed archives, 0 symbols
+      lost, stripped from 153 MB to 15 MB) plus the 361 public headers, so
+      an AGP consumer with `buildFeatures { prefab true }` links the whole
+      engine closure from one dependency.  Still open: real devices
+      (signing) and publishing the AAR to Maven.

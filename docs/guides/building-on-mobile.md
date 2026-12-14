@@ -7,12 +7,14 @@
 > **Status**: both legs build, link, and run.  iOS ships as an
 > `XCFramework` that a consumer links **on its own** — one archive per
 > slice, headers inside the bundle, every transitive module and vendored
-> dependency merged in.  Android as a static library you link into your
-> own `arm64-v8a` native code.  On iOS the audio path is the
+> dependency merged in.  Android ships as an **AAR with a Prefab package**
+> (`dev.nimrtc:nimrtc`), consumed by the Android Gradle Plugin with
+> `buildFeatures { prefab true }`; the AAR carries one merged `libnimrtc.a`
+> plus the 361 public headers.  On iOS the audio path is the
 > `AVAudioSession` + RemoteIO backend (not PortAudio), and the XCFramework
 > is consumable through `Package.swift` (SPM) or `NimRTC.podspec`
-> (CocoaPods).  AAR/prefab packaging for Android is not part of this tree
-> yet.
+> (CocoaPods).  On Android the audio path is AAudio and the H.264 codec is
+> MediaCodec.
 >
 > The reasoning behind every platform guard below is in
 > [the mobile-platform plan](../plan/mobile-platform.md),
@@ -27,7 +29,7 @@
 | Platform | Artefact | What is inside |
 |---|---|---|
 | iOS | `NimRTC.xcframework` | two slices, `ios-arm64` (device) + `ios-arm64-simulator`; each holds **one merged `libnimrtc.a`** plus a `Headers/` tree |
-| Android | `libnimrtc_engine.a` and friends | `arm64-v8a`, link with the NDK toolchain |
+| Android | `NimRTC.aar` (Prefab `dev.nimrtc:nimrtc`) | `arm64-v8a`; one merged `libnimrtc.a` plus the 361 public headers, consumed with `buildFeatures { prefab true }` |
 
 Both are **static**.  There is no shared object to install, and no dynamic
 dependency beyond the platform frameworks.
@@ -239,10 +241,88 @@ device for the simulator and fails if either stops compiling.
 
 ### 3.1 Host requirements
 
-The Android NDK (`ANDROID_NDK_HOME`), CMake ≥ 3.20, Ninja.  No JDK and no
-Gradle are needed to *build and test the engine* — only to package an APK.
+The Android NDK (`ANDROID_NDK_HOME`), CMake ≥ 3.20, Ninja, and PowerShell 5+
+(the packaging script is PowerShell).  No JDK and no Gradle are needed to
+*package* the AAR — the Prefab metadata is written by the script and
+`classes.jar` is an empty stub.
 
-### 3.2 Configure
+### 3.2 The one command
+
+```powershell
+scripts/package_android_aar.ps1
+```
+
+It does: configure → build → **`cmake --install`** with `NIMRTC_INSTALL=ON`
+→ extract every archive member and re-add them to one flat `libnimrtc.a` →
+symbol-union check → strip → probe link → zip the AAR.
+
+Useful flags:
+
+| Flag | Effect |
+|---|---|
+| `-NoBuild` | package an existing `build/android-aar/install` tree |
+| `-SkipVerify` | skip the probe link (explicit; off by default) |
+| `-Output PATH` | where the `.aar` lands (default `build/NimRTC.aar`) |
+| `-Stage PATH` | where the build/install/prefab trees live |
+
+### 3.3 What the AAR contains
+
+```
+NimRTC.aar
+├── AndroidManifest.xml          package="dev.nimrtc.nimrtc", minSdk 26
+├── classes.jar                  empty stub (no Java code)
+├── R.txt                        empty (no resources)
+└── prefab/
+    ├── prefab.json              schema_version 2, name "nimrtc", version "1.4.0"
+    └── modules/nimrtc/
+        ├── module.json          library_name "nimrtc"
+        ├── include/             the 361 public headers
+        └── libs/android.arm64-v8a/
+            ├── abi.json         abi/api/ndk/stl/static
+            └── libnimrtc.a      ONE flat merged archive (506 members)
+```
+
+### 3.4 Consuming it with the Android Gradle Plugin
+
+Enable Prefab in the consuming module and add the AAR as a dependency:
+
+```kotlin
+android {
+    buildFeatures { prefab = true }
+}
+dependencies {
+    implementation(files("libs/NimRTC.aar"))
+}
+```
+
+In CMake the package is then available by name:
+
+```cmake
+find_package(nimrtc REQUIRED CONFIG)
+target_link_libraries(app PRIVATE nimrtc::nimrtc)
+```
+
+The modules reference four platform libraries, so the app's link line
+needs them too (NDK import libs, not third-party deps):
+
+```cmake
+target_link_libraries(app PRIVATE
+    nimrtc::nimrtc aaudio mediandk log android)
+```
+
+`aaudio` is the audio HAL, `mediandk` is MediaCodec (H.264), `log` is the
+logger, and `android` is the base NDK library.  The runtime is `c++_shared`
+(the `abi.json` says so), so the app must ship the NDK's `libc++_shared.so`
+(AGP does that automatically when the module uses `c++_shared`).
+
+> **Why one merged archive.**  A Prefab module is a single library.
+> Handing a consumer 57 archives would also hand them the link *order*,
+> which lives in `cmake/NimRTCConfig.cmake.in`.  The script extracts every
+> member and re-adds it to one archive; the symbol-union check proves no
+> definition was lost (10944 = 10944, 0 lost), and the probe link proves
+> the merged archive links **alone**.
+
+### 3.5 Configure and build by hand
 
 ```sh
 export ANDROID_NDK_HOME=$HOME/Library/Android/sdk/ndk/27.0.12077973
@@ -252,21 +332,24 @@ cmake -B build-android -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DNIMRTC_BUILD_TESTS=OFF -DNIMRTC_BUILD_EXAMPLES=OFF \
   -DNIMRTC_MODULE_WEB_TRANSPORT=OFF \
-  -DNIMRTC_VENDORED_WEBRTC_APM=OFF
+  -DNIMRTC_VENDORED_WEBRTC_APM=OFF \
+  -DCAN_COMPILE_SME=FALSE
 cmake --build build-android -j
 ```
 
 `NIMRTC_MODULE_WEB_TRANSPORT=OFF` is required: the msquic-backed seam has
-no Android platform layer in this tree.
+no Android platform layer in this tree.  `CAN_COMPILE_SME=FALSE` is
+required too: the NDK clang cannot assemble libyuv's SME kernels
+(`unknown register name 'za'`).
 
-### 3.3 Run it
+### 3.6 Run it
 
 A plain native executable is enough to prove the engine works — it does
 not need to be an APK:
 
 ```sh
-adb push build-android/android_smoke /data/local/tmp/nimrtc/
-adb shell "cd /data/local/tmp/nimrtc && ./android_smoke"
+adb push build-android/nimrtc_consumer /data/local/tmp/nimrtc/
+adb shell "cd /data/local/tmp/nimrtc && ./nimrtc_consumer"
 ```
 
 For a check that exercises MediaCodec / AAudio, run inside an Activity:
@@ -277,8 +360,11 @@ What to expect on an emulator:
 
 - the **encoder** opens (`mediacodec_h264`, hardware);
 - the **decoder** may fail with
-  `AMediaCodec_configure(decode) = -10000` — the emulator has no decoder
-  instance.  That is an emulator limitation, not a portable-code defect;
+  `AMediaCodec_configure(decode) = -10000` on an emulator without a decoder
+  instance.  On a real device it works: the decoder needs the geometry in
+  its format (the backend sets it from the negotiated config), and it is
+  verified on a Xiaomi 2410DPN6CC (arm64-v8a / Android 16) with an
+  encode → decode roundtrip inside an app process;
 - the EGL video sink degrades to `headless` (no display server).
 
 ## 4. The runtime check
@@ -303,6 +389,12 @@ the probe that `scripts/package_ios_xcframework.sh` compiles against the
 build-time proof that the artefact is self-contained.  Latest result:
 8/8 checks pass in the iPhone 14 Pro simulator (iOS 16.0), `open()`
 returning `0x0000` and `create_offer()` producing 1424 bytes of SDP.
+
+The **Android AAR** gets the same treatment: `scripts/package_android_aar.ps1`
+links a probe (`-shared -Wl,--no-undefined`) against the merged archive
+alone plus the four platform libraries, and fails if any symbol is
+undefined.  A consumer that includes only the Prefab headers and links
+only `libnimrtc.a` therefore compiles and links by construction.
 
 ## 5. Three gotchas that cost a run each
 

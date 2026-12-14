@@ -1,0 +1,50 @@
+<!doctype html>
+<!--
+  tests/wasm/shell.html -- the minimal HTML shell for the browser smoke.
+
+  Emscripten's default shell prints to a textarea and keeps the process
+  alive; this one collects every stdout/stderr line, and when the wasm
+  exits it POSTs the collected text plus a final marker line
+
+      EXIT_CODE=<code>
+
+  back to /result on the serving host.  browser_smoke.mjs waits for that
+  POST and turns the marker into its own exit code, which is what makes a
+  headless run deterministic: the wasm starts from an async script, so a
+  --dump-dom snapshot can happen before it has run a single line.
+
+  The certificate paths are passed through Module.arguments exactly as the
+  Node run passes them on the command line (the wasm build preloads them
+  at /certs).  {{{ SCRIPT }}} is the placeholder Emscripten replaces with
+  the generated loader <script> tag.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>nimrtc wasm smoke</title>
+  </head>
+  <body>
+    <pre id="output"></pre>
+    <script>
+      var output = document.getElementById('output');
+      var lines = [];
+      function append(text) {
+        lines.push(text);
+        output.textContent += text + '\n';
+      }
+      // POST the collected output back to the driver.  keepalive lets the
+      // request outlive the page (the run ends with the runtime exiting).
+      function report(code) {
+        var body = lines.join('\n') + '\nEXIT_CODE=' + code + '\n';
+        fetch('/result', { method: 'POST', body: body, keepalive: true });
+      }
+      var Module = {
+        arguments: ['/certs/server-ecc.pem', '/certs/ecc-key.pem'],
+        print: append,
+        printErr: append,
+        onExit: report
+      };
+    </script>
+    {{{ SCRIPT }}}
+  </body>
+</html>

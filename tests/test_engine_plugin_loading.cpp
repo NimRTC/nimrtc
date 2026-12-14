@@ -559,8 +559,17 @@ TEST_F(EnginePluginLoading, slice75_idempotent_register_does_not_duplicate) {
     // so "stub" is now the *only* SCTP backend that exists.
     // The SCTP slot therefore holds
     // exactly 1 entry, and re-registration must NOT duplicate it.
+    //
+    // DTLS depends on the build: wolfSSL is always registered, and the
+    // GmSSL backend adds "gmssl" when compiled in (ADR-013).
+#if defined(NIMRTC_HAS_DTLS_GMSSL)
+    EXPECT_EQ(PluginRegistry::instance().list_dtls_sessions().size(), 2u)
+        << "Slice 8: DTLS slot duplicated after repeated registration "
+           "(wolfssl + gmssl expected when the GmSSL backend is enabled)";
+#else
     EXPECT_EQ(PluginRegistry::instance().list_dtls_sessions().size(), 1u)
         << "Slice 8: DTLS slot duplicated after repeated registration";
+#endif
     EXPECT_EQ(PluginRegistry::instance().list_sctp_sockets().size(), 1u)
         << "v1.2.0 (E7): SCTP slot must hold ONLY the Slice 5 stub (1 entry); "
            "the usrsctp backend was deleted, so nothing else may register "
@@ -1067,12 +1076,24 @@ TEST_F(EnginePluginLoading,
            "return a non-null factory (the msquic factory is "
            "auto-registered at the beta.1 cut)";
 
-    // The Slice 8 / v0.10.2 typed-slot count is unchanged
-    // (DTLS=1, SCTP=1, raw_udp=1, transport_stack=3,
-    // web_transport=1 with the beta.1 msquic entry).  Pinning
-    // the count prevents accidental over- or under-registration
+    // The Slice 8 / v0.10.2 typed-slot counts (SCTP=1, raw_udp=1,
+    // transport_stack=3, web_transport=1 with the beta.1 msquic entry).
+    // Pinning the count prevents accidental over- or under-registration
     // in the PAL Slice 2 table.
+    //
+    // DTLS is the one slot whose size depends on the build: wolfSSL is
+    // always registered, and the GmSSL backend adds a second entry
+    // ("gmssl") only when it is compiled in (ADR-013,
+    // NIMRTC_ENABLE_DTLS_GMSSL=ON).  Asserting a bare 1 here made this
+    // test fail on every GmSSL-enabled build, so the expectation follows
+    // the same define the dtls module uses.
+#if defined(NIMRTC_HAS_DTLS_GMSSL)
+    EXPECT_EQ(PluginRegistry::instance().list_dtls_sessions().size(), 2u)
+        << "ADR-013: the DTLS slot holds wolfssl + gmssl when the GmSSL "
+           "backend is enabled";
+#else
     EXPECT_EQ(PluginRegistry::instance().list_dtls_sessions().size(), 1u);
+#endif
     EXPECT_EQ(PluginRegistry::instance().list_sctp_sockets().size(), 1u);
     EXPECT_EQ(PluginRegistry::instance().list_raw_udp_datagrams().size(), 1u);
     EXPECT_EQ(PluginRegistry::instance().list_transport_stacks().size(), 3u)

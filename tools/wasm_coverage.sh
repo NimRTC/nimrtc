@@ -39,12 +39,12 @@ fi
 
 COV_DIR="$BUILD_DIR/coverage"
 mkdir -p "$COV_DIR"
-rm -f "$COV_DIR"/*.profraw
 
 # NIMRTC_COV_DIR is what coverage_pre.js mounts inside the wasm FS.
 export NIMRTC_COV_DIR="$(cd "$COV_DIR" && pwd)"
 
 if [ "$RUN" = 1 ]; then
+    rm -f "$COV_DIR"/*.profraw
     ctest --test-dir "$BUILD_DIR" -R "wasm_test_" --output-on-failure
 fi
 

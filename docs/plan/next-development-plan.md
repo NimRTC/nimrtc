@@ -75,6 +75,9 @@ CI 多腿红（run 49299981648 等）：`android-arm64/ndk`、`ios-arm64`（1s �
 
 这些项代码已在树内，缺的是外部条件（硬件/真机）。按「谁能解」排序：
 
+> P1-6 已完成（2026-12-16）：`wasm32` 腿现在配置 `NIMRTC_WT_E2E_SERVER`（指向同一棵树里原生构建的 `demo-wtserver`），
+> `wasm_wt_client_e2e` 由 ctest 注册并作为门禁运行。原先的隐患是「测试不存在就不会失败」，现在测试存在且必须通过。
+
 | # | 项 | 需要什么 | 验收 |
 |---|---|---|---|
 | P1-1 | **X-9**：VA-API / QSV HEVC 硬件往返 | Intel/AMD GPU 的原生 Linux 机（WSL2 无 `/dev/dri`，N 卡无 VA-API 编码入口） | `vainfo` 显示 `VAProfileHEVCMain : VAEntrypointEncSlice` 且 B10a 往返 PASS，记录归档；在此之前**不得宣称已测** |

@@ -1,13 +1,13 @@
 # NimRTC
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v1.4.1-green.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.4.2-green.svg)](CHANGELOG.md)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
 [![Platforms](https://img.shields.io/badge/platforms-Win%20%7C%20Linux%20%7C%20macOS%20%7C%20aarch64-lightgrey.svg)](#平台支持)
 [![CI](https://img.shields.io/badge/CI-4--platform%20matrix-brightgreen.svg)](#构建--ci)
 [![DCO](https://img.shields.io/badge/contrib-DCO--required-blue.svg)](CONTRIBUTING.md)
 
-> **最新发布版**：v1.4.1 稳定版 —— `v1.4.0` 之后 1.4.x 线的第一个发布，承接打 tag 之后的功能波次（VP9 SVC 发送、SM4-GCM SRTP 端到端、headless Chrome 直连互通），其下是把整个 `v1`…`v6` 计划范围落到一条发布线上的版本（`NIMRTC_API_VERSION` = 10401，`NIMRTC_API_VERSION_PRE_RELEASE` = `""`）。十六项计划内容全部签核并合并；Gate A、B、C 均已关闭（Gate B 第 3 项双机实跑于 2026-12-09 17:15 关闭，见 `docs/evidence/gate-b-item3-sdk-sample-two-machine-run-2026-12-09.md`）。annotated 且经 SSH 签名的 `v1.4.0` 标签于 2026-12-09 在 `9c4a6dff` 切出；GitHub Release 发布待 CI soak 窗口完成（见 `docs/plan/release-status-v1.4.md`）。发布的 `.sha256` 副本在切版当时即与 `sha256sum -c` 兼容，并由 `tools/check_sha256_sidecars.py` 把关；发布页面带每个 bundle 的 SHA-256 / 大小表。
+> **最新发布版**：v1.4.2 稳定版 —— 1.4.x 线上的 PATCH 发布，收口 `v1.4.1` 以来累积的移动端（Android AAudio + MediaCodec、iOS AVAudioSession + XCFramework）、OpenHarmony（OHAudio）、wasm32（浏览器 WebTransport）与硬件 HEVC（oneVPL / VA-API / AMF）工作（`NIMRTC_API_VERSION` = 10402，`NIMRTC_API_VERSION_PRE_RELEASE` = `""`）。`v1.4` 计划的十六项内容全部签核并合并；Gate A、B、C 均已关闭（Gate B 第 3 项双机实跑于 2026-12-09 17:15 关闭，见 `docs/evidence/gate-b-item3-sdk-sample-two-machine-run-2026-12-09.md`）。annotated 且经 SSH 签名的 `v1.4.0` 标签于 2026-12-09 在 `9c4a6dff` 切出；`v1.4.1` 于 2026-12-11、`v1.4.2` 于 2026-12-15 相继发布（见 `docs/plan/release-status-v1.4.md`）。发布的 `.sha256` 副本在切版当时即与 `sha256sum -c` 兼容，并由 `tools/check_sha256_sidecars.py` 把关；发布页面带每个 bundle 的 SHA-256 / 大小表。
 >
 > **上一个发布版 `v1.3.0`**：v1.3.0 稳定版 —— 收尾 `v1.3` 计划的发布：**Track Q**（Q1–Q7）全部完成。
 > 本次发布的主张是 `v1.2.0` 明确不声称的那条轴：**在恶劣网络下优雅降级**。

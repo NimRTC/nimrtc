@@ -92,7 +92,18 @@ constexpr RegistrarFn kDefaultRegistrars[] = {
     &nimrtc::audio_rx::register_default_plugins,
 #endif
     &nimrtc::bwe::register_default_plugins,
+    // The DataChannel module is optional like every other module, and it
+    // is the ONE entry in this table that historically had no guard.
+    // The omission only showed up on a link line that does not name
+    // `nimrtc_datachannel` -- an engine-only consumer, which is exactly
+    // what the iOS / Android static-library slices are.  The engine's
+    // CMake deliberately does not link the module (a host opts into
+    // DataChannel support), so the guard has to match: without it the
+    // table references a registrar that the archive set does not
+    // provide, and `register_all_default_plugins()` fails to link.
+#ifdef NIMRTC_HAS_DATACHANNEL
     &nimrtc::datachannel::register_default_plugins,
+#endif
 #ifdef NIMRTC_HAS_H264
     &nimrtc::h264::register_default_plugins,
 #endif
@@ -231,7 +242,12 @@ constexpr RegistrarFn kDefaultRegistrars[] = {
     // seams above so `register_all_default_plugins()` covers the full
     // transport stack. The web_transport module links nimrtc::vendor::msquic
     // so callers that don't need WebTransport don't need to link it.
+    // v1.4.x Track C (C7): cross builds (Android / wasm) switch the
+    // module off, so the entry is guarded by the same define the
+    // module's CMake target sets.
+#ifdef NIMRTC_HAS_WEB_TRANSPORT
     &nimrtc::web_transport::register_default_plugins,
+#endif
 };
 
 // ---------------------------------------------------------------------------

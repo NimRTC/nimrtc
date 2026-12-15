@@ -25,6 +25,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_raw_udp_arq test_raw_udp_arq.cpp)
 set_target_properties(test_raw_udp_arq PROPERTIES
     VS_LINK_LIBRARY_DEPENDENCIES TRUE)
@@ -39,7 +42,7 @@ target_link_libraries(test_raw_udp_arq PRIVATE
     GTest::gtest)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_raw_udp_arq
+    nimrtc_gtest_discover_tests(test_raw_udp_arq
         PROPERTIES TIMEOUT 180      # 100 Hz loopback, skeleton known slow
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -64,7 +67,7 @@ target_link_libraries(test_raw_udp_real_loopback PRIVATE
     GTest::gtest)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_raw_udp_real_loopback
+    nimrtc_gtest_discover_tests(test_raw_udp_real_loopback
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 15)
 endif()

@@ -16,6 +16,9 @@
 # concrete adapter (bwe), not just between two header-only libraries.
 # =============================================================================
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_bwe_plugin_seam.cpp
     DEPS nimrtc::plugins nimrtc::bwe)
 

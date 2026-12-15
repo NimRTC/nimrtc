@@ -9,5 +9,8 @@
 # by the LAN runbook), because locking a session interrupts whatever
 # is running in it.
 # =============================================================================
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_session_guard.cpp
     DEPS nimrtc::rd_session)

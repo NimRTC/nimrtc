@@ -28,6 +28,9 @@ endif()
 # platform, carries a defined priority, and reports `available() == false`
 # **with a reason** on a host that cannot use it.
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_av1_hw_backends test_hw_backends.cpp)
 
 set_target_properties(test_av1_hw_backends PROPERTIES
@@ -49,7 +52,7 @@ add_test(NAME modules_av1_tests_test_hw_backends
 set_tests_properties(modules_av1_tests_test_hw_backends PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_av1_hw_backends
+    nimrtc_gtest_discover_tests(test_av1_hw_backends
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -83,7 +86,7 @@ if(NIMRTC_PLUGINS_DAV1D AND NIMRTC_VENDORED_DAV1D AND
     set_tests_properties(modules_av1_tests_test_dav1d_software PROPERTIES TIMEOUT 60)
 
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(test_dav1d_software
+        nimrtc_gtest_discover_tests(test_dav1d_software
             PROPERTIES TIMEOUT 60
             DISCOVERY_TIMEOUT 10)
     endif()
@@ -129,7 +132,7 @@ set_tests_properties(modules_av1_tests_test_svt_av1_roundtrip
     PROPERTIES TIMEOUT 120)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_svt_av1_roundtrip
+    nimrtc_gtest_discover_tests(test_svt_av1_roundtrip
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 10)
 endif()

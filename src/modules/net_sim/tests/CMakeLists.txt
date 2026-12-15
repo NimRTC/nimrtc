@@ -17,6 +17,9 @@
 # The relay test binds loopback sockets, so it runs on every platform
 # the project supports.
 # =============================================================================
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_net_sim_impairment.cpp
     DEPS nimrtc::net_sim)
 

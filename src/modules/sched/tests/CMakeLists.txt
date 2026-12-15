@@ -33,6 +33,9 @@ nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_scheduler_flow_control.cpp
 # It therefore does not use GoogleTest; it is a plain main() that returns
 # non-zero on the first failed check.
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_sched_c_abi ${CMAKE_CURRENT_SOURCE_DIR}/test_sched_c_abi.c)
 target_link_libraries(test_sched_c_abi PRIVATE nimrtc::sched)
 target_include_directories(test_sched_c_abi PRIVATE

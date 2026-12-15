@@ -32,6 +32,66 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after v1.4.1.
 
+### Added
+
+- **A real oneVPL / Quick Sync H.265 encoder (Windows and Linux).**
+  `src/modules/h265/src/qsv_h265_encoder.cpp` replaces the empty seam with
+  a `plugins::IVideoEncoder` implementation: a oneVPL dispatcher session
+  (hardware implementation preferred), `MFX_CODEC_HEVC` with
+  `MFX_PROFILE_HEVC_MAIN` and CBR rate control, NV12 surface staging of
+  I420 input, and conversion of the driver's length-prefixed NAL units to
+  Annex B.  The keyframe verdict is read from the NAL types (IRAP) rather
+  than the driver's frame-type hint, `force_keyframe()` forces an IDR on
+  the next frame, and `update_config()` applies a bitrate change through
+  `MFXVideoENCODE_Reset` (a geometry change reports `kErrUnsupported`).
+  Compile-verified against libvpl 2022.1 headers with `-Wall -Wextra`; the
+  hardware round trip is deferred with the VA-API one (X-9).
+
+- **A real AMD AMF H.265 / HEVC encoder for Windows.**
+  `src/modules/h265/src/amf_h265_encoder.cpp` implements the Windows AMD
+  hardware leg of the HEVC backend table (plan item B5) against the
+  `AMFVideoEncoderHW_HEVC` component: the AMF runtime is loaded from
+  `amfrt64.dll`, a CBR low-latency session is configured, I420 is staged
+  into a host NV12 surface, and the Annex B output is classified by NAL
+  type (VPS / SPS / PPS and IRAP 16..21) rather than the driver's frame
+  type hint.  When the picture omits the parameter sets on an IRAP, the
+  separate `HevcExtraData` buffer is prepended.  `force_keyframe()`
+  forces an IDR on the next frame, and `update_config()` applies bitrate /
+  frame rate / GOP in place (a geometry change reports `kErrUnsupported`).
+  Compile-verified against the AMF headers with MSVC `/W4`; the hardware
+  round trip needs an AMD VCN GPU and is deferred with the VA-API one
+  (X-9).
+
+- **A real VA-API H.265 / HEVC encoder for Linux.**
+  `src/modules/h265/src/vaapi_h265_encoder.cpp` implements the Linux
+  Intel/AMD hardware leg of the HEVC backend table (plan item B5) against
+  `VAProfileHEVCMain` / `VAEntrypointEncSlice`: an NV12 surface pool,
+  `VAEncSequenceParameterBufferHEVC` /
+  `VAEncPictureParameterBufferHEVC` / `VAEncSliceParameterBufferHEVC` per
+  access unit, CPU staging of I420 into the surface, and Annex B output
+  read back from the coded buffer.  The VPS / SPS / PPS are cached from
+  the driver's first keyframe and re-prepended to every later IDR so an
+  IRAP picture is always self-contained.  `force_keyframe()` forces the
+  next picture to be an IDR, and `update_config()` applies bitrate / frame
+  rate in place (a geometry change reports `kErrUnsupported` and needs a
+  session restart).  The source compiles on every platform: off Linux, or
+  when `NimRTHwPlugins.cmake` does not find libva, it carries a probe that
+  returns `false` with an explicit reason rather than a link error.
+
+- **A browser WebTransport backend for wasm32 (datagrams and streams).**
+  ICE cannot connect in a browser (no raw UDP socket), but the browser's
+  JavaScript `WebTransport` object is a QUIC stack.  The new
+  `nimrtc::web_transport_browser` target adapts it to the existing
+  `IWebTransportSession` seam: `WebTransportBrowserSession` connects to a
+  URL, sends connection-level datagrams, and delivers inbound ones on
+  `pump()` from the engine tick, through an `EM_JS` bridge.  The
+  bidirectional and unidirectional stream openers are wired too: each
+  stream has a JS writer task (send queue, FIN, abort) and reader task
+  (inbound queue, peer FIN), drained by the same `pump()`.  The target
+  links core + plugins only (not msquic), so it builds in the wasm
+  configuration where the msquic module is switched off.  Off the web the
+  session reports `kFailed` honestly.
+
 ### Fixed
 
 - **The `hardware.yml` checkout no longer recurses into submodules.**
@@ -4394,7 +4454,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
   - `src/modules/nvcodec/src/hevc_pts.{hpp,cpp}` is a new private helper
     that parses `profile_tier_level` and the SPS geometry fields
-    (ITU-T H.265 搂7.3.3, 搂7.3.2.2.1) **independently of the driver**, and
+    (ITU-T H.265 §7.3.3, §7.3.2.2.1) **independently of the driver**, and
     summarises an Annex-B access unit into `plugins::HevcPtsSummary`:
     the visible size, FNV-1a hashes of the **VPS / SPS / PPS** RBSPs, and the
     profile idc with its compatibility flags.  The summary is what lets a
@@ -4403,10 +4463,10 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   - `IVideoEncoder::last_hevc_pts()` / `IVideoDecoder::last_hevc_pts()`
     expose the summary of the last keyframe each seam handled.
   - `HwPtsSwitch.GeometryChangeDecodesOnTheSameNvdecSession` holds one
-    NVDEC instance created for 320脳240, switches the sender to 640脳480
+    NVDEC instance created for 320×240, switches the sender to 640×480
     (NVENC re-initialises and emits an IRAP with inline VPS / SPS / PPS),
     and asserts the **first** decode call after the switch returns `kOk`
-    with a 640脳480 picture, the decoder's SPS hash equal to the
+    with a 640×480 picture, the decoder's SPS hash equal to the
     encoder's, and the receiver's key-frame-request counter still at
     zero — i.e. no PLI on the wire.
   -   `HwPtsSwitch.ParameterSetChangeAtTheSameGeometryIsNoticed` covers
@@ -4415,7 +4475,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
   The private parser reads `general_reserved_zero_44bits` (a 44-bit
   field, longer than any machine word) without truncation, skips the
-  sub-layer ordering-info block with the 搂7.3.3 rule that
+  sub-layer ordering-info block with the §7.3.3 rule that
   `maxNumSubLayersMinus1 > 0` is followed by `8 - maxNumSubLayersMinus1`
   `reserved_zero_2bits` words, and decodes `ue(v)` as
   `(1 << leading) - 1 + suffix`.  Each of those is a place a hand-rolled
@@ -5116,7 +5176,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   receiver's declared framing, not re-framed unconditionally.**
   `ReceiverConfig::h264_annex_b` now decides the single-NAL path: with
   the flag **off** (the default) the packet is handed to the decoder
-  byte for byte, which is the RFC 6184 搂5.1 shape — a bare NAL unit
+  byte for byte, which is the RFC 6184 §5.1 shape — a bare NAL unit
   arrives as `NaluFormat::kRaw`.  With the flag **on**, a bare unit gets
   an Annex-B start code and a unit that already carries one is forwarded
   as-is, so a frame assembled from a bare SPS + PPS + slice is still a

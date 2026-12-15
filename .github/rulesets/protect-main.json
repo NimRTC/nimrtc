@@ -185,11 +185,58 @@
           },
           {
             "context": "linux-turn / reference TURN server"
+          },
+          {
+            "context": "android-arm64 / ndk"
+          },
+          {
+            "context": "ohos-arm64 / cross-compile"
+          },
+          {
+            "context": "ios-arm64 / simulator cross-compile"
+          },
+          {
+            "context": "wasm32 / emscripten"
           }
         ],
         "_comment": [
-          "The fifteen checks the CI matrix produces on `main` and on",
+          "The nineteen checks the CI matrix produces on `main` and on",
           "every pull request into `main`.",
+          "",
+          "`ohos-arm64 / cross-compile` cross-compiles the engine and the",
+          "smoke executable for OpenHarmony aarch64 with the OHOS SDK.  It",
+          "is build-only: running the smoke needs an OHOS device or the",
+          "HarmonyOS Emulator (Windows + hypervisor + a Huawei account),",
+          "which a GitHub-hosted runner cannot provide.  Like the Android",
+          "leg it is required, because a cross toolchain with its own",
+          "sysroot is exactly the configuration that rots silently while",
+          "the desktop legs stay green.",
+          "",
+          "`android-arm64 / ndk` cross-compiles the engine and the",
+          "audio_device module for arm64-v8a with the Android NDK",
+          "(r27c).  It is required like any other leg: a leg that runs",
+          "but does not gate a merge catches nothing, and the Android",
+          "preset is exactly the sort of configuration (a different",
+          "toolchain, a system library linked by name, a vendored",
+          "dependency with its own platform detection) that can rot",
+          "silently while every desktop leg stays green.",
+          "",
+          "`ios-arm64 / simulator cross-compile` cross-compiles the engine",
+          "and the audio_device module for arm64 with the iOS SDK",
+          "(`cmake/toolchains/ios-arm64.cmake`).  It is build-only for the",
+          "same reason the OHOS leg is: running needs a device or a",
+          "simulator a GitHub-hosted macOS runner cannot boot.  Required",
+          "because AVAudioSession / RemoteIO is Objective-C++ behind",
+          "Apple-only frameworks -- code no desktop leg ever compiles.",
+          "",
+          "`wasm32 / emscripten` builds the engine and the runtime smoke",
+          "for WebAssembly and runs the smoke under Node.  Required for",
+          "the same reason the Android leg is: the wasm toolchain has its",
+          "own sysroot, its own socket layer and its own platform",
+          "detection, so it rots silently while every native leg stays",
+          "green.  The smoke's ICE loopback check skips under Node (no UDP",
+          "sockets), but the DTLS handshake and the SRTP key export run",
+          "for real.",
           "",
           "Strict mode is on: the pull request head has to be up to date",
           "with the base, or a PR can merge on the checks of a commit",

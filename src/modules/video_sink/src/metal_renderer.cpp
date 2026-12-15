@@ -47,13 +47,29 @@
 
 #if defined(__APPLE__)
     #import <AVFoundation/AVFoundation.h>
-    #import <AppKit/AppKit.h>
     #import <CoreMedia/CoreMedia.h>
     #import <CoreVideo/CoreVideo.h>
     #import <Foundation/Foundation.h>
     #import <Metal/Metal.h>
     #import <QuartzCore/CAMetalLayer.h>
     #import <QuartzCore/QuartzCore.h>
+    // The host surface is an `NSView*` on macOS and a `UIView*` on iOS.
+    // Everything the renderer actually touches on the view
+    // (`-layer`, `-setLayer:`) is `CALayer` API shared by both UI
+    // frameworks, so only the view *type* has to be swapped.
+    //
+    // The self-created preview window (`create_viewport_window`) stays a
+    // macOS-only convenience: on iOS the application owns its scene and
+    // the engine never creates a `UIWindow` of its own.
+    #if TARGET_OS_IPHONE
+        #import <UIKit/UIKit.h>
+        using NimView   = UIView;
+        using NimWindow = UIWindow;
+    #else
+        #import <AppKit/AppKit.h>
+        using NimView   = NSView;
+        using NimWindow = NSWindow;
+    #endif
 #endif
 
 namespace nimrtc::video_sink {
@@ -189,11 +205,12 @@ struct MetalRenderer::Impl {
     std::uint32_t target_w_ = 0;
     std::uint32_t target_h_ = 0;
 
-    /** The `NSWindow` the renderer created for itself when the host
+    /** The `NimWindow` the renderer created for itself when the host
      *  supplied no `native_window` (v1-video-render-engine D2).  Owned —
      *  released in `destroy_metal_objects()`; nil when the host window is
-     *  used instead. */
-    NSWindow* self_window_ = nil;
+     *  used, when the preview was not requested, or on iOS (the engine
+     *  never creates a window there). */
+    NimWindow* self_window_ = nil;
 #endif
 
     /** The presentation cadence, in frames per second. */
@@ -216,10 +233,11 @@ struct MetalRenderer::Impl {
     /** Create the Metal device, the queue and the display surface. */
     bool create_metal_objects();
 
-    /** Create the renderer's own `NSWindow` + `CAMetalLayer` (used when
+    /** Create the renderer's own viewport window + `CAMetalLayer` (used when
      *  the host supplied no `native_window`).  Returns false when no
-     *  window can be created — the caller then falls back to the
-     *  offscreen target.
+     *  surface can be created — the caller then falls back to the
+     *  offscreen target.  macOS only: on iOS this always returns false
+     *  and the host's `UIView` is the only possible surface.
      *
      *  Returns false *without* creating anything unless
      *  `cfg_.create_viewport_window` is set: the viewport is opt-in. */
@@ -319,13 +337,22 @@ bool MetalRenderer::Impl::create_metal_objects() {
         (cfg_.native_window != nullptr || create_self_window());
 
     if (want_surface) {
-        // `native_window` is an opaque `void*` that carries the `NSView*`.
-        // Under ARC a `void*` cannot be cast to an Objective-C pointer
-        // directly -- the cast has to be spelled `__bridge`, which says
-        // "this is the same object, but ARC does not manage it".
-        NSView* view = (cfg_.native_window != nullptr)
-            ? (__bridge NSView*)cfg_.native_window
+        // `native_window` is an opaque `void*` that carries the `NimView*`
+        // (`NSView` on macOS, `UIView` on iOS).  Under ARC a `void*` cannot
+        // be cast to an Objective-C pointer directly -- the cast has to be
+        // spelled `__bridge`, which says "this is the same object, but ARC
+        // does not manage it".
+        //
+        // The view is never the self-created window on iOS (there is no
+        // such thing there — `create_self_window()` returns false), so
+        // the `contentView` selector is macOS-only.
+#if TARGET_OS_IPHONE
+        NimView* view = (__bridge NimView*)cfg_.native_window;
+#else
+        NimView* view = (cfg_.native_window != nullptr)
+            ? (__bridge NimView*)cfg_.native_window
             : [self_window_ contentView];
+#endif
         CALayer* layer = [view layer];
 
         if ([layer isKindOfClass:[CAMetalLayer class]]) {
@@ -340,9 +367,27 @@ bool MetalRenderer::Impl::create_metal_objects() {
                 destroy_metal_objects();
                 return false;
             }
+#if TARGET_OS_IPHONE
+            // `UIView`'s layer is read-only and cannot be swapped: the
+            // view becomes a Metal-hosted one by putting the
+            // `CAMetalLayer` *behind* it as the backing layer class.
+            // (`+layerClass` is a class-level hook and cannot be changed
+            // at runtime, so the app's view must already be a
+            // `MTKView`/`CAMetalLayer`-backed view.  When it is not, and
+            // it is not already layer-backed with a Metal layer, the
+            // renderer reports the situation instead of silently
+            // drawing nowhere.)
+            NIMRTC_LOG_ERROR(
+                "metal renderer: the iOS host view is not backed by a "
+                "CAMetalLayer; pass a MTKView (or a view whose layer is "
+                "a CAMetalLayer) as native_window");
+            destroy_metal_objects();
+            return false;
+#else
             [view setWantsLayer:YES];
             [view setLayer:created];
             metal_layer_ = created;
+#endif
         }
 
         const CGRect bounds = [view bounds];
@@ -397,6 +442,16 @@ bool MetalRenderer::Impl::create_self_window() {
         return false;
     }
 
+#if TARGET_OS_IPHONE
+    // iOS has no `NSWindow` equivalent the engine may create: an
+    // application's window belongs to its `UIScene`, and building one
+    // here would either fail or hijack the screen.  The host always
+    // supplies the `UIView` through `native_window` on iOS, so the
+    // "no view" case falls through to the offscreen target.
+    NIMRTC_LOG_INFO("metal renderer: viewport windows are a macOS feature; "
+                    "an iOS host must pass native_window");
+    return false;
+#else
     @autoreleasepool {
         const CGFloat w = cfg_.width  > 0 ? cfg_.width  : 1280.0;
         const CGFloat h = cfg_.height > 0 ? cfg_.height : 720.0;
@@ -435,6 +490,7 @@ bool MetalRenderer::Impl::create_self_window() {
                         << static_cast<int>(h) << ")");
         return true;
     }
+#endif
 }
 
 bool MetalRenderer::Impl::ensure_pipeline() {

@@ -7,6 +7,9 @@
 # these cases run on every platform, including the CI legs that have no
 # display at all.
 # ----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_render_clock.cpp
     DEPS nimrtc::video_sync)
 

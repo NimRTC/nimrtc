@@ -33,6 +33,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_sctp_factory test_sctp_factory.cpp)
 
 set_target_properties(test_sctp_factory PROPERTIES
@@ -74,10 +77,10 @@ target_include_directories(test_sctp_factory PRIVATE
 # NOTE: No top-level add_test() —see modules/audio3a/tests/CMakeLists.txt
 # for the rationale (CMake 4.0 multi-config conditional bug).
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_sctp_factory
+    nimrtc_gtest_discover_tests(test_sctp_factory
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_dcep
+    nimrtc_gtest_discover_tests(test_dcep
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

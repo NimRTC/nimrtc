@@ -408,10 +408,12 @@ struct JitterBuffer::Impl {
     }
 
     Stats stats() const noexcept {
+        // The counters are 64-bit; Stats reports them as std::size_t.
+        // On wasm32 size_t is 32-bit, so narrow explicitly.
         return Stats{
-            .buffered_packets = buffered_packets_,
-            .frames_emitted   = frames_emitted_,
-            .packets_dropped  = packets_dropped_,
+            .buffered_packets = static_cast<std::size_t>(buffered_packets_),
+            .frames_emitted   = static_cast<std::size_t>(frames_emitted_),
+            .packets_dropped  = static_cast<std::size_t>(packets_dropped_),
             .current_delay    = target_delay_,
             .current_jitter   = tracker_.jitter(),
             .buffered_bytes   = buffered_bytes_,

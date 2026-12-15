@@ -1,18 +1,23 @@
-# Wasm browser demo (live placeholder)
+# Wasm browser demo (engine builds; interactive demo pending)
 
-> **Current state:** a static landing page is **live** at
+> **Current state:** the engine **builds for wasm32** with Emscripten
+> (`cmake --preset wasm`), and the wasm test targets run under Node and in
+> headless Chrome (`ctest --test-dir build-wasm`): the registry, engine
+> lifecycle, `std::thread`, a real wolfSSL DTLS handshake with SRTP key
+> export, Opus/SRTP/SDP round trips, the pure-logic module suites, and the
+> engine example all pass. ICE connectivity is skipped there because wasm
+> runtimes have no UDP datagram path (see "ICE on wasm" below). The
+> **interactive** demo (Chrome ↔ NimRTC audio + video with `getUserMedia`)
+> is still to come.
+>
+> The static landing page is **live** at
 > [`https://nimrtc.github.io/nimrtc/wasm/`](https://nimrtc.github.io/nimrtc/wasm/).
 > It hosts an embedded terminal recording of the in-process
-> `examples/loopback-p2p` example — not a runnable browser demo. The
-> **real** NimRTC-in-a-browser experience (Chrome ↔ NimRTC audio + video,
-> with the `transport` profile compiled to `wasm32-unknown-unknown`) has
-> not landed yet and is a longer-term candidate — see "What the page will
-> look like when the wasm build lands" below.
+> `examples/loopback-p2p` example alongside the engine-build status above.
 >
 > This page exists so the v0.11.0 Show HN / v0.12.0 announcement link does
 > not 404, and so visitors who do click through see a credible
-> "this project exists and the engine runs" signal before the wasm build
-> itself lands.
+> "this project exists and the engine runs" signal.
 
 ---
 
@@ -104,29 +109,65 @@ The Pages workflow re-deploys on the next push.
 
 ---
 
-## What the page will look like when the wasm build lands
+## Where the wasm build stands
 
-The wasm build has not landed yet — this directory is still just the static
-page. When it does, this directory will grow:
+The engine **builds for wasm32** today:
+
+```bash
+# With an activated emsdk (emcc/em++ on PATH):
+cmake --preset wasm          # toolchain: cmake/toolchains/wasm32-emscripten.cmake
+cmake --build build-wasm --target nimrtc_wasm_smoke -j 8
+
+# Everything in one shot: the smoke (Node and headless Chrome), the
+# pure-logic module suites, and the engine example.
+ctest --test-dir build-wasm --output-on-failure
+```
+
+`NIMRTC_MODULE_WEB_TRANSPORT` is off for wasm (msquic/quictls have no
+wasm32 platform layer), and the preset adds `-pthread` because the engine
+uses `std::thread` and libjuice has a recv thread.
+
+| target | what it proves |
+|---|---|
+| `nimrtc_wasm_smoke` (Node) | registry, DTLS backend ids, engine lifecycle, `std::thread`, socket-free wolfSSL DTLS handshake with SRTP key export, Opus encode/decode round trip, libsrtp protect/unprotect round trip, SDP munge/parse round trip |
+| `nimrtc_wasm_smoke_browser` (headless Chrome) | the same smoke in the browser runtime, driven by `tests/wasm/browser_smoke.mjs` |
+| `wasm_test_{sdp,rtp,jb,bwe}` | the module unit suites, run under Node by ctest |
+| `wasm-engine-demo` | the engine's public API: two engines exchange SDP offer/answer, stats, threads (`examples/wasm-demo/engine-demo.cpp`) |
+
+Coverage: the `wasm` preset sets `NIMRTC_WASM_COVERAGE`, so the suites are
+instrumented with LLVM source-based coverage; `tools/wasm_coverage.sh`
+(or `.ps1`) merges the profiles and writes `build-wasm/coverage/wasm-lcov.info`.
+
+## ICE on wasm: expected to fail, and why
+
+The ICE loopback check is **skipped by evidence**, not by timeout: on
+wasm no UDP candidate on a real port can be gathered, so the smoke
+reports SKIP, and the engine example reports `ice=failed (no UDP on wasm:
+expected)`.
+
+This is a platform fact, not a NimRTC defect:
+
+- **Browser**: the page has no raw UDP socket API. It offers
+  `RTCPeerConnection` (the browser's own WebRTC stack) and WebTransport
+  (QUIC / HTTP3) only.
+- **Node**: Emscripten's socket layer is WebSocket-backed TCP, so libjuice
+  cannot bind a UDP socket for connectivity checks.
+
+libjuice and ICE need UDP hole punching, which has no equivalent in wasm.
+Connecting a NimRTC engine in a browser would therefore go through
+**WebTransport** (a wasm32 platform layer for the `web_transport` module,
+bridging the JS `WebTransport` API into the engine), and that is a
+separate, larger slice, not a shim that can be dropped in.
+
+## What the interactive demo still needs
 
 ```
 examples/wasm-demo/
-├── README.md
-├── CMakeLists.txt                (wasm32 preset, hidden from default build)
-├── www/                          ← still served at /wasm/
-│   ├── index.html                ← updated landing + a real interactive demo
+├── www/                          ← served at /wasm/
+│   ├── index.html                ← landing page (updated with the build status)
 │   ├── engine.js                 ← JS-side wrapper around the wasm engine
 │   ├── engine.wasm               ← NimRTCEngine compiled to wasm32
 │   └── main.ts                   ← demo logic (~150 LOC, getUserMedia + MediaStream)
-└── ci/
-    └── build-wasm.yml            (Emscripten toolchain, emcmake cmake --preset wasm)
-```
-
-The build target will be:
-
-```bash
-emcmake cmake --preset wasm
-emmake make -C build/wasm nimrtc_wasm
 ```
 
 The browser side will use a real `RTCPeerConnection` on Chrome and a
@@ -137,12 +178,12 @@ libjuice, `IVideoSource` / `IVideoSink` adapter shims for
 fit through. See [`docs/plugin_author_guide.md`](../../docs/plugin_author_guide.md)
 for the plugin contract.
 
-This is **not** on the v1.0–v1.1 roadmap — those tracks are quality,
-packaging, hardening, and the weak-network chain. A real in-browser
-build is a longer-term candidate. If you have prior wasm / emscripten
-experience and want to take it on, open an issue to discuss scope and
-coordinate the wasm DTLS / ICE backend selection early, since both have
-cross-platform CI implications.
+The remaining work is not the engine build but the transport: either a
+`web_transport` platform layer for wasm32 (WebTransport, the path that
+keeps the native-WebRTC-replacement positioning), or bridging the
+browser's `RTCPeerConnection` data channel into the wasm engine (which
+makes the browser, not NimRTC, the transport). There is no "UDP over
+the page" shim to write, because the browser does not expose UDP.
 
 ---
 

@@ -24,6 +24,9 @@
 # plugin backends.
 # =============================================================================
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_engine_device_policy
     test_engine_device_policy.cpp
     )
@@ -79,7 +82,7 @@ nimrtc_copy_wolfssl_certs(test_engine_device_policy)
 # POST_BUILD DLL copy has completed (cmake/NimRTCTest.cmake:130-134).
 nimrtc_copy_msquic_dll(test_engine_device_policy)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_device_policy
+    nimrtc_gtest_discover_tests(test_engine_device_policy
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -139,7 +142,7 @@ set_tests_properties(engine_audio_device_tests PROPERTIES TIMEOUT 60)
 nimrtc_copy_wolfssl_certs(test_engine_audio_device)
 nimrtc_copy_msquic_dll(test_engine_audio_device)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_audio_device
+    nimrtc_gtest_discover_tests(test_engine_audio_device
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -191,7 +194,7 @@ nimrtc_apply_options(test_engine_connectivity LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_connectivity)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_connectivity
+    nimrtc_gtest_discover_tests(test_engine_connectivity
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -236,7 +239,7 @@ nimrtc_apply_options(test_engine_srtp_profile LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_srtp_profile)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_srtp_profile
+    nimrtc_gtest_discover_tests(test_engine_srtp_profile
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -281,7 +284,7 @@ nimrtc_apply_options(test_engine_ice_recovery LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_ice_recovery)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_ice_recovery
+    nimrtc_gtest_discover_tests(test_engine_ice_recovery
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -328,7 +331,7 @@ nimrtc_apply_options(test_engine_turn_credentials LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_turn_credentials)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_turn_credentials
+    nimrtc_gtest_discover_tests(test_engine_turn_credentials
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -377,7 +380,7 @@ nimrtc_apply_options(test_engine_path_change LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_path_change)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_path_change
+    nimrtc_gtest_discover_tests(test_engine_path_change
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)
@@ -427,7 +430,7 @@ nimrtc_apply_options(test_engine_call_state LENIENT)
 
 nimrtc_copy_msquic_dll(test_engine_call_state)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_call_state
+    nimrtc_gtest_discover_tests(test_engine_call_state
         DISCOVERY_MODE PRE_TEST
         PROPERTIES TIMEOUT 60
         DISCOVERY_TIMEOUT 10)

@@ -2,39 +2,53 @@
 """Repair the GBK mojibake in the C++ sources.
 
 A tool opened the UTF-8 sources with a Chinese-codepage decoder (GBK)
-and saved them back.  The damage has two shapes.
+and saved them back.  The damage has one cause and several shapes.
 
-A three-byte UTF-8 sequence whose first two bytes form a valid GBK
-pair became that single GBK character.  The third byte was then paired
-with the byte that followed it; that pair was invalid, so the decoder
-replaced both bytes with one question mark.
+A multi-byte UTF-8 sequence was consumed two bytes at a time by the
+GBK decoder.  The first two bytes of a three-byte sequence are a valid
+GBK pair all by themselves, so they became one Chinese character; the
+third byte was then paired with the byte that followed it.  That pair
+was usually invalid, so the decoder replaced both bytes with one
+question mark -- which is why the space after an em dash disappears:
 
-    "—"  (e2 80 94)  ->  U+9225 + "?"
-    "→"  (e2 86 92)  ->  U+922B + "?"
+    "\u2014 "  (e2 80 94 20)  ->  U+9225 + "?"
 
-The byte that followed the character was a space, and it was consumed
-by the invalid pair, so the space has to come back.  The question mark
-is the marker of the damage and is removed with it.
+When the third byte and the byte after it happen to form a valid GBK
+pair, no question mark is left and the damage is longer:
 
-    "— the"  ->  U+9225 + "?" + "the"  ->  "— the"
+    "\u2192B"  (e2 86 92 42)  ->  U+922B + U+6255
 
-A two-byte UTF-8 sequence that is a valid GBK pair all by itself lost
-nothing but the character.
+A two-byte sequence that is a valid GBK pair all by itself lost
+nothing but the character:
 
-    "§"  (c2 a7)  ->  U+6402
-    "×"  (c3 97)  ->  U+8133
+    "\u00a7"  (c2 a7)  ->  U+6402
+    "\u00d7"  (c3 97)  ->  U+8133
 
 Some files were written back in GBK rather than in UTF-8, so there the
-damage sits at the byte level: the GBK encoding of the mangled
-character followed by the question mark.
+damage sits at the byte level:
 
-    "—"  ->  e2 80 3f  ->  e2 80 94 20
+    "\u2014"  ->  e2 80 3f  ->  e2 80 94 20
 
-The first shape leaves a question mark behind, so it cannot be
-confused with anything else.  The second leaves no trace, and the
-character it leaves behind is a Chinese one -- a file that was Chinese
-to begin with would look exactly the same.  The second shape is
-therefore only repaired in a file that holds no other Chinese.
+Registering the observed shapes one by one is what failed before: the
+table only knew `U+9225 + "?"` and `U+922B + "?"`, so the no-question-
+mark run `U+922B U+6255` and the silent single characters slipped
+through, and a file that held Chinese prose was skipped wholesale by a
+`has_foreign_cjk` guard even though the damage sat right next to
+genuine Chinese.
+
+So the repair does not match shapes -- it reverses the mangling.  A
+run of damaged characters is encoded back to GBK and decoded as UTF-8,
+which is exactly the inverse of what the bad tool did.  The result is
+accepted only if it is plausible: it must start with a typographic
+character and hold nothing but typographic characters and printable
+ASCII.  That keeps genuine Chinese intact -- `\u4e00` encodes to d2 bb,
+which decodes as `\u04bb`, a letter, not a typographic character, so it
+is rejected -- while accepting every shape of the damage, including
+ones nobody has seen yet.
+
+A trailing question mark is the half-eaten third byte: the two bytes it
+swallowed are restored by trying each possible third byte followed by
+the space.
 
 The rules are written with explicit escapes so that this script cannot
 be damaged by the same mistake it repairs.
@@ -44,29 +58,24 @@ Usage:
     python tools/fix_gbk_mojibake.py --self-test
 """
 import argparse
+import os
 import pathlib
 import sys
 
-# Damage that left a question mark behind.  The mark is part of the
-# damage, so these rules are safe to apply anywhere.
-MARKED_FIXES = [
-    ("\u9225?", "\u2014 "),   # em dash and the space it ate
-    ("\u922b?", "\u2192 "),   # rightwards arrow and the space it ate
-]
+# The typographic characters the damage can have produced.  A reversed
+# run must start with one of these (or be one on its own) and hold
+# nothing outside this set and printable ASCII.  It is what tells the
+# damage apart from Chinese prose: a Chinese character reverses to a
+# letter, a damaged symbol reverses to a symbol.
+TYPOGRAPHIC = set("\u2014\u2013\u2022\u2190\u2192\u2194\u00a7\u00d7\u00b1")
 
-# Damage that left no trace: the whole UTF-8 sequence fitted into one
-# GBK character, so only that character changed.  These rules rewrite a
-# Chinese character into a Latin one, which is wrong if the file was
-# Chinese to begin with -- so they only apply to a file that holds no
-# other Chinese text (see repair_bytes).
-SILENT_FIXES = [
-    ("\u6402", "\u00a7"),     # section sign
-    ("\u8133", "\u00d7"),     # multiplication sign
-]
-
-# The Chinese characters the damage itself produces.  Any other
-# Chinese in a file means the file was Chinese to begin with.
-DAMAGED_CJK = {"\u9225", "\u922b", "\u6402", "\u8133"}
+# The single characters that are damaged all by themselves: a two-byte
+# UTF-8 sequence that was a valid GBK pair.  Unlike a longer run they
+# stand alone, so they are matched by value rather than by context.
+SILENT_FIXES = {
+    "\u6402": "\u00a7",     # section sign
+    "\u8133": "\u00d7",     # multiplication sign
+}
 
 # U+FFFD REPLACEMENT CHARACTER.  It is what a decoder produces when it
 # meets a byte sequence it cannot make sense of, so its presence in a
@@ -74,40 +83,14 @@ DAMAGED_CJK = {"\u9225", "\u922b", "\u6402", "\u8133"}
 # bytes.  It is never legitimate in this tree's sources: they are UTF-8,
 # and a UTF-8 file that decodes cleanly cannot contain one.
 #
-# Two shapes of damage produce it, and only one of them is repairable.
-#
-# **Repairable: U+FFFD followed by "?"**  This is the same damage as
-# the `U+9225 + "?"` shape above, but one step further along: a
-# decoder that produced U+FFFD (rather than a mangled CJK character)
-# and then wrote the file back encoded the *whole* damaged sequence as
-# U+FFFD, followed by the question mark that the invalid pair left
-# behind.  The intended character is an em dash or an arrow -- the two
-# shapes this tool already knows -- so the pair is restored here too.
+# **Repairable: U+FFFD followed by "?"**  The pair is the em dash or
+# the arrow with the space it ate, and is restored like the shapes
+# above.
 #
 # **Not repairable: U+FFFD standing alone or next to a CJK character.**
 # A multi-byte character was cut in half and the missing half is gone.
 # Nothing can restore it; it has to be edited by hand.
 REPLACEMENT_CHAR = "\ufffd"
-
-# The repairable U+FFFD shapes: U+FFFD + "?" -> the character it was.
-REPLACEMENT_FIXES = [
-    ("\ufffd?", "\u2014 "),   # em dash and the space it ate
-    ("\ufffd?", "\u2192 "),   # rightwards arrow and the space it ate
-]
-
-# The range of the CJK unified ideographs, used to tell a file that
-# was Chinese to begin with from a file that only carries the damage.
-CJK_RANGES = [
-    (0x3400, 0x4DBF),
-    (0x4E00, 0x9FFF),
-    (0xF900, 0xFAFF),
-]
-
-
-def is_cjk(ch: str) -> bool:
-    code = ord(ch)
-    return any(low <= code <= high for low, high in CJK_RANGES)
-
 
 # Damaged bytes -> the bytes they were before the mangling, for the
 # files that were written back in GBK.  Neither sequence can occur in
@@ -116,6 +99,16 @@ BYTE_FIXES = [
     (b"\xe2\x80\x3f", b"\xe2\x80\x94 "),   # em dash, space eaten
     (b"\xe2\x86\x3f", b"\xe2\x86\x92 "),   # rightwards arrow, space eaten
 ]
+
+# The third byte of a three-byte UTF-8 sequence, tried in order when a
+# run ends in the question mark that ate it.  The first two bytes say
+# which sequence it was, so the likely third byte is tried first: the
+# em dash for `e2 80`, the arrow (then the left arrow) for `e2 86`.
+THIRD_BYTES = {
+    b"\xe2\x80": (0x94, 0x93, 0xa2),
+    b"\xe2\x86": (0x92, 0x94, 0x90),
+}
+THIRD_BYTES_DEFAULT = (0x94, 0x92, 0x93, 0xa2, 0x91, 0x90, 0xbd)
 
 # Directories that are never first-party sources.  `.zelto` holds the
 # runtime's version worktrees: they are separate working copies of
@@ -134,91 +127,212 @@ BINARY_SUFFIXES = {
     ".gif", ".ico", ".pdf", ".wasm", ".pyc",
 }
 
+# The range of the CJK unified ideographs, used to delimit a run of
+# damaged characters.
+CJK_RANGES = [
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xF900, 0xFAFF),
+]
+
+
+def is_cjk(ch: str) -> bool:
+    code = ord(ch)
+    return any(low <= code <= high for low, high in CJK_RANGES)
+
+
+def is_plausible(text: str) -> bool:
+    """True if a reversed run looks like the text the damage was made of.
+
+    It must start with a typographic character -- the damage always ate
+    a symbol -- and hold nothing but typographic characters and
+    printable ASCII.  Chinese prose reverses to letters, which fails
+    the first test, so it is never mistaken for damage.
+    """
+    if not text or text[0] not in TYPOGRAPHIC:
+        return False
+    return all(ch in TYPOGRAPHIC or 0x20 <= ord(ch) < 0x7f for ch in text)
+
+
+def encode_cp936(text: str) -> bytes:
+    """The bytes a CP936 decoder read as `text`.
+
+    `gbk` is the codec without the single-byte euro: CP936 maps 0x80 to
+    U+20AC, but Python's `gbk` has no encoding for it.  The mapping is
+    restored here so a run that contains it reverses exactly too.
+    """
+    out = bytearray()
+    for ch in text:
+        if ch == "\u20ac":
+            out += b"\x80"
+        else:
+            out += ch.encode("gbk")
+    return bytes(out)
+
+
+def is_run_char(ch: str) -> bool:
+    """True for a character the damage can produce inside a run."""
+    return is_cjk(ch) or ch == "\u20ac"
+
+
+def reverse_run(raw: bytes, tail: str):
+    """The text a damaged byte sequence was, and how much of `tail` it ate.
+
+    `raw` is the GBK encoding of the damaged characters.  The GBK
+    decoder consumed bytes two at a time, so the last pair may have
+    swallowed characters that are still in `tail`.  Try to complete
+    `raw` with the start of `tail` and decode the whole as UTF-8: the
+    first completion that yields plausible text is the one that was
+    meant.  Returns (text, consumed) or None.
+    """
+    for eaten in range(min(len(tail), 3), -1, -1):
+        try:
+            decoded = (raw + tail[:eaten].encode("utf-8")).decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if not is_plausible(decoded):
+            continue
+        # A sequence that ends in a complete character is the whole of
+        # what was there.  One that ends mid-character took the next
+        # character with it -- that is what the question mark ate -- so
+        # the space it swallowed is restored.
+        joined = raw + tail[:eaten].encode("utf-8")
+        if len(joined) == len(decoded.encode("utf-8")):
+            return decoded, eaten
+        # The eaten bytes are only partly known: the decoder took a
+        # whole character and the run has only its first bytes.  Emit
+        # what can be said and leave the rest of the run for the next
+        # pass -- it decodes on its own.
+        return decoded + " ", eaten
+    return None
+
+
+def repair_text(text: str) -> str:
+    """Reverse every run of damaged characters in `text`."""
+    # U+FFFD + "?" is the em dash shape one step further along: a
+    # decoder that produced U+FFFD instead of a mangled CJK character
+    # wrote the whole damaged sequence back as U+FFFD, and the question
+    # mark that the invalid pair left behind is still there.
+    text = text.replace(REPLACEMENT_CHAR + "?", "\u2014 ")
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if is_run_char(ch):
+            j = i
+            while j < n and is_run_char(text[j]):
+                j += 1
+            tail = text[j:]
+            try:
+                raw = encode_cp936(text[i:j])
+            except UnicodeEncodeError:
+                raw = None
+            if j - i == 1 and text[i] in SILENT_FIXES:
+                # A single damaged character is indistinguishable from a
+                # Chinese one by value alone; it is only decided by
+                # context.  Genuine Chinese sits inside a word, next to
+                # another Chinese character; the damage sits alone,
+                # next to ASCII.  So fix it only when neither neighbour
+                # is Chinese.
+                prev = text[i - 1] if i else " "
+                nxt = text[j] if j < n else " "
+                if not is_cjk(prev) and not is_cjk(nxt):
+                    out.append(SILENT_FIXES[text[i]])
+                    i = j
+                    continue
+                out.append(text[i:j])
+                i = j
+                continue
+            if j < n and text[j] == "?":
+                # The question mark is the half-eaten third byte: the
+                # pair swallowed the byte that followed, which was a
+                # space.
+                whole = None
+                if raw is not None:
+                    if (raw + b"\xbd").decode("utf-8", "ignore") == \
+                            REPLACEMENT_CHAR:
+                        # The GBK encoding of U+FFFD itself: the decoder
+                        # already gave up on this sequence, and the
+                        # question mark is all that is left of it.  It
+                        # was the em dash shape.
+                        whole = "\u2014 "
+                    for third in THIRD_BYTES.get(raw[-2:], THIRD_BYTES_DEFAULT):
+                        if whole is not None:
+                            break
+                        try:
+                            decoded = (raw + bytes([third, 0x20])).decode(
+                                "utf-8")
+                        except UnicodeDecodeError:
+                            continue
+                        if is_plausible(decoded):
+                            whole = decoded
+                            break
+                if whole is not None:
+                    out.append(whole)
+                    i = j + 1
+                    continue
+            elif raw is not None:
+                result = reverse_run(raw, tail)
+                if result is not None:
+                    whole, eaten = result
+                    out.append(whole)
+                    i = j + eaten
+                    continue
+            out.append(text[i:j])
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
 
 def repair_bytes(raw: bytes) -> bytes:
     for broken, whole in BYTE_FIXES:
         raw = raw.replace(broken, whole)
     text = raw.decode("utf-8", errors="surrogateescape")
-    for broken, whole in MARKED_FIXES:
-        text = text.replace(broken, whole)
-    for broken, whole in REPLACEMENT_FIXES:
-        text = text.replace(broken, whole)
-    if not has_foreign_cjk(text):
-        for broken, whole in SILENT_FIXES:
-            text = text.replace(broken, whole)
-    return text.encode("utf-8", errors="surrogateescape")
+    return repair_text(text).encode("utf-8", errors="surrogateescape")
 
 
-def has_foreign_cjk(text: str) -> bool:
-    """True if the text holds Chinese that the damage did not produce.
+def iter_sources(root: pathlib.Path):
+    """Every first-party file under `root`, with the skip rules applied.
 
-    The silent damage turns one ASCII symbol into one Chinese
-    character.  A file that already contained Chinese text would look
-    the same, and rewriting every instance of that one character would
-    corrupt the text that was always there.  So the silent rules only
-    run on a file whose Chinese consists of nothing but the characters
-    the damage itself produced.
+    The walk prunes directories as it descends instead of filtering the
+    results afterwards: on Windows a symlinked directory inside a
+    skipped tree (`.zelto/worktrees/...`) raises while `rglob` tries to
+    descend into it, and pruning never opens it.
     """
-    for ch in text:
-        if is_cjk(ch) and ch not in DAMAGED_CJK:
-            return True
-    return False
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames
+                       if d not in SKIP_DIRS and not d.startswith("build")]
+        for name in filenames:
+            path = pathlib.Path(dirpath) / name
+            if path.suffix.lower() in BINARY_SUFFIXES:
+                continue
+            yield path
 
 
 def damaged_files(root: pathlib.Path) -> list:
     """Every first-party file that still carries the damage."""
     found = []
-    for path in sorted(root.rglob("*")):
-        try:
-            if not path.is_file():
-                continue
-        except OSError:
-            # A symlink that points nowhere cannot be read.  On Windows
-            # a directory symlink that was never materialised reports
-            # as an unreadable entry, and `is_file()` raises rather
-            # than answering False.  Either way the answer is "not a
-            # file we can read", so skip it.
-            continue
-        if set(path.relative_to(root).parts) & SKIP_DIRS:
-            continue
-        # A sibling build directory (`build-svt-on`, `build-dav1d-on`, ...)
-        # is build output too, not a source tree -- `.gitignore` already
-        # treats the whole `build*/` family as artifacts.  SKIP_DIRS only
-        # lists the exact name "build", so a `build-*` sibling used to be
-        # scanned: its MSVC `.tlog` / `LastTest.log` files carry arbitrary
-        # bytes, the decoder turns those into U+FFFD, and the gate then
-        # reported damage that is not in any source file.  Skip any
-        # directory whose name starts with "build".
-        if any(part.startswith("build") for part in path.relative_to(root).parts):
-            continue
-        if path.suffix.lower() in BINARY_SUFFIXES:
-            continue
+    for path in sorted(iter_sources(root)):
         try:
             raw = path.read_bytes()
         except OSError:
             continue
-        if any(broken in raw for broken, _ in BYTE_FIXES):
+        if repair_bytes(raw) != raw:
             found.append(path)
             continue
-        text = raw.decode("utf-8", errors="replace")
-        if any(broken in text for broken, _ in MARKED_FIXES):
-            found.append(path)
-            continue
-        if REPLACEMENT_CHAR in text:
-            # Either the repairable shape (U+FFFD + "?") or the
-            # unrepairable one (a byte sequence that was cut in half).
-            # Both are reported; the repair step tells them apart.
-            found.append(path)
-            continue
-        if has_foreign_cjk(text):
-            continue
-        if any(broken in text for broken, _ in SILENT_FIXES):
+        # A file that holds U+FFFD but cannot be repaired is still
+        # damaged: the check has to report it even though no rule can
+        # change it.
+        if REPLACEMENT_CHAR in raw.decode("utf-8", errors="replace"):
             found.append(path)
     return found
 
 
 def _self_test() -> int:
-    """Check the repair table against the damage it has to undo.
+    """Check the repair against the damage it has to undo.
 
     The fixtures are byte-level, because the damage has to be
     reproduced exactly.  A Windows CP936 decoder that cannot make
@@ -241,10 +355,17 @@ def _self_test() -> int:
         # A rightwards arrow, same shape.
         (b"\xe9\x88\xab?engine demux",
          b"\xe2\x86\x92 engine demux"),
+        # The same lead character, but the next two bytes happened to
+        # be a valid GBK pair, so there is no question mark: the run
+        # is two Chinese characters and reverses whole.
+        (b"\xe9\x88\xab\xe6\x89\x95", b"\xe2\x86\x92B"),
         # A section sign and a multiplication sign: the whole pair is
         # a valid GBK character, so only the character changed.
         (b"\xe6\x90\x826.4.3", b"\xc2\xa76.4.3"),
         (b"\xe8\x84\xb3100 Hz", b"\xc3\x97100 Hz"),
+        # The decoder gave up entirely: U+FFFD written back as GBK,
+        # followed by the question mark.
+        (b"\xe9\x94\x9f?the seam", b"\xe2\x80\x94 the seam"),
         # The same damage in a file that was written back in GBK, so
         # the mangled character sits at the byte level.
         (b"\xe2\x80\x3fthe seam", b"\xe2\x80\x94 the seam"),
@@ -264,18 +385,19 @@ def _self_test() -> int:
     if repair_bytes(healthy) != healthy:
         failures.append("healthy file was modified")
 
-    # A file that was Chinese to begin with must not be touched: the
-    # silent damage is indistinguishable from that Chinese text.
-    chinese = ("// \u63e1\u624b = handshake, \u6402 = a hand\n"
-               ).encode("utf-8")
+    # Chinese prose must not be touched: a Chinese character reverses to
+    # a letter, and a lone damaged character is only fixed when it does
+    # not sit inside a Chinese word.
+    chinese = ("// \u6402\u4f4f\u4e86 = held, \u4e00\u4e2a = one\n").encode("utf-8")
     if repair_bytes(chinese) != chinese:
         failures.append("Chinese text was modified")
 
-    # The same damage in a file with no Chinese of its own is still
-    # repaired.
-    latin = "// x \u6402 6.4.3\n".encode("utf-8")
-    if repair_bytes(latin) != "// x \u00a7 6.4.3\n".encode("utf-8"):
-        failures.append("silent damage was not repaired")
+    # The same damage in a file that also holds Chinese prose is still
+    # repaired: the guard must not skip the whole file.
+    mixed = ("// \u63e1\u624b \u64026.4.3 \u4e00\u4e2a\n").encode("utf-8")
+    want = ("// \u63e1\u624b \u00a76.4.3 \u4e00\u4e2a\n").encode("utf-8")
+    if repair_bytes(mixed) != want:
+        failures.append("damage next to Chinese prose was not repaired")
 
     # The repair has to be idempotent: running it twice must not
     # change the file a second time.
@@ -292,8 +414,6 @@ def _self_test() -> int:
     lost = "// a \ufffd lost byte\n".encode("utf-8")
     if repair_bytes(lost) != lost:
         failures.append("a file holding U+FFFD was rewritten")
-    if REPLACEMENT_CHAR not in lost.decode("utf-8"):
-        failures.append("the U+FFFD fixture does not carry U+FFFD")
 
     # The *recoverable* U+FFFD shape: U+FFFD + "?" is the em dash and
     # the arrow with the space it ate.  This one must be repaired.
@@ -338,23 +458,17 @@ def main() -> int:
     for path in paths:
         raw = path.read_bytes()
         fixed = repair_bytes(raw)
+        holds_replacement = REPLACEMENT_CHAR in fixed.decode(
+            "utf-8", errors="replace")
+        if holds_replacement:
+            # Either the repairable shape (U+FFFD + "?") or the
+            # unrepairable one (a byte sequence that was cut in half).
+            # Both are reported; the repair step tells them apart.
+            unrepairable += 1
+            print(f"{path}: holds U+FFFD - a byte sequence was cut in "
+                  f"half; any part that is not a recoverable pattern must "
+                  f"be restored by hand")
         if fixed == raw:
-            # The rules did not apply to this file.  The only reason a
-            # file reaches here without being changed is the
-            # unrepairable damage: a U+FFFD that is *not* followed by
-            # a question mark, meaning a multi-byte character was cut
-            # in half and the missing half is gone.  Nothing can
-            # restore it; the file has to be edited by hand.
-            text = raw.decode("utf-8", errors="replace")
-            leftover = text
-            for broken, whole in REPLACEMENT_FIXES:
-                leftover = leftover.replace(broken, whole)
-            if REPLACEMENT_CHAR in leftover:
-                unrepairable += 1
-                print(f"{path}: unrepairable - the file holds U+FFFD "
-                      f"(REPLACEMENT CHARACTER) that is not part of a "
-                      f"recoverable pattern; the lost bytes must be "
-                      f"restored by hand")
             continue
         broken_files += 1
         if args.check:
@@ -363,8 +477,7 @@ def main() -> int:
             path.write_bytes(fixed)
             print(f"{path}: repaired")
     if unrepairable:
-        print(f"{unrepairable} file(s) hold U+FFFD and cannot be repaired "
-              f"automatically")
+        print(f"{unrepairable} file(s) hold U+FFFD")
         return 1
     if args.check and broken_files:
         print(f"{broken_files} file(s) still carry the mojibake")

@@ -27,6 +27,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_opus test_opus.cpp)
 
 set_target_properties(test_opus PROPERTIES
@@ -61,7 +64,7 @@ nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_opus_codec_plugin.cpp
 # for the rationale (CMake 4.0 multi-config conditional bug).  The legacy
 # test_opus binary below is also picked up via gtest_discover_tests.
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_opus
+    nimrtc_gtest_discover_tests(test_opus
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

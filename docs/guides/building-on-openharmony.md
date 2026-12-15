@@ -195,36 +195,35 @@ because LLVM on OHOS requires Linux sysroot semantics — we run
 
 ## 5. Building with GMSSL
 
-The default DTLS backend on Linux-Desktop is wolfSSL; the default
-on the **OHOS profile** is GMSSL. To enable it:
+The default DTLS backend is wolfSSL; the **OHOS profile** selects GMSSL
+with `EngineConfig::dtls_name = "gmssl"`.  GmSSL v3.2.0 is vendored
+(`src/third_party/gmssl`, a submodule) and compiled as a static library
+by the same build, so no system GmSSL / OpenSSL install is needed:
 
 ```bash
-cmake --preset debug.ohos-arm64 \
-      -DNIMRTC_ENABLE_DTLS_GMSSL=ON \
-      -DOpenSSL_ROOT=$OHOS_NATIVE_HOME/openssl    # if pre-shipped
+cmake -S . -B build-ohos -G Ninja \
+      -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ohos-aarch64.cmake \
+      -DNIMRTC_MODULE_WEB_TRANSPORT=OFF \
+      -DNIMRTC_VENDORED_WEBRTC_APM=OFF \
+      -DNIMRTC_ENABLE_DTLS_GMSSL=ON
 cmake --build build-ohos --target nimrtc_engine
 ```
 
-If the OHOS image you're shipping doesn't pre-install OpenSSL /
-GMSSL, build GMSSL first:
+`scripts/build_ohos.sh` / `scripts/build_ohos.ps1` take the switch too
+(`ENABLE_GMSSL=ON`, or `-EnableGmSsl`).  The submodule must be
+populated first:
 
 ```bash
-# Cross-compile GMSSL 4.x to OHOS-aarch64
-git clone --depth 1 -b gmssl_4_x  https://github.com/guanzhi/GmSSL.git
-cd GmSSL
-./Configure linux-aarch64 --prefix=$OHOS_NATIVE_HOME/gmssl \
-    --cross-compile-prefix=$OHOS_NATIVE_HOME/llvm/bin/
-make && make install
-
-# Then point NimRTC at it:
-cmake --preset debug.ohos-arm64 \
-      -DNIMRTC_ENABLE_DTLS_GMSSL=ON \
-      -DOpenSSL_ROOT=$OHOS_NATIVE_HOME/gmssl
+git submodule update --init src/third_party/gmssl/src
 ```
 
-For browser-interop builds (NimRTC ↔ Chrome), accept the default
-western cipher suite and stop there. For GM/T compliance, swap
-the cipher priority table (see ADR-013 §Decision 2).
+`register_default_plugins()` registers both backends when enabled, so
+`dtls_name = "wolfssl"` and `dtls_name = "gmssl"` both resolve; the
+smoke binary prints which ids are present.
+
+For browser-interop builds (NimRTC ↔ Chrome), keep the wolfSSL default
+and the western cipher suite. For GM/T compliance, use `"gmssl"` (see
+ADR-013 §Decision 2 and `docs/guides/switching-dtls-backend.md`).
 
 ---
 
@@ -253,7 +252,6 @@ MyOHOSApp/
     "path": "./cpp/CMakeLists.txt",
     "arguments": [
       "-DNIMRTC_ENABLE_DTLS_GMSSL=ON",
-      "-DOpenSSL_ROOT=/path/to/gmssl-on-ohos",
       "-DCMAKE_TOOLCHAIN_FILE=$OHOS_NATIVE_HOME/build/cmake/ohos.toolchain.cmake"
     ]
   }

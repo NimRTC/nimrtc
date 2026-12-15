@@ -117,6 +117,18 @@ function runCtest(buildDir, ctestName, exeName) {
  * 往返体要编进来**两个选项都要 ON**（`test_svt_av1_roundtrip.cpp` 的
  * `#if defined(NIMRTC_PLUGINS_SVT_AV1_ON) && defined(NIMRTC_PLUGINS_DAV1D_ON)`），
  * 所以只认 SVT 一个选项是不够的。
+ *
+ * ## 只收「能跑 ctest」的构建树
+ *
+ * 名字以 `build` 开头且 home 指向本仓库还不够：`build-android` /
+ * `build-wasm` 也是本仓库的构建树，但它们是**交叉编译、不产出测试**
+ * （`NIMRTC_BUILD_TESTS=OFF`）。把这样的目录交出去，`cmake --build
+ * --target test_av1_hw_backends` 会以 `ninja: error: unknown target` 失败
+ * —— 那是判据在问一个它答不了的问题，不是产品缺陷。
+ *
+ * 判据用两个缓存事实的**或**：交叉编译（`CMAKE_CROSSCOMPILING` /
+ * `CMAKE_TOOLCHAIN_FILE` 存在）或测试被显式关掉（`NIMRTC_BUILD_TESTS=OFF`）。
+ * 两者都读自**该目录自己的** cache —— 宿主构建的 `build/` 一个都不命中。
  */
 function configuredBuildDirs() {
   const dirs = [];
@@ -132,6 +144,12 @@ function configuredBuildDirs() {
     const norm = home.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
     const rootNorm = ROOT.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
     if (norm !== rootNorm) continue;
+
+    // 交叉编译 / 未配置测试的树跑不了 ctest —— 不是本判据的对象。
+    const crossToolchain = /^CMAKE_TOOLCHAIN_FILE:FILEPATH=.+$/m.test(cache)
+      || /^CMAKE_CROSSCOMPILING:INTERNAL=(TRUE|ON|1)$/m.test(cache);
+    const testsOff = cacheBool(cache, 'NIMRTC_BUILD_TESTS') === 'OFF';
+    if (crossToolchain || testsOff) continue;
 
     dirs.push({
       name: e.name,

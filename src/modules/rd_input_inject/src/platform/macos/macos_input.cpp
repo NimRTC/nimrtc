@@ -5,6 +5,10 @@
 
 #if defined(__APPLE__)
 
+#include <TargetConditionals.h>
+
+#if !TARGET_OS_IPHONE
+
 #include "macos_input.hpp"
 
 // The virtual-keycode table and its neutral-key mapping.  The table is
@@ -163,4 +167,6 @@ bool MacosInjector::do_inject_text(const std::string& text) {
 
 } // namespace nimrtc::rd_input_inject::detail
 
-#endif // __APPLE__
+#endif // !TARGET_OS_IPHONE
+
+#endif // defined(__APPLE__)

@@ -271,6 +271,15 @@ cmake --build build --config Debug -j
 
 > **Preset reference:** see [`CMakePresets.json`](CMakePresets.json). The `dev.*` presets are hidden and inherited by visible ones; use `debug.msvc` / `release.msvc` / `debug.aarch64` / `release.aarch64` etc.
 
+> **Real video:** the codec plugins are **OFF by default** (binary size is the selling point). For a build with actual media, use the `full` preset (Linux) or `full.msvc` (Windows) — it turns on OpenH264 + dav1d + the examples:
+>
+> ```bash
+> cmake --preset full            # or: full.msvc
+> cmake --build build --config Release -j
+> ```
+>
+> The defaults stay OFF; `full` is a variant, not a new default.
+
 ### Run tests
 
 ```bash
@@ -471,8 +480,9 @@ above L0 is replaceable through a plugin interface — that’s why a fork-free 
 a HW 3A backend is a one-CMake-option change.
 
 Detailed design: [`docs/zh/architecture.md`](docs/zh/architecture.md) (canonical, Chinese) ·
-see [ADR-012](docs/adr/ADR-012-zh-docs-layout.md) for the docs-layout decision. English
-technical deep-dives are on the roadmap.
+see [ADR-012](docs/adr/ADR-012-zh-docs-layout.md) for the docs-layout decision.
+English technical deep-dives are on the roadmap; the first one is
+[`docs/en/architecture.md`](docs/en/architecture.md) (layers, plugin seam, data path).
 
 ---
 

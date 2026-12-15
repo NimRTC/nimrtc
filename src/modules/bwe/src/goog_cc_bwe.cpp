@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 
@@ -157,6 +158,25 @@ struct GoogCcBwe::Impl {
     core::TimePoint min_rtt_at_{};
 
     bool loss_event_pending_ = false;
+
+    // ---- Startup probe (v1.4.x Track C, C4) ------------------------------
+    //
+    // Hystart-lite: at the start of a session the link has no queue,
+    // so the loss and delay signals are silent and the ordinary 5 %/s
+    // probe wastes the available bandwidth.  While
+    // `config_.startup_probe_factor > 1.0` and no congestion signal has
+    // been seen, a clean report grows the target multiplicatively at
+    // that factor per second (compounded, so 1.25 means a quarter
+    // more per second).  The *first* loss event or delay overuse ends
+    // the startup phase for good: `startup_done_` never clears.
+    //
+    // The factor's default is 1.0, so `startup_active()` is false and
+    // this whole block is dead code for every existing caller.
+    bool startup_done_ = false;
+
+    bool startup_active() const {
+        return !startup_done_ && config_.startup_probe_factor > 1.0;
+    }
 
     // The loss criterion (the threshold, the resolution rule and the
     // edge trigger's memory).
@@ -325,6 +345,12 @@ struct GoogCcBwe::Impl {
             last_probe_time_ = feedback.timestamp;
         }
 
+        // The startup phase ends on the *first* congestion signal of
+        // either kind, and never restarts (see `startup_done_`).
+        if (loss_verdict.lossy) {
+            startup_done_ = true;
+        }
+
         // ---- The delay signal ---------------------------------------------
         //
         // Two paths, one signal.  The loss/RTT path uses the RTT gate
@@ -348,6 +374,10 @@ struct GoogCcBwe::Impl {
             // describes an operating point we stopped watching.
             arrival_trend_.invalidate();
             overuse = is_overuse(feedback.rtt);
+        }
+
+        if (overuse) {
+            startup_done_ = true;
         }
 
         // REMB override (ignored while a loss decrease is pending, and
@@ -476,6 +506,47 @@ struct GoogCcBwe::Impl {
             // interval has passed.  Dropping it would lose the
             // congestion signal entirely, and applying it now would
             // break the bound the configuration states.
+        } else if (!is_lossy && startup_active() && last_probe_time_.has_value() &&
+                   may_change(feedback.timestamp)) {
+            // ---- Startup probe (Hystart-lite, C4) ------------------------
+            //
+            // No congestion signal has been seen yet, so the link is
+            // presumed to have spare capacity: grow multiplicatively
+            // at `startup_probe_factor` per second (compounded).  This
+            // branch sits before the ordinary clean probe because the
+            // two are mutually exclusive by construction: startup
+            // requires the factor to be above 1.0, which the ordinary
+            // probe never reads.
+            const auto elapsed = feedback.timestamp - *last_probe_time_;
+            const auto elapsed_ms =
+                std::chrono::duration_cast<core::Milliseconds>(elapsed).count();
+            if (elapsed_ms >= config_.change_interval.count()) {
+                const double elapsed_s = static_cast<double>(elapsed_ms) / 1000.0;
+                const double grown =
+                    static_cast<double>(current_bps_) *
+                    std::pow(config_.startup_probe_factor, elapsed_s);
+                // Clamp in the double domain before converting.  Both
+                // factors are unbounded inputs -- `startup_probe_factor`
+                // is a public double and `elapsed_s` grows with the gap
+                // between reports -- so `grown` can exceed the range of
+                // `uint32_t`, and converting an out-of-range double is
+                // undefined behaviour, not saturation.  A NaN (a factor
+                // of NaN) is folded to 0 the same way.  `max_bitrate_bps`
+                // is the value it would be clamped to anyway.
+                const double max_bps =
+                    static_cast<double>(config_.max_bitrate_bps);
+                double capped = grown;
+                if (!(capped >= 0.0)) capped = 0.0;   // also catches NaN
+                if (capped > max_bps) capped = max_bps;
+                const std::uint32_t next = static_cast<std::uint32_t>(capped);
+                if (next > current_bps_) {
+                    current_bps_ = next;
+                    last_reason_ = plugins::BweEstimate::Reason::AIMDIncrease;
+                    raised_this_report_ = true;
+                    last_change_time_ = feedback.timestamp;
+                    last_probe_time_ = feedback.timestamp;
+                }
+            }
         } else if (!is_lossy && !in_cooldown(feedback.timestamp)) {
             // Clean probe: multiplicative 5 %/s with the additive
             // `increase_bps` share as the floor.
@@ -608,6 +679,7 @@ struct GoogCcBwe::Impl {
         min_rtt_at_ = core::TimePoint{};
         loss_criterion_.reset();
         loss_event_pending_ = false;
+        startup_done_ = false;
         arrival_trend_.reset();
     }
 };

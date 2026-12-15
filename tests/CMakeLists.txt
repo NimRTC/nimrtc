@@ -9,13 +9,16 @@
 #
 # Two GoogleTest executables:
 #   - test_api_version:        macro framework smoke test (7/7 cases).
-#   - test_api_classification: per-header ≥1 STABLE/UNSTABLE marker check
+#   - test_api_classification: per-header 鈮? STABLE/UNSTABLE marker check
 #                              + baseline header-count check (89 files).
 #
 # Both tests link only `nimrtc::core` + GTest.  The classification test
 # also receives NIMRTC_SOURCE_ROOT via target_compile_definitions so it
 # can walk the source tree at runtime (see test_api_classification.cpp).
 # ----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 function(nimrtc_add_core_api_test name source)
     # Extra sources (headers) may be listed after the translation unit.
     # Listing the generated expectation header here keeps it visible in
@@ -39,7 +42,7 @@ function(nimrtc_add_core_api_test name source)
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -119,7 +122,7 @@ function(nimrtc_add_web_transport_seam_test name source)
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -174,7 +177,7 @@ function(nimrtc_add_web_transport_dc_test name source)
     # (0xc0000135) on Windows.
     nimrtc_copy_msquic_dll(${name})
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60
             DISCOVERY_MODE PRE_TEST)
@@ -224,7 +227,7 @@ function(nimrtc_add_audio_seam_test name source)
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -295,7 +298,7 @@ function(nimrtc_add_web_transport_msquic_test name source)
     # (0xc0000135) on Windows.
     nimrtc_copy_msquic_dll(${name})
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 60
             DISCOVERY_TIMEOUT 60
             DISCOVERY_MODE PRE_TEST)
@@ -819,7 +822,7 @@ function(nimrtc_add_engine_test name source)
         # (PRE_TEST): in a fresh build tree the exe is DLL-less until the
         # copy completes, and the probe would fail with STATUS_DLL_NOT_FOUND
         # (0xc0000135).  See cmake/NimRTCTest.cmake for the rationale.
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 90
             DISCOVERY_TIMEOUT 60
             DISCOVERY_MODE PRE_TEST)
@@ -861,7 +864,7 @@ function(nimrtc_add_plugin_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -909,7 +912,7 @@ function(nimrtc_add_video_feedback_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -954,7 +957,7 @@ function(nimrtc_add_video_plugin_adapter_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -1008,12 +1011,12 @@ function(nimrtc_add_engine_video_test name source)
         # STATUS_DLL_NOT_FOUND (0xc0000135) on Windows when the test
         # links a module with a runtime DLL (msquic).
         if(ARGC GREATER 2 AND NOT "${ARGV2}" STREQUAL "")
-            gtest_discover_tests(${name}
+            nimrtc_gtest_discover_tests(${name}
                 PROPERTIES TIMEOUT 30
                 DISCOVERY_TIMEOUT 60
                 DISCOVERY_MODE ${ARGV2})
         else()
-            gtest_discover_tests(${name}
+            nimrtc_gtest_discover_tests(${name}
                 PROPERTIES TIMEOUT 30
                 DISCOVERY_TIMEOUT 60)
         endif()
@@ -1104,7 +1107,7 @@ function(nimrtc_add_engine_video_feedback_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -1167,7 +1170,7 @@ add_test(NAME test_engine_video_dtls_gate
     COMMAND $<TARGET_FILE:test_engine_video_dtls_gate>)
 set_tests_properties(test_engine_video_dtls_gate PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_dtls_gate
+    nimrtc_gtest_discover_tests(test_engine_video_dtls_gate
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -1191,7 +1194,7 @@ nimrtc_add_engine_video_feedback_test(test_engine_video_rtx
 endif()
 
 # ----------------------------------------------------------------------------
-# Phase 4.2 / D2 — the engine ↔ `video_stats` module wiring.
+# Phase 4.2 / D2 — the engine → `video_stats` module wiring.
 #
 # The module owns the per-stream video quality counters (freeze detection,
 # QP accumulation, bitrate EMA, drop attribution).  This target covers the
@@ -1238,7 +1241,7 @@ function(nimrtc_add_engine_video_stats_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 10)
     endif()
@@ -1316,7 +1319,7 @@ function(nimrtc_add_engine_codec_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -1355,7 +1358,7 @@ function(nimrtc_add_hw_seam_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 60)
     endif()
@@ -1474,7 +1477,7 @@ function(nimrtc_add_engine_video_bitrate_control_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 60)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 60
             DISCOVERY_TIMEOUT 10)
     endif()
@@ -1539,7 +1542,7 @@ add_test(NAME test_engine_feedback_guard
     COMMAND $<TARGET_FILE:test_engine_feedback_guard>)
 set_tests_properties(test_engine_feedback_guard PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_feedback_guard
+    nimrtc_gtest_discover_tests(test_engine_feedback_guard
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -1569,7 +1572,7 @@ add_test(NAME test_engine_rate_window
     COMMAND $<TARGET_FILE:test_engine_rate_window>)
 set_tests_properties(test_engine_rate_window PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_rate_window
+    nimrtc_gtest_discover_tests(test_engine_rate_window
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -1581,8 +1584,7 @@ endif()
 # feedback guard): its header lives in `src/engine/src` and its empty
 # implementation ships inside `nimrtc_engine`, so the test includes the
 # engine's private header directory directly and links the engine for the
-# symbols `transport_manager.cpp` defines.  A4a verifies only the surface —
-# construct + call every method (the empty bodies must not crash) and the
+# symbols `transport_manager.cpp` defines.  A4a verifies only the surface — # construct + call every method (the empty bodies must not crash) and the
 # header discipline (spec acceptance §一) — there is no behaviour to pin.
 # ----------------------------------------------------------------------------
 add_executable(test_engine_transport_manager
@@ -1618,7 +1620,7 @@ add_test(NAME test_engine_transport_manager
     COMMAND $<TARGET_FILE:test_engine_transport_manager>)
 set_tests_properties(test_engine_transport_manager PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_transport_manager
+    nimrtc_gtest_discover_tests(test_engine_transport_manager
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -1701,7 +1703,7 @@ function(nimrtc_add_engine_video_sync_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 10)
     endif()
@@ -1726,8 +1728,7 @@ endif()
 # media path:
 #
 #   capture device (BGRA) → engine pump → BGRA→I420 staging → OpenH264
-#   encode → STAP-A / FU-A packetization → RTP → fake ICE wire →
-#   feed_media_inbound() → depacketize → Annex-B reassembly → OpenH264
+#   encode → STAP-A / FU-A packetization → RTP → fake ICE wire → #   feed_media_inbound() → depacketize → Annex-B reassembly → OpenH264
 #   decode → recording sink
 #
 # and then *compares the pixels*: the decoded luma is diffed against the
@@ -1798,7 +1799,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
       COMMAND $<TARGET_FILE:test_engine_video_e2e_loopback>)
   set_tests_properties(test_engine_video_e2e_loopback PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_e2e_loopback
+    nimrtc_gtest_discover_tests(test_engine_video_e2e_loopback
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
@@ -1877,7 +1878,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
   # POST_BUILD copy — otherwise it dies with STATUS_DLL_NOT_FOUND.
   nimrtc_copy_msquic_dll(test_engine_video_hw_loopback)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_hw_loopback
+    nimrtc_gtest_discover_tests(test_engine_video_hw_loopback
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 60
         DISCOVERY_MODE PRE_TEST)
@@ -1958,7 +1959,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
   # POST_BUILD copy — otherwise it dies with STATUS_DLL_NOT_FOUND.
   nimrtc_copy_msquic_dll(test_engine_video_hw_h265)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_hw_h265
+    nimrtc_gtest_discover_tests(test_engine_video_hw_h265
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 60
         DISCOVERY_MODE PRE_TEST)
@@ -2070,7 +2071,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
       COMMAND $<TARGET_FILE:test_engine_video_stage_timing>)
   set_tests_properties(test_engine_video_stage_timing PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_stage_timing
+    nimrtc_gtest_discover_tests(test_engine_video_stage_timing
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
@@ -2142,7 +2143,7 @@ if(NIMRTC_MODULE_VIDEO_SOURCE AND NIMRTC_MODULE_VIDEO_SINK AND NIMRTC_MODULE_VID
       COMMAND $<TARGET_FILE:test_engine_qoe>)
   set_tests_properties(test_engine_qoe PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_qoe
+    nimrtc_gtest_discover_tests(test_engine_qoe
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
@@ -2202,7 +2203,7 @@ if(NIMRTC_MODULE_VIDEO_CAPTURE)
       COMMAND $<TARGET_FILE:test_engine_video_capture>)
   set_tests_properties(test_engine_video_capture PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_capture
+    nimrtc_gtest_discover_tests(test_engine_video_capture
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
@@ -2274,7 +2275,7 @@ if(NIMRTC_MODULE_VIDEO_CAPTURE AND NIMRTC_MODULE_VIDEO_PIPELINE
       COMMAND $<TARGET_FILE:test_engine_capture_zero_copy>)
   set_tests_properties(test_engine_capture_zero_copy PROPERTIES TIMEOUT 90)
   if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_capture_zero_copy
+    nimrtc_gtest_discover_tests(test_engine_capture_zero_copy
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
   endif()
@@ -2369,15 +2370,11 @@ endif()
 # id + per-instance media p99 budget).  This test walks the whole chain
 # that the D2 change establishes:
 #
-#   Profile.transport ──(assembly::to_transport_input)──▶ ProfileTransportInput
-#            └────────▶ EngineConfig::transport_strategy_name
-#            └────────▶ EngineConfig::transport_media_max_p99_ms
-#                              │
-#                              ▼
-#              transport::requirements_from_profile_input()
-#                              │
-#                              ▼
-#              TransportRequirements::max_p99_ms
+#   Profile.transport 鈹€鈹€(assembly::to_transport_input)鈹€鈹€鈻?ProfileTransportInput
+#            鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈻?EngineConfig::transport_strategy_name
+#            鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈻?EngineConfig::transport_media_max_p99_ms
+#                              鈹?#                              鈻?#              transport::requirements_from_profile_input()
+#                              鈹?#                              鈻?#              TransportRequirements::max_p99_ms
 #
 # It is the only place where the assembly module, the transport module
 # and the engine meet — the unit-level halves live next to their owners
@@ -2437,7 +2434,7 @@ add_test(NAME test_engine_transport_profile
     COMMAND $<TARGET_FILE:test_engine_transport_profile>)
 set_tests_properties(test_engine_transport_profile PROPERTIES TIMEOUT 90)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_transport_profile
+    nimrtc_gtest_discover_tests(test_engine_transport_profile
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -2539,7 +2536,7 @@ nimrtc_copy_msquic_dll(test_registry_contract)
 # resolves its certificate from disk at DTLS-session setup time.
 nimrtc_copy_wolfssl_certs(test_registry_contract)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_registry_contract
+    nimrtc_gtest_discover_tests(test_registry_contract
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10
         DISCOVERY_MODE PRE_TEST)
@@ -2623,7 +2620,7 @@ nimrtc_copy_msquic_dll(test_plugin_id_contract)
 # resolves its certificate from disk at DTLS-session setup time.
 nimrtc_copy_wolfssl_certs(test_plugin_id_contract)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_plugin_id_contract
+    nimrtc_gtest_discover_tests(test_plugin_id_contract
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10
         DISCOVERY_MODE PRE_TEST)
@@ -2671,8 +2668,7 @@ nimrtc_add_engine_test(test_audio3a_tap plugins/test_audio3a_tap.cpp)
 #     set_on_data_state() callbacks to the IDataChannel before its open().
 #   - Honours `cfg.datachannel_name = ""` as an explicit disable.
 #
-# Uses the same `nimrtc_add_engine_test` wiring as test_dtls_seam —
-# links the engine + every module that has a
+# Uses the same `nimrtc_add_engine_test` wiring as test_dtls_seam — # links the engine + every module that has a
 # `register_default_plugins()` so the Slice 8 typed slots are populated
 # end-to-end.  No network/ICE/DTLS interaction (the test stops at
 # create_offer() / create_data_channel() / close()).
@@ -2690,7 +2686,7 @@ set_tests_properties(test_datachannel_engine PROPERTIES TIMEOUT 120)
 # Covers the layer *above* `nimrtc::rtp::SenderReportTracker` (whose own
 # arithmetic is covered by `src/modules/rtp/tests/test_timeline.cpp`):
 # the feature gate, the SDP `a=extmap` negotiation, and the
-# "no Sender Report ⇒ no capture timestamp" invariant.  Uses the "shell"
+# "no Sender Report 鈬?no capture timestamp" invariant.  Uses the "shell"
 # transport strategy so no ICE/DTLS handshake is involved; the same
 # wiring as `test_datachannel_engine` above.
 # ---------------------------------------------------------------------------
@@ -2745,8 +2741,7 @@ nimrtc_add_engine_test(test_engine_tmmbr test_engine_tmmbr.cpp)
 # TMMBR plane.
 #
 # Covers the part the wire-format tests cannot: that the engine actually
-# puts the packets on the wire and that they carry the right numbers —
-#   - the XR report (PT 207) carries the Receiver Reference Time block
+# puts the packets on the wire and that they carry the right numbers — #   - the XR report (PT 207) carries the Receiver Reference Time block
 #     (BT = 4) and the DLRR block (BT = 5) that answers the peer's own
 #     report, and only when the peer named the format (RFC 3611 §5.1);
 #   - the Statistics Summary block (BT = 6) reports the inbound audio
@@ -2913,7 +2908,7 @@ add_test(NAME test_engine_transport_stats
     COMMAND $<TARGET_FILE:test_engine_transport_stats>)
 set_tests_properties(test_engine_transport_stats PROPERTIES TIMEOUT 90)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_transport_stats
+    nimrtc_gtest_discover_tests(test_engine_transport_stats
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -2971,7 +2966,7 @@ add_test(NAME test_engine_connectivity_diagnostics
     COMMAND $<TARGET_FILE:test_engine_connectivity_diagnostics>)
 set_tests_properties(test_engine_connectivity_diagnostics PROPERTIES TIMEOUT 90)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_connectivity_diagnostics
+    nimrtc_gtest_discover_tests(test_engine_connectivity_diagnostics
         PROPERTIES TIMEOUT 90
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -3081,7 +3076,7 @@ nimrtc_add_engine_test(test_engine_ice_send_gate test_engine_ice_send_gate.cpp)
 # The engine's DTLS handshake trace must be a *trace*, not a per-tick line.
 #
 # The 2026-11-20 Q5 impaired soak printed "DTLS reached Connected" 169 983
-# times in 22½ minutes — 15 % of every log line, projecting to ~2.6 GB for
+# times in 22陆 minutes — 15 % of every log line, projecting to ~2.6 GB for
 # one 24 h window.  The guard was on the DTLS *state* rather than on the
 # *transition*, and `state() == Connected` holds on every tick for the whole
 # life of the connection.
@@ -3096,7 +3091,7 @@ nimrtc_add_engine_test(test_engine_dtls_log_rate test_engine_dtls_log_rate.cpp)
 # ---------------------------------------------------------------------------
 # The audio send path's allocation budget (remediation Phase 3 §3.5).
 #
-# The plan asks for "音频路径 per-packet 堆分配次数 = 0".  The metric is
+# The plan asks for "闊抽璺緞 per-packet 鍫嗗垎閰嶆鏁?= 0".  The metric is
 # per *packet*, not per call: the host may hand the engine an arbitrary
 # block size and the engine accumulates samples until it has a whole
 # 20 ms frame.
@@ -3197,7 +3192,7 @@ target_link_libraries(test_r1_redundancy_engine PRIVATE nimrtc::redundancy)
 # test_r2_fec_budget pins the budget deterministically at
 # `detail::FecState` — the cumulative cap (a group whose repair would push
 # the total repair bytes over `fec_overhead_percent` of the protected media
-# is dropped whole, 宁可不发) and the pacer clamp (repairs suspend while
+# is dropped whole, 瀹佸彲涓嶅彂) and the pacer clamp (repairs suspend while
 # the media alone saturates the scheduler's video pacing window, and the
 # actual overhead gauge decays to 0).  It also drives the shell-strategy
 # engine: recovery of a dropped media packet counts in `fec_recovered()`
@@ -3306,10 +3301,10 @@ target_include_directories(test_r5_ladder_split PRIVATE
 # requested spatial layer — ancestors must decode, higher layers are
 # pure waste — and up/down switching does not freeze
 # (specs/slices/r6-svc-receive-vp9.md).  `test_r6_svc_receive` pins the
-# per-layer decode accounting and the dependency closure (验收标准 1–2);
+# per-layer decode accounting and the dependency closure (楠屾敹鏍囧噯 1— );
 # `test_r6_layer_switch` drives the runtime request knob up and down and
 # asserts the decode never resets, no keyframe request fires, and
-# `decoded_layer` follows the request (验收标准 3–4).  Both push VP9 RTP
+# `decoded_layer` follows the request (楠屾敹鏍囧噯 3— ).  Both push VP9 RTP
 # into the engine's own receiver and read the engine's stats back — the
 # gating wrapper the engine installs is the one under test.
 nimrtc_add_engine_test(test_r6_svc_receive test_r6_svc_receive.cpp)
@@ -3434,7 +3429,7 @@ add_test(NAME test_bandwidth_allocation
     COMMAND $<TARGET_FILE:test_bandwidth_allocation>)
 set_tests_properties(test_bandwidth_allocation PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_bandwidth_allocation
+    nimrtc_gtest_discover_tests(test_bandwidth_allocation
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -3484,7 +3479,7 @@ add_test(NAME test_rtp_packetizer
     COMMAND $<TARGET_FILE:test_rtp_packetizer>)
 set_tests_properties(test_rtp_packetizer PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_rtp_packetizer
+    nimrtc_gtest_discover_tests(test_rtp_packetizer
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -3499,8 +3494,7 @@ endif()
 # engine, no transport, no crypto, and a *virtual* clock so the report
 # cadences are exercised without sleeping.
 #
-# The test asserts the promises the slice specification enumerates —
-# one test per promise — because a mechanical move fails in exactly one
+# The test asserts the promises the slice specification enumerates — # one test per promise — because a mechanical move fails in exactly one
 # way: a promise that was true of the old code quietly stops being true
 # of the new code, and nothing notices because the code still looks
 # right.
@@ -3533,7 +3527,7 @@ add_test(NAME test_rtcp_processor
     COMMAND $<TARGET_FILE:test_rtcp_processor>)
 set_tests_properties(test_rtcp_processor PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_rtcp_processor
+    nimrtc_gtest_discover_tests(test_rtcp_processor
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -3614,7 +3608,7 @@ add_test(NAME test_engine_video_pipeline
     COMMAND $<TARGET_FILE:test_engine_video_pipeline>)
 set_tests_properties(test_engine_video_pipeline PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_video_pipeline
+    nimrtc_gtest_discover_tests(test_engine_video_pipeline
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -3625,8 +3619,7 @@ endif()
 #
 # The slice moved the audio plane's *behaviour* out of the engine and into
 # an engine-private collaborator (`src/engine/src/audio_pipeline.cpp`), and
-# the move was mechanical.  The test drives that collaborator directly —
-# with fakes for the audio plugin seams and narrow callables for the
+# the move was mechanical.  The test drives that collaborator directly — # with fakes for the audio plugin seams and narrow callables for the
 # engine-level actions it borrows — because that is the shape it has: a
 # unit-testable object with no engine, no ICE, no DTLS and no crypto
 # behind it.  It asserts one promise per test (B-16 init resolution, the
@@ -3685,7 +3678,7 @@ add_test(NAME test_engine_audio_pipeline
     COMMAND $<TARGET_FILE:test_engine_audio_pipeline>)
 set_tests_properties(test_engine_audio_pipeline PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_engine_audio_pipeline
+    nimrtc_gtest_discover_tests(test_engine_audio_pipeline
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -3731,7 +3724,7 @@ add_test(NAME test_video_render_path
     COMMAND $<TARGET_FILE:test_video_render_path>)
 set_tests_properties(test_video_render_path PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_render_path
+    nimrtc_gtest_discover_tests(test_video_render_path
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -3739,7 +3732,7 @@ endif()
 # ---------------------------------------------------------------------------
 # Architecture-remediation Phase 0.3 — the hot-path performance baseline.
 #
-# Phase 3 ("消除热路径上的分配与拷贝") needs a number to compare against,
+# Phase 3 ("娑堥櫎鐑矾寰勪笂鐨勫垎閰嶄笌鎷疯礉") needs a number to compare against,
 # and §0.3 asks for three of them: `send_video()` at 1080p30 (per-call
 # heap allocations + CPU), `tick()` (p99), and the scheduler under load
 # (`drain_with()` vs. a concurrent `enqueue()`).
@@ -4027,8 +4020,7 @@ endif()
 # The zero-allocation regression gate.
 #
 # The benchmark itself is NOT a ctest case (see the comment above): the
-# timing numbers are machine-dependent.  The *allocation* count is not —
-# it is exact, and the engine runs no background threads in the "shell"
+# timing numbers are machine-dependent.  The *allocation* count is not — # it is exact, and the engine runs no background threads in the "shell"
 # profile, so every allocation counted during the measured region belongs
 # to the `send_video()` call itself.
 #

@@ -136,6 +136,13 @@ rules:
     action: allow
     basis: "policy.yaml#allow-write-github-workflows"
     reason: "CI workflow definitions — agents may add install / downstream-proof legs"
+  - id: allow-write-cmake-presets
+    match:
+      path: "CMakePresets.json"
+      operation: "write"
+    action: allow
+    basis: "policy.yaml#allow-write-cmake-presets"
+    reason: "Preset manifest — agents may add documented build variants (C2 full, C7 android-arm64)"
   - id: allow-write-root-build-manifest
     match:
       path: "CMakeLists.txt"

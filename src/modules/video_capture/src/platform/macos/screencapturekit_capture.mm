@@ -659,6 +659,10 @@ ScreenCaptureKitCapture::platform_supported_formats(
     return impl_ ? impl_->supported_formats(device_id)
                  : std::vector<plugins::CaptureFormat>{};
 #else
+    // ScreenCaptureKit is unavailable (an iOS build, or a macOS build
+    // whose SDK predates 12.3): there is no device to describe, so the
+    // answer is "no formats" — and the id is deliberately unread.
+    (void)device_id;
     return {};
 #endif
 }

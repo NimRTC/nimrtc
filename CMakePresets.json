@@ -116,6 +116,36 @@
       }
     },
     {
+      "name": "full",
+      "displayName": "Full media (GCC/Clang, Linux)",
+      "description": "Release build with the real codecs on: OpenH264 (H.264) + dav1d (AV1) + examples. The *defaults* stay OFF (binary size is the selling point) — this preset is the documented variant for 'I want real video'.",
+      "inherits": ["dev.gcc"],
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "ON",
+        "NIMRTC_PLUGINS_OPENH264": "ON",
+        "NIMRTC_PLUGINS_DAV1D": "ON",
+        "NIMRTC_BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
+      "name": "full.msvc",
+      "displayName": "Full media (MSVC, Windows)",
+      "description": "Release build with the real codecs on: OpenH264 (H.264) + dav1d (AV1) + examples. The *defaults* stay OFF (binary size is the selling point) — this preset is the documented variant for 'I want real video'.",
+      "inherits": ["dev.msvc"],
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "ON",
+        "NIMRTC_PLUGINS_OPENH264": "ON",
+        "NIMRTC_PLUGINS_DAV1D": "ON",
+        "NIMRTC_BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
       "name": "debug.aarch64",
       "displayName": "Debug (GCC/Clang, aarch64-Linux)",
       "description": "Debug build targeting aarch64-linux-gnu (cross or native arm64)",
@@ -277,6 +307,8 @@
       "inherits": ["dev.ohos"],
       "toolchainFile": "${sourceDir}/cmake/toolchains/ohos-aarch64.cmake",
       "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_SYSTEM_NAME": "OHOS",
         "CMAKE_SYSTEM_PROCESSOR": "aarch64",
         "CMAKE_BUILD_TYPE": "Debug",
@@ -292,12 +324,80 @@
       "inherits": ["dev.ohos"],
       "toolchainFile": "${sourceDir}/cmake/toolchains/ohos-aarch64.cmake",
       "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_SYSTEM_NAME": "OHOS",
         "CMAKE_SYSTEM_PROCESSOR": "aarch64",
         "CMAKE_BUILD_TYPE": "Release",
         "NIMRTC_ASAN": "OFF",
         "NIMRTC_UBSAN": "OFF",
         "NIMRTC_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+
+    {
+      "name": "android-arm64",
+      "displayName": "Android (arm64-v8a, NDK cross)",
+      "description": "Cross build for Android arm64-v8a via the NDK toolchain. Requires ANDROID_NDK_HOME (or ANDROID_NDK_ROOT).",
+      "binaryDir": "${sourceDir}/build-android",
+      "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-26",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "NIMRTC_BUILD_TESTS": "OFF",
+        "NIMRTC_BUILD_EXAMPLES": "OFF",
+        "NIMRTC_MODULE_WEB_TRANSPORT": "OFF",
+        "NIMRTC_VENDORED_WEBRTC_APM": "OFF",
+        "CAN_COMPILE_SME": "FALSE",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+
+    {
+      "name": "ios-arm64",
+      "displayName": "iOS (arm64, Xcode cross)",
+      "description": "Cross build for iOS arm64 (device) via the thin Xcode toolchain. macOS host only. Set NIMRTC_IOS_SDK=simulator for an Apple-silicon simulator slice.",
+      "binaryDir": "${sourceDir}/build-ios",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/ios-arm64.cmake",
+      "cacheVariables": {
+        "NIMRTC_IOS_SDK": "device",
+        "NIMRTC_IOS_DEPLOYMENT_TARGET": "16.0",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "NIMRTC_BUILD_TESTS": "OFF",
+        "NIMRTC_BUILD_EXAMPLES": "OFF",
+        "NIMRTC_MODULE_WEB_TRANSPORT": "OFF",
+        "NIMRTC_VENDORED_WEBRTC_APM": "OFF",
+        "CAN_COMPILE_SME": "FALSE",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+
+    {
+      "name": "wasm",
+      "displayName": "WebAssembly (Emscripten, wasm32)",
+      "description": "Cross build for wasm32 via Emscripten. Requires an activated emsdk (emcc on PATH). WebTransport/msquic is off: it has no wasm32 platform layer.",
+      "binaryDir": "${sourceDir}/build-wasm",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/wasm32-emscripten.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "NIMRTC_BUILD_TESTS": "OFF",
+        "NIMRTC_BUILD_WASM_SMOKE": "ON",
+  "NIMRTC_BUILD_WASM_TESTS": "ON",
+        "NIMRTC_BUILD_EXAMPLES": "OFF",
+        "NIMRTC_MODULE_WEB_TRANSPORT": "OFF",
+        "NIMRTC_VENDORED_WEBRTC_APM": "OFF",
+        "CAN_COMPILE_SME": "FALSE",
+        "NIMRTC_ASAN": "OFF",
+        "NIMRTC_UBSAN": "OFF",
+        "NIMRTC_WARNINGS_AS_ERRORS": "OFF",
+        "CMAKE_C_FLAGS": "-Wno-unsequenced-volatile -Wno-incompatible-pointer-types -pthread",
+        "CMAKE_CXX_FLAGS": "-Wno-unsequenced-volatile -pthread -include stdlib.h -include locale.h -D_GNU_SOURCE",
+  "NIMRTC_WASM_COVERAGE": "ON"
       }
     }
   ],
@@ -322,6 +422,16 @@
       "name": "debug.macos",
       "displayName": "Build: Debug (Apple Clang, macOS)",
       "configurePreset": "debug.macos"
+    },
+    {
+      "name": "full",
+      "displayName": "Build: Full media (Linux)",
+      "configurePreset": "full"
+    },
+    {
+      "name": "full.msvc",
+      "displayName": "Build: Full media (MSVC, Windows)",
+      "configurePreset": "full.msvc"
     },
     {
       "name": "debug.aarch64",
@@ -387,6 +497,16 @@
       "name": "release.ohos-arm64",
       "displayName": "Build: Release (OHOS aarch64)",
       "configurePreset": "release.ohos-arm64"
+    },
+    {
+      "name": "android-arm64",
+      "displayName": "Build: Android (arm64-v8a)",
+      "configurePreset": "android-arm64"
+    },
+    {
+      "name": "ios-arm64",
+      "displayName": "Build: iOS (arm64)",
+      "configurePreset": "ios-arm64"
     }
   ],
   "testPresets": [

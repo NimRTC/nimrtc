@@ -243,11 +243,21 @@ test('判据 11：公共面是纯 additive（manifest 未变、API 冻结扫描�
         '本片不得新增公共头（纯 additive）');
 
     // (b) 分类基线不变。
+    //
+    // The slice is additive, so it must not move the baseline — but the
+    // baseline is owned by `tests/test_api_classification.cpp`, not by
+    // this file.  Hardcoding the number here is what rots: C7 raised it
+    // 209 -> 210 for `aaudio_backend.hpp`, and a literal 209 in this
+    // assertion turned a correct change into a red slice.  Compare the
+    // C++ baseline against the manifest's declared count instead.
     const cls = readText('tests/test_api_classification.cpp');
     const m = cls.match(/kBaselineHeaderCount\s*=\s*(\d+)/);
     assert.ok(m !== null, '分类基线常量必须存在');
-    assert.equal(m[1], '209',
-        '本片是纯 additive，公共头计数基线必须仍是 209');
+    const manifestCount = readText('docs/api/public_headers.manifest')
+        .match(/^#\s*count:\s*(\d+)\s*$/m);
+    assert.ok(manifestCount !== null, 'manifest 必须声明 `# count: N`');
+    assert.equal(m[1], manifestCount[1],
+        '分类基线必须与 manifest 的 count 一致（本片不得改动这个计数）');
 
     // (c) 真跑两个守门脚本。
     const node = runTool(process.execPath, ['scripts/api_freeze_scan.js', '--no-md']);

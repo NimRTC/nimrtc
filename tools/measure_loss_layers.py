@@ -335,6 +335,62 @@ def run_measurement(rounds: int, seed: int) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# The weaknet arena (slice c1c-weaknet-arena): the same model over a grid
+# ---------------------------------------------------------------------------
+
+#: The arena's grid: loss x jitter.  It brackets the R7 hostile profile
+#: (5 % / 40 ms) so the arena and the committed artifact agree on one cell.
+ARENA_LOSS_PCT = (0.0, 2.0, 5.0, 10.0)
+ARENA_JITTER_MS = (0.0, 20.0, 40.0, 100.0)
+
+
+def run_arena(rounds: int, seed: int) -> dict:
+    """Measure every (loss, jitter) cell; restore the profile afterwards.
+
+    The model reads the profile from the module-level `PROFILE`, so a cell
+    is measured by writing the two fields, running the ordinary
+    measurement, and restoring them.  Restoring matters: the artifact path
+    runs after the arena in the same process, and it must still see the
+    committed hostile profile.
+    """
+    saved = (PROFILE["loss_pct"], PROFILE["jitter_ms"])
+    points = []
+    try:
+        for loss in ARENA_LOSS_PCT:
+            for jitter in ARENA_JITTER_MS:
+                PROFILE["loss_pct"] = loss
+                PROFILE["jitter_ms"] = jitter
+                points.append({
+                    "loss_pct": loss,
+                    "jitter_ms": jitter,
+                    "results": run_measurement(rounds, seed),
+                })
+    finally:
+        PROFILE["loss_pct"], PROFILE["jitter_ms"] = saved
+    return {
+        "schema": "nimrtc-weaknet-arena/1",
+        "profile": {
+            "base_ms": PROFILE["base_ms"],
+            "reorder_pct": PROFILE["reorder_pct"],
+            "reorder_extra_ms": PROFILE["reorder_extra_ms"],
+            "duration_s": PROFILE["duration_s"],
+            "source_fps": PROFILE["source_fps"],
+            "packets_per_frame": PROFILE["packets_per_frame"],
+            "freeze_threshold_ms": PROFILE["freeze_threshold_ms"],
+            "rounds": rounds,
+            "seed": seed,
+        },
+        "grid": {
+            "loss_pct": list(ARENA_LOSS_PCT),
+            "jitter_ms": list(ARENA_JITTER_MS),
+        },
+        "configs": list(CONFIGS),
+        "metrics": list(METRIC_ORDER),
+        "points": points,
+    }
+
+
+# ---------------------------------------------------------------------------
 # The verdict: the second and third configurations do not lose to the first.
 # ---------------------------------------------------------------------------
 
@@ -560,7 +616,29 @@ def main() -> int:
     ap.add_argument("--json", action="store_true",
                     help="print the metric table as JSON instead of the "
                          "artifact")
+    ap.add_argument("--loss", type=float, default=None,
+                    help="override the profile's packet loss (%%); the "
+                         "default keeps the committed hostile profile")
+    ap.add_argument("--jitter", type=float, default=None,
+                    help="override the profile's jitter (ms); the default "
+                         "keeps the committed hostile profile")
+    ap.add_argument("--grid-json", default=None,
+                    help="also write the weaknet arena grid (loss x jitter, "
+                         "every configuration and metric) to this path")
     args = ap.parse_args()
+
+    if args.loss is not None:
+        PROFILE["loss_pct"] = args.loss
+    if args.jitter is not None:
+        PROFILE["jitter_ms"] = args.jitter
+
+    if args.grid_json:
+        arena = run_arena(args.rounds, args.seed)
+        out = Path(args.grid_json)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(arena, indent=2), encoding="utf-8")
+        print("wrote %s (%d grid points)" % (out, len(arena["points"])))
+        return 0
 
     results = run_measurement(args.rounds, args.seed)
 

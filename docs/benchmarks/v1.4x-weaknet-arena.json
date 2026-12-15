@@ -1,0 +1,474 @@
+{
+  "schema": "nimrtc-weaknet-arena/1",
+  "profile": {
+    "base_ms": 80.0,
+    "reorder_pct": 10.0,
+    "reorder_extra_ms": 25.0,
+    "duration_s": 60.0,
+    "source_fps": 30,
+    "packets_per_frame": 4,
+    "freeze_threshold_ms": 150.0,
+    "rounds": 5,
+    "seed": 1
+  },
+  "grid": {
+    "loss_pct": [
+      0.0,
+      2.0,
+      5.0,
+      10.0
+    ],
+    "jitter_ms": [
+      0.0,
+      20.0,
+      40.0,
+      100.0
+    ]
+  },
+  "configs": [
+    "rtx_only",
+    "rtx_fec",
+    "rtx_fec_simulcast"
+  ],
+  "metrics": [
+    "freeze_count",
+    "p95_latency_ms",
+    "nack_rate",
+    "fec_recovered",
+    "layer_switches"
+  ],
+  "points": [
+    {
+      "loss_pct": 0.0,
+      "jitter_ms": 0.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 105.0,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 105.0,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 105.0,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        }
+      }
+    },
+    {
+      "loss_pct": 0.0,
+      "jitter_ms": 20.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 122.344,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 122.904,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 122.826,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        }
+      }
+    },
+    {
+      "loss_pct": 0.0,
+      "jitter_ms": 40.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 139.686,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 140.802,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 140.658,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        }
+      }
+    },
+    {
+      "loss_pct": 0.0,
+      "jitter_ms": 100.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 146.4,
+          "p95_latency_ms": 191.724,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 188.8,
+          "p95_latency_ms": 194.512,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 188.8,
+          "p95_latency_ms": 194.138,
+          "nack_rate": 0.0,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        }
+      }
+    },
+    {
+      "loss_pct": 2.0,
+      "jitter_ms": 0.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 3.2,
+          "p95_latency_ms": 160.0,
+          "nack_rate": 0.020722,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 0.0,
+          "p95_latency_ms": 105.0,
+          "nack_rate": 0.001111,
+          "fec_recovered": 128.8,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 0.2,
+          "p95_latency_ms": 105.0,
+          "nack_rate": 0.0016,
+          "fec_recovered": 132.8,
+          "layer_switches": 0.0
+        }
+      }
+    },
+    {
+      "loss_pct": 2.0,
+      "jitter_ms": 20.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 49.2,
+          "p95_latency_ms": 177.28,
+          "nack_rate": 0.020722,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 3.2,
+          "p95_latency_ms": 122.99,
+          "nack_rate": 0.001111,
+          "fec_recovered": 128.8,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 4.6,
+          "p95_latency_ms": 123.058,
+          "nack_rate": 0.0016,
+          "fec_recovered": 132.8,
+          "layer_switches": 0.0
+        }
+      }
+    },
+    {
+      "loss_pct": 2.0,
+      "jitter_ms": 40.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 118.8,
+          "p95_latency_ms": 194.564,
+          "nack_rate": 0.020722,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 5.6,
+          "p95_latency_ms": 140.978,
+          "nack_rate": 0.001111,
+          "fec_recovered": 128.8,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 8.0,
+          "p95_latency_ms": 141.114,
+          "nack_rate": 0.0016,
+          "fec_recovered": 132.8,
+          "layer_switches": 0.0
+        }
+      }
+    },
+    {
+      "loss_pct": 2.0,
+      "jitter_ms": 100.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 273.0,
+          "p95_latency_ms": 246.41,
+          "nack_rate": 0.020722,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 190.2,
+          "p95_latency_ms": 194.94,
+          "nack_rate": 0.001111,
+          "fec_recovered": 128.8,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 192.8,
+          "p95_latency_ms": 195.118,
+          "nack_rate": 0.0016,
+          "fec_recovered": 132.8,
+          "layer_switches": 0.0
+        }
+      }
+    },
+    {
+      "loss_pct": 5.0,
+      "jitter_ms": 0.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 17.2,
+          "p95_latency_ms": 160.0,
+          "nack_rate": 0.051667,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 3.6,
+          "p95_latency_ms": 105.0,
+          "nack_rate": 0.007667,
+          "fec_recovered": 296.8,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 4.2,
+          "p95_latency_ms": 105.0,
+          "nack_rate": 0.009694,
+          "fec_recovered": 228.0,
+          "layer_switches": 9.6
+        }
+      }
+    },
+    {
+      "loss_pct": 5.0,
+      "jitter_ms": 20.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 125.4,
+          "p95_latency_ms": 186.328,
+          "nack_rate": 0.051667,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 20.0,
+          "p95_latency_ms": 123.676,
+          "nack_rate": 0.007667,
+          "fec_recovered": 296.8,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 20.2,
+          "p95_latency_ms": 123.724,
+          "nack_rate": 0.009694,
+          "fec_recovered": 228.0,
+          "layer_switches": 9.6
+        }
+      }
+    },
+    {
+      "loss_pct": 5.0,
+      "jitter_ms": 40.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 276.4,
+          "p95_latency_ms": 212.658,
+          "nack_rate": 0.051667,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 36.4,
+          "p95_latency_ms": 142.354,
+          "nack_rate": 0.007667,
+          "fec_recovered": 296.8,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 34.8,
+          "p95_latency_ms": 142.45,
+          "nack_rate": 0.009694,
+          "fec_recovered": 228.0,
+          "layer_switches": 9.6
+        }
+      }
+    },
+    {
+      "loss_pct": 5.0,
+      "jitter_ms": 100.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 441.4,
+          "p95_latency_ms": 291.646,
+          "nack_rate": 0.051667,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 215.0,
+          "p95_latency_ms": 198.152,
+          "nack_rate": 0.007667,
+          "fec_recovered": 296.8,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 167.8,
+          "p95_latency_ms": 198.572,
+          "nack_rate": 0.009694,
+          "fec_recovered": 228.0,
+          "layer_switches": 9.6
+        }
+      }
+    },
+    {
+      "loss_pct": 10.0,
+      "jitter_ms": 0.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 68.4,
+          "p95_latency_ms": 160.0,
+          "nack_rate": 0.110694,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 24.8,
+          "p95_latency_ms": 160.0,
+          "nack_rate": 0.031089,
+          "fec_recovered": 482.2,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 6.2,
+          "p95_latency_ms": 105.0,
+          "nack_rate": 0.019252,
+          "fec_recovered": 173.8,
+          "layer_switches": 7.0
+        }
+      }
+    },
+    {
+      "loss_pct": 10.0,
+      "jitter_ms": 20.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 274.8,
+          "p95_latency_ms": 194.648,
+          "nack_rate": 0.110694,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 86.0,
+          "p95_latency_ms": 182.462,
+          "nack_rate": 0.031089,
+          "fec_recovered": 482.2,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 11.0,
+          "p95_latency_ms": 124.032,
+          "nack_rate": 0.019252,
+          "fec_recovered": 173.8,
+          "layer_switches": 7.0
+        }
+      }
+    },
+    {
+      "loss_pct": 10.0,
+      "jitter_ms": 40.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 533.8,
+          "p95_latency_ms": 229.296,
+          "nack_rate": 0.110694,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 139.6,
+          "p95_latency_ms": 204.928,
+          "nack_rate": 0.031089,
+          "fec_recovered": 482.2,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 20.8,
+          "p95_latency_ms": 143.06,
+          "nack_rate": 0.019252,
+          "fec_recovered": 173.8,
+          "layer_switches": 7.0
+        }
+      }
+    },
+    {
+      "loss_pct": 10.0,
+      "jitter_ms": 100.0,
+      "results": {
+        "rtx_only": {
+          "freeze_count": 698.2,
+          "p95_latency_ms": 333.242,
+          "nack_rate": 0.110694,
+          "fec_recovered": 0.0,
+          "layer_switches": 0.0
+        },
+        "rtx_fec": {
+          "freeze_count": 307.8,
+          "p95_latency_ms": 272.322,
+          "nack_rate": 0.031089,
+          "fec_recovered": 482.2,
+          "layer_switches": 0.0
+        },
+        "rtx_fec_simulcast": {
+          "freeze_count": 48.4,
+          "p95_latency_ms": 199.702,
+          "nack_rate": 0.019252,
+          "fec_recovered": 173.8,
+          "layer_switches": 7.0
+        }
+      }
+    }
+  ]
+}

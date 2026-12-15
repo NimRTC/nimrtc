@@ -35,6 +35,9 @@ endif()
 # -----------------------------------------------------------------------------
 # test_datachannel — interface + SimpleDataChannelFactory (P1 surface)
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_datachannel test_datachannel.cpp)
 
 set_target_properties(test_datachannel PROPERTIES
@@ -75,10 +78,10 @@ target_link_libraries(test_sctp_data_channel PRIVATE
 # NOTE: No top-level add_test() —see modules/audio3a/tests/CMakeLists.txt
 # for the rationale (CMake 4.0 multi-config conditional bug).
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_datachannel
+    nimrtc_gtest_discover_tests(test_datachannel
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_sctp_data_channel
+    nimrtc_gtest_discover_tests(test_sctp_data_channel
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>NimRTC stats viewer</title>
+  <!--
+    The viewer half of C1: load a stats-dump JSONL and plot it.
+    Zero dependencies, works offline: open this file directly in a browser.
+  -->
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.4 system-ui, sans-serif; }
+    body { margin: 16px; display: flex; gap: 16px; }
+    #side { width: 280px; }
+    #fields { max-height: 70vh; overflow: auto; margin-top: 8px; }
+    #fields label { display: block; padding: 2px 4px; cursor: pointer; }
+    #chart { flex: 1; min-width: 480px; }
+    canvas { width: 100%; height: 480px; border: 1px solid #8884; }
+    #status { color: #888; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div id="side">
+    <label>Stats dump (JSONL from stats-dump):
+      <input id="file" type="file" accept=".jsonl,.txt,application/json" />
+    </label>
+    <div id="fields"></div>
+    <div id="status">No data loaded.</div>
+  </div>
+  <div id="chart"><canvas id="canvas" width="960" height="480"></canvas></div>
+
+  <script type="module">
+    import { parseJsonl, toSeries, fieldNames } from './series.mjs';
+
+    const COLORS = ['#4e79a7', '#f28e2b', '#e15759', '#76b7b2', '#59a14f',
+                    '#edc948', '#b07aa1', '#ff9da7', '#9c755f', '#bab0ac'];
+
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const fieldsEl = document.getElementById('fields');
+    const statusEl = document.getElementById('status');
+    let series = {};
+    const selected = new Set();
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const chosen = [...selected].filter((f) => series[f]?.length);
+      if (chosen.length === 0) return;
+
+      let tMin = Infinity, tMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+      for (const f of chosen) {
+        for (const p of series[f]) {
+          tMin = Math.min(tMin, p.t_us); tMax = Math.max(tMax, p.t_us);
+          vMin = Math.min(vMin, p.value); vMax = Math.max(vMax, p.value);
+        }
+      }
+      const pad = 32;
+      const w = canvas.width - pad * 2, h = canvas.height - pad * 2;
+      const spanT = tMax - tMin || 1;
+      const spanV = vMax - vMin || 1;
+      const x = (t) => pad + ((t - tMin) / spanT) * w;
+      const y = (v) => pad + h - ((v - vMin) / spanV) * h;
+
+      // axes
+      ctx.strokeStyle = '#8886'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad, pad); ctx.lineTo(pad, pad + h); ctx.lineTo(pad + w, pad + h);
+      ctx.stroke();
+      ctx.fillStyle = '#888'; ctx.font = '11px system-ui';
+      ctx.fillText(String(vMin), 2, pad + h);
+      ctx.fillText(String(vMax), 2, pad + 4);
+      ctx.fillText(`${(tMin / 1000).toFixed(1)}s`, pad, canvas.height - 8);
+      ctx.fillText(`${(tMax / 1000).toFixed(1)}s`, pad + w - 32, canvas.height - 8);
+
+      chosen.forEach((f, i) => {
+        const color = COLORS[i % COLORS.length];
+        ctx.strokeStyle = color; ctx.lineWidth = 2;
+        ctx.beginPath();
+        series[f].forEach((p, j) => {
+          if (j === 0) ctx.moveTo(x(p.t_us), y(p.value));
+          else ctx.lineTo(x(p.t_us), y(p.value));
+        });
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.fillText(f, pad + 8, pad + 14 + i * 14);
+      });
+    }
+
+    function rebuildFieldList() {
+      fieldsEl.innerHTML = '';
+      for (const f of fieldNames(series)) {
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = selected.has(f);
+        box.addEventListener('change', () => {
+          if (box.checked) selected.add(f); else selected.delete(f);
+          draw();
+        });
+        label.append(box, ' ', f);
+        fieldsEl.append(label);
+      }
+    }
+
+    document.getElementById('file').addEventListener('change', async (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      const lines = parseJsonl(text);
+      series = toSeries(lines);
+      selected.clear();
+      const names = fieldNames(series);
+      // Pre-select the traffic counters a first look wants.
+      for (const f of ['video_frames_sent', 'video_packets_sent',
+                       'video_frames_received', 'video_nack_seqs_queued']) {
+        if (names.includes(f)) selected.add(f);
+      }
+      if (selected.size === 0 && names.length > 0) selected.add(names[0]);
+      rebuildFieldList();
+      statusEl.textContent =
+        `${lines.length} snapshots, ${names.length} fields` +
+        (lines.length > 0 ? `, side=${lines[0].side || '?'}` : '');
+      draw();
+    });
+  </script>
+</body>
+</html>

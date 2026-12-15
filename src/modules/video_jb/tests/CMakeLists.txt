@@ -22,6 +22,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_video_jb test_video_jb.cpp)
 
 set_target_properties(test_video_jb PROPERTIES
@@ -42,7 +45,7 @@ add_test(NAME modules_video_jb_tests_test_video_jb
 set_tests_properties(modules_video_jb_tests_test_video_jb PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_jb
+    nimrtc_gtest_discover_tests(test_video_jb
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

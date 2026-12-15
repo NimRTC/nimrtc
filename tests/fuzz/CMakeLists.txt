@@ -70,6 +70,9 @@ set_target_properties(nimrtc_fuzz_targets PROPERTIES
 # ----------------------------------------------------------------------------
 # The corpus replay driver (runs everywhere)
 # ----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_fuzz_replay
     fuzz_replay.cpp)
 

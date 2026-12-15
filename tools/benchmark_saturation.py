@@ -667,7 +667,8 @@ def main() -> int:
     ap.add_argument("--recovery-s", type=float, default=45.0,
                     help="the recovery phase's length, in seconds "
                          "(default: 45)")
-    ap.add_argument("--bwe", choices=("aimd", "goog-cc"), default="aimd",
+    ap.add_argument("--bwe", choices=("aimd", "goog-cc", "goog-cc-startup"),
+                    default="aimd",
                     help="the bandwidth estimator to drive (default: aimd)")
     ap.add_argument("--mode", choices=("quality", "smoothness"),
                     default="smoothness",

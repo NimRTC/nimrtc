@@ -838,6 +838,262 @@ jobs:
           ctest --preset tests.msvc -R test_dtls_gmssl_tlcp --output-on-failure
 
   # ---------------------------------------------------------------------------
+  # Android (arm64-v8a): the NDK cross build (v1.4.x Track C, C7).
+  #
+  # The owner decided mobile is a product goal, Android first.  This leg
+  # proves the preset configures and the engine + audio-device modules
+  # compile for arm64-v8a on a clean runner.  It builds no tests (the
+  # NDK has no device to run them on), so the value is exactly that the
+  # cross toolchain accepts the tree.
+  # ---------------------------------------------------------------------------
+  android-arm64:
+    name: android-arm64 / ndk
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-android-arm64
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install the Android NDK
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+
+      - name: Configure (arm64-v8a)
+        run: cmake --preset android-arm64 -G Ninja
+
+      - name: Build the engine for Android
+        run: cmake --build build-android --target nimrtc_engine nimrtc_audio_device -j 2
+
+  # ---------------------------------------------------------------------------
+  # OpenHarmony: cross-compile the engine + smoke executable for aarch64.
+  #
+  # Cross-compiling does NOT need an arm64 host: the target triple is
+  # fixed by the toolchain file, and the OHOS SDK's own clang is an
+  # x86_64 host binary (`native/llvm/bin/clang`).  Running on
+  # `ubuntu-24.04-arm` failed with "cannot execute binary file: Exec
+  # format error" (exit 126) -- the SDK toolchain cannot run there -- so
+  # this leg uses an x86_64 runner.  The SDK download is ~3.4 GiB, so it
+  # is cached and skipped when OHOS_SDK_NATIVE already points at a tree.
+  #
+  # This leg is BUILD ONLY on purpose: running the smoke executable needs
+  # an OHOS device or the HarmonyOS Emulator (Windows + hypervisor + a
+  # Huawei account), neither of which a GitHub-hosted runner offers.  The
+  # emulator run is done locally (see docs/guides/building-on-openharmony-windows.md);
+  # here we prove the cross-compile + link still work.
+  # ---------------------------------------------------------------------------
+  ohos-arm64:
+    name: ohos-arm64 / cross-compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-ohos-arm64
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build tar xz-utils
+
+      - name: Cache the OpenHarmony SDK
+        id: ohos-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ohos-sdk
+          key: ohos-sdk-7.0-Release-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Download the OpenHarmony SDK
+        if: steps.ohos-sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ohos-sdk.tar.gz" \
+            https://repo.huaweicloud.com/openharmony/os/7.0-Release/ohos-sdk-windows_linux-public_20260829.tar.gz
+          mkdir -p "$RUNNER_TEMP/ohos-sdk"
+          tar -xzf "$RUNNER_TEMP/ohos-sdk.tar.gz" -C "$RUNNER_TEMP/ohos-sdk" ohos-sdk/linux
+          cd "$RUNNER_TEMP/ohos-sdk/ohos-sdk/linux"
+          unzip -q native-linux-x64-*.zip        -d ../../sdk
+          unzip -q toolchains-linux-x64-*.zip    -d ../../sdk
+
+      - name: Build the engine + smoke for OpenHarmony (aarch64)
+        env:
+          OHOS_SDK_NATIVE: ${{ runner.temp }}/ohos-sdk/sdk/native
+          ENABLE_GMSSL: "ON"
+          BUILD_DIR: ${{ runner.temp }}/build-ohos
+        run: |
+          chmod +x scripts/build_ohos.sh
+          ./scripts/build_ohos.sh
+          file "$RUNNER_TEMP/build-ohos/ohos_smoke" | tee "$RUNNER_TEMP/ohos_smoke.file"
+          # The runner is x86_64 while the target is aarch64: the smoke must
+          # be an ARM ELF.  Assert the ARM architecture positively -- a bare
+          # `! grep x86-64` also passes on an empty or unreadable file.
+          grep -q 'ARM aarch64' "$RUNNER_TEMP/ohos_smoke.file"
+
+      - name: Upload the smoke executable on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-ohos-arm64-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-ohos
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # iOS: cross-compile the engine for the arm64 simulator.
+  #
+  # This leg proves the iOS build still compiles and links on an Apple
+  # runner (macos-15 is arm64, so the simulator slice is native).  It is
+  # BUILD ONLY: running on the simulator would need `xcrun simctl` and a
+  # booted device, which the C9/C10 slices already verified by hand on a
+  # real Mac (8/8 checks) -- here we keep the compile from regressing.
+  #
+  # NIMRTC_USE_PORTAUDIO is off on iOS by design: PortAudio's Apple
+  # backend is Core Audio *HAL*, which the iOS SDK does not expose.  The
+  # audio path is the AVAudioSession + RemoteIO backend (P2.1) or the
+  # synthetic device.
+  # ---------------------------------------------------------------------------
+  ios-arm64:
+    name: ios-arm64 / simulator cross-compile
+    runs-on: macos-15
+    timeout-minutes: 60
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-ios-arm64
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Configure (iOS simulator, arm64)
+        run: |
+          cmake -S . -B build-ios -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/ios-arm64.cmake" \
+            -DNIMRTC_IOS_SDK=simulator \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DNIMRTC_BUILD_TESTS=OFF \
+            -DNIMRTC_BUILD_EXAMPLES=OFF \
+            -DNIMRTC_MODULE_WEB_TRANSPORT=OFF \
+            -DNIMRTC_VENDORED_WEBRTC_APM=OFF \
+            -DNIMRTC_VENDORED_PORTAUDIO=OFF
+
+      - name: Build the engine + audio device for iOS
+        run: cmake --build build-ios --target nimrtc_engine nimrtc_audio_device -j 2
+
+  # ---------------------------------------------------------------------------
+  # WebAssembly (Emscripten, wasm32): build the engine and the runtime smoke,
+  # then run the smoke under Node.
+  #
+  # The smoke is a real CMake target (tests/wasm/CMakeLists.txt) linked
+  # against `nimrtc_engine`, so a change to any module it reaches either
+  # links or fails here.  Without this leg the wasm build was outside both
+  # CI and the merge gate -- a change to video_capture, jb stats or
+  # web_transport could break it silently, exactly the way the Chrome
+  # interop leg once sat outside the gate.
+  #
+  # The ICE loopback check skips under Node (Emscripten's socket layer is
+  # TCP-only there, so no UDP port can be bound) but the DTLS handshake and
+  # SRTP key export run for real.  A regression in either fails the leg.
+  # ---------------------------------------------------------------------------
+  wasm32:
+    name: wasm32 / emscripten
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-wasm32
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install Chrome for the browser smoke
+        run: |
+          # The browser leg runs the same smoke in headless Chrome (the
+          # only runtime with a real UDP socket layer).  The GitHub
+          # ubuntu runner has no Chrome preinstalled.
+          wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get install -y /tmp/chrome.deb
+
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.5
+
+      - name: Configure (wasm preset)
+        # Examples are on so the wasm engine example is built and run too.
+        run: emcmake cmake --preset wasm -DNIMRTC_BUILD_EXAMPLES=ON
+
+      - name: Build the engine + smoke
+        run: cmake --build build-wasm --target nimrtc_wasm_smoke nimrtc_wasm_smoke_browser wasm-engine-demo -j 2
+
+      - name: Run the smoke under Node
+        working-directory: build-wasm/tests/wasm
+        run: |
+          # `ws` is the WebSocket layer Emscripten's socket shim expects.
+          npm install --no-save ws
+          node nimrtc_wasm_smoke.js /certs/server-ecc.pem /certs/ecc-key.pem
+
+      - name: Run the smoke in headless Chrome
+        # The browser runtime is the one with a real UDP socket layer, so
+        # here the ICE loopback is expected to connect instead of skipping.
+        # browser_smoke.mjs serves the page with the COOP/COEP headers
+        # SharedArrayBuffer needs and turns the page's exit code into ours.
+        working-directory: build-wasm/tests/wasm
+        run: node "$GITHUB_WORKSPACE/tests/wasm/browser_smoke.mjs" nimrtc_wasm_smoke_browser.html
+
+      - name: Build the wasm unit tests
+        run: cmake --build build-wasm --target wasm_test_sdp wasm_test_rtp wasm_test_jb wasm_test_bwe -j 2
+
+      - name: Run the wasm unit tests
+        # The pure-logic module suites, run under Node by ctest.
+        # NIMRTC_COV_DIR is what coverage_pre.js mounts so the .profraw
+        # files the Collect step merges actually land on disk.
+        run: |
+          mkdir -p build-wasm/coverage
+          NIMRTC_COV_DIR="$PWD/build-wasm/coverage" ctest --test-dir build-wasm -R "wasm_test_" --output-on-failure
+
+      - name: Run the wasm engine example
+        working-directory: build-wasm/examples
+        run: |
+          npm install --no-save ws
+          node wasm-engine-demo.js
+
+      - name: Collect wasm coverage
+        # The tests are built with LLVM source-based coverage (the wasm
+        # preset sets NIMRTC_WASM_COVERAGE); the script merges the profiles
+        # and writes build-wasm/coverage/wasm-lcov.info.
+        run: bash ./tools/wasm_coverage.sh --no-run
+
+      - name: Upload wasm coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-coverage-lcov
+          path: build-wasm/coverage/wasm-lcov.info
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
   # Real WebRTC APM: the "3A is enabled by default" leg (plan E3).
   #
   # Every other CI leg configures with -DNIMRTC_VENDORED_WEBRTC_APM=OFF, so
@@ -1015,6 +1271,21 @@ jobs:
 
       - name: Check Markdown links and anchors
         run: python tools/check_md_links.py
+
+      # Sources are UTF-8, and a tool that opens one with a Chinese code
+      # page and saves it back turns every multi-byte character into
+      # mojibake -- which the compiler accepts, because it is inside
+      # comments.  The v1.4.1 branch carried 46 such spots while a
+      # hand-rolled detector reported "no damage found": it only knew
+      # the shapes somebody had registered.  The detector now reverses
+      # the damage instead of matching it, and its self-test pins every
+      # shape, so a regression in it is caught here rather than by a
+      # reviewer reading a comment in a language they do not know.
+      - name: Self-test the mojibake detector
+        run: python tools/fix_gbk_mojibake.py --self-test
+
+      - name: Check the sources for GBK mojibake
+        run: python tools/fix_gbk_mojibake.py --check
 
       # The README is the front page, and it makes two claims about the
       # release: the badge says which version is published, and the

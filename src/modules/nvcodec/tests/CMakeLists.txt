@@ -48,6 +48,9 @@ endif()
 #     decode path can be verified on a host whose NVENC session is
 #     unusable.
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_nvcodec_roundtrip test_nvcodec_roundtrip.cpp)
 
 set_target_properties(test_nvcodec_roundtrip PROPERTIES
@@ -72,7 +75,7 @@ set_tests_properties(modules_nvcodec_tests_test_nvcodec_roundtrip
     PROPERTIES TIMEOUT 120)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_nvcodec_roundtrip
+    nimrtc_gtest_discover_tests(test_nvcodec_roundtrip
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -117,7 +120,7 @@ set_tests_properties(modules_nvcodec_tests_test_nvcodec_zero_copy
     PROPERTIES TIMEOUT 120)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_nvcodec_zero_copy
+    nimrtc_gtest_discover_tests(test_nvcodec_zero_copy
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -154,7 +157,7 @@ add_test(NAME modules_nvcodec_tests_test_vt_common
 set_tests_properties(modules_nvcodec_tests_test_vt_common PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_vt_common
+    nimrtc_gtest_discover_tests(test_vt_common
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()

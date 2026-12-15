@@ -21,6 +21,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_video_frame
     test_video_frame.cpp
     test_video_frame_color.cpp
@@ -42,7 +45,7 @@ add_test(NAME modules_video_frame_tests_test_video_frame
 set_tests_properties(modules_video_frame_tests_test_video_frame PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_frame
+    nimrtc_gtest_discover_tests(test_video_frame
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -85,7 +88,7 @@ add_test(NAME modules_video_frame_tests_test_video_frame_scaler
 set_tests_properties(modules_video_frame_tests_test_video_frame_scaler PROPERTIES TIMEOUT 120)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_frame_scaler
+    nimrtc_gtest_discover_tests(test_video_frame_scaler
         PROPERTIES TIMEOUT 120
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -113,7 +116,7 @@ set_tests_properties(modules_video_frame_tests_test_video_frame_roi
                      PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_frame_roi
+    nimrtc_gtest_discover_tests(test_video_frame_roi
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()

@@ -14,6 +14,9 @@
 # Uses GoogleTest (FetchContent if not installed).
 # =============================================================================
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 enable_testing()
 
 find_package(GTest QUIET)
@@ -78,7 +81,11 @@ add_test(NAME modules_assembly_tests COMMAND test_assembly)
 # ("."-relative path) resolves to ${CMAKE_BINARY_DIR}/profiles/.
 set_tests_properties(modules_assembly_tests PROPERTIES
     TIMEOUT 30
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    # Explicit LABELS: the directory default does not reach a test whose
+    # WORKING_DIRECTORY points elsewhere (verified on CMake 4.0) -- without
+    # this the test would be invisible to every gate.scope rule.
+    LABELS "assembly")
 
 # -----------------------------------------------------------------------------
 # The Profile JSON schema (v1.2) conformance test.
@@ -112,7 +119,11 @@ target_link_libraries(test_profile_schema PRIVATE
 add_test(NAME modules_assembly_profile_schema_tests COMMAND test_profile_schema)
 set_tests_properties(modules_assembly_profile_schema_tests PROPERTIES
     TIMEOUT 30
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    # Explicit LABELS: the directory default does not reach a test whose
+    # WORKING_DIRECTORY points elsewhere (verified on CMake 4.0) -- without
+    # this the test would be invisible to every gate.scope rule.
+    LABELS "assembly")
 
 # -----------------------------------------------------------------------------
 # The Profile → EngineConfig bridge (architecture remediation plan §4.2 / D2)
@@ -147,4 +158,8 @@ target_link_libraries(test_assembly_bridge PRIVATE
 add_test(NAME modules_assembly_bridge_tests COMMAND test_assembly_bridge)
 set_tests_properties(modules_assembly_bridge_tests PROPERTIES
     TIMEOUT 30
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    # Explicit LABELS: the directory default does not reach a test whose
+    # WORKING_DIRECTORY points elsewhere (verified on CMake 4.0) -- without
+    # this the test would be invisible to every gate.scope rule.
+    LABELS "assembly")

@@ -50,11 +50,40 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 
+#include <TargetConditionals.h>
+
 #include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
 #include <vector>
+
+// ---------------------------------------------------------------------------
+// The camera device types the discovery session asks for.
+//
+// `AVCaptureDeviceTypeExternalUnknown` is the macOS-only "any hot-pluggable
+// camera" bucket, and Apple marks it `API_UNAVAILABLE(ios)`: iOS has no
+// external-camera concept, every camera is a built-in one.  Naming the type
+// on iOS is a hard compile error, so the list is spelled out per platform
+// rather than shared.
+//
+// The iOS list adds the newer built-in cameras as well, since a phone's
+// ultra-wide / telephoto sensors each need to be enumerated for the user to
+// pick between them.
+// ---------------------------------------------------------------------------
+#if TARGET_OS_IPHONE
+    #define NIMRTC_AVF_DEVICE_TYPES                                         \
+        AVCaptureDeviceTypeBuiltInWideAngleCamera,                          \
+        AVCaptureDeviceTypeBuiltInUltraWideCamera,                          \
+        AVCaptureDeviceTypeBuiltInTelephotoCamera,                          \
+        AVCaptureDeviceTypeBuiltInDualCamera,                               \
+        AVCaptureDeviceTypeBuiltInDualWideCamera,                           \
+        AVCaptureDeviceTypeBuiltInTripleCamera
+#else
+    #define NIMRTC_AVF_DEVICE_TYPES                                         \
+        AVCaptureDeviceTypeBuiltInWideAngleCamera,                          \
+        AVCaptureDeviceTypeExternalUnknown
+#endif
 
 // The C callback the Objective-C delegate uses to hand a sample over.
 // It is a plain C function pointer so that the Objective-C class does
@@ -137,8 +166,7 @@ class AvfoundationCameraSource final : public ICameraFrameSource {
         AVCaptureDeviceDiscoverySession* discovery =
             [AVCaptureDeviceDiscoverySession
                 discoverySessionWithDeviceTypes:@[
-                    AVCaptureDeviceTypeBuiltInWideAngleCamera,
-                    AVCaptureDeviceTypeExternalUnknown
+                    NIMRTC_AVF_DEVICE_TYPES
                 ]
                                       mediaType:AVMediaTypeVideo
                                        position:AVCaptureDevicePositionUnspecified];
@@ -216,8 +244,7 @@ class AvfoundationCameraSource final : public ICameraFrameSource {
         AVCaptureDeviceDiscoverySession* discovery =
             [AVCaptureDeviceDiscoverySession
                 discoverySessionWithDeviceTypes:@[
-                    AVCaptureDeviceTypeBuiltInWideAngleCamera,
-                    AVCaptureDeviceTypeExternalUnknown
+                    NIMRTC_AVF_DEVICE_TYPES
                 ]
                                       mediaType:AVMediaTypeVideo
                                        position:AVCaptureDevicePositionUnspecified];

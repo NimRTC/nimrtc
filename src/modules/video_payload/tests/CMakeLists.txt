@@ -22,6 +22,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_video_payload
     test_h264.cpp test_vp8.cpp test_vp9.cpp test_h265.cpp test_av1.cpp)
 
@@ -41,7 +44,7 @@ add_test(NAME modules_video_payload_tests_test_video_payload
 set_tests_properties(modules_video_payload_tests_test_video_payload PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_video_payload
+    nimrtc_gtest_discover_tests(test_video_payload
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

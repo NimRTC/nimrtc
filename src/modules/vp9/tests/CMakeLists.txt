@@ -28,6 +28,9 @@ endif()
 # libvpx row is present only when the vendored build is compiled in, and
 # every unavailable row reports `available() == false` **with a reason**.
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_vp9_hw_backends test_hw_backends.cpp)
 
 set_target_properties(test_vp9_hw_backends PROPERTIES
@@ -48,7 +51,7 @@ add_test(NAME modules_vp9_tests_test_hw_backends
 set_tests_properties(modules_vp9_tests_test_hw_backends PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_vp9_hw_backends
+    nimrtc_gtest_discover_tests(test_vp9_hw_backends
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
@@ -78,7 +81,7 @@ add_test(NAME modules_vp9_tests_test_vp9_svc
 set_tests_properties(modules_vp9_tests_test_vp9_svc PROPERTIES TIMEOUT 30)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_vp9_svc
+    nimrtc_gtest_discover_tests(test_vp9_svc
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()

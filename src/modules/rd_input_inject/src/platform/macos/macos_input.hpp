@@ -37,11 +37,26 @@
  * `../../macos_keycodes.hpp`, so that it can be unit tested on every
  * CI leg.  A key the table does not know is refused (see
  * `input_injector.hpp`).
+ *
+ * ## Why `!TARGET_OS_IPHONE`
+ *
+ * `__APPLE__` is true on iOS as well, but the whole backend is built on
+ * `CGEvent*` / `kCGHIDEventTap` / `AXIsProcessTrusted()`, which live in
+ * macOS-only frameworks (`ApplicationServices` is not in the iOS SDK).
+ * Synthesising input into *another* process is not a thing an iOS app
+ * can do at all — there is no shared window server — so the honest
+ * answer on iOS is the stub, exactly as on a platform with no backend.
+ * `TargetConditionals.h` is what makes the distinction; `TARGET_OS_IPHONE`
+ * is 1 on iOS/tvOS/watchOS and 0 on macOS.
  */
 
 #pragma once
 
 #if defined(__APPLE__)
+
+#include <TargetConditionals.h>
+
+#if !TARGET_OS_IPHONE
 
 #include <CoreGraphics/CoreGraphics.h>
 
@@ -84,4 +99,6 @@ private:
 
 } // namespace nimrtc::rd_input_inject::detail
 
-#endif // __APPLE__
+#endif // !TARGET_OS_IPHONE
+
+#endif // defined(__APPLE__)

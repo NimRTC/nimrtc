@@ -251,6 +251,13 @@ endif()
 if(NIMRTC_MODULE_VP9)
     target_compile_definitions(nimrtc_core_objects PRIVATE NIMRTC_HAS_VP9=1)
 endif()
+# v1.4.x Track C (C7, Android/wasm): the WebTransport registrar entry
+# materialises only when the msquic-backed module is built.  Cross
+# builds switch it off because msquic has no Android / wasm32 platform
+# layer in this tree.
+if(NIMRTC_MODULE_WEB_TRANSPORT)
+    target_compile_definitions(nimrtc_core_objects PRIVATE NIMRTC_HAS_WEB_TRANSPORT=1)
+endif()
 # v1.2.0 (audio pipeline): the audio receive-pipeline module's own
 # visibility macro is set by the module itself (src/modules/audio_rx/
 # CMakeLists.txt, PUBLIC).  It is mirrored here so the kDefaultRegistrars[]
@@ -285,6 +292,17 @@ endif()
 # then resolves the crypto backend through the registry's SRTP slot.
 if(NIMRTC_MODULE_SRTP)
     target_compile_definitions(nimrtc_core_objects PRIVATE NIMRTC_HAS_SRTP=1)
+endif()
+# v1.4.x fix (iOS / Android static-library slices): the DataChannel module.
+# Its `kDefaultRegistrars[]` entry used to be unconditional; the guard
+# makes it materialise only when the module is built, so
+# `-DNIMRTC_MODULE_DATACHANNEL=OFF` does not leave the table referencing
+# a registrar nobody provides.  The module's own `NIMRTC_HAS_DATACHANNEL`
+# is PUBLIC on `nimrtc_datachannel` and therefore invisible here -- the
+# object library compiles without ever linking the module (same reason
+# every other entry above is mirrored from its `NIMRTC_MODULE_*` option).
+if(NIMRTC_MODULE_DATACHANNEL)
+    target_compile_definitions(nimrtc_core_objects PRIVATE NIMRTC_HAS_DATACHANNEL=1)
 endif()
 nimrtc_apply_options(nimrtc_core_objects)
 nimrtc_apply_options(nimrtc_registry)

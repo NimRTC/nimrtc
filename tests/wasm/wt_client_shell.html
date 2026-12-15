@@ -1,0 +1,44 @@
+<!doctype html>
+<!--
+  tests/wasm/wt_client_shell.html -- the HTML shell for the browser
+  WebTransport client (the wasm side of Case E).
+
+  Same result contract as shell.html: collect stdout/stderr, and on exit
+  POST the text plus EXIT_CODE=<code> back to /result on the serving host,
+  so the harness can turn it into a deterministic verdict.
+
+  Unlike shell.html this page reads the WebTransport URL from its own
+  query string (?url=...) and forwards it to the wasm as argv[1], so one
+  build can be pointed at any server port.  {{{ SCRIPT }}} is the
+  placeholder Emscripten replaces with the generated loader <script> tag.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>nimrtc wasm WebTransport client</title>
+  </head>
+  <body>
+    <pre id="output"></pre>
+    <script>
+      var output = document.getElementById('output');
+      var lines = [];
+      function append(text) {
+        lines.push(text);
+        output.textContent += text + '\n';
+      }
+      function report(code) {
+        var body = lines.join('\n') + '\nEXIT_CODE=' + code + '\n';
+        fetch('/result', { method: 'POST', body: body, keepalive: true });
+      }
+      var params = new URLSearchParams(window.location.search);
+      var url = params.get('url') || 'https://localhost:9443/webtransport';
+      var Module = {
+        arguments: [url],
+        print: append,
+        printErr: append,
+        onExit: report
+      };
+    </script>
+    {{{ SCRIPT }}}
+  </body>
+</html>

@@ -31,6 +31,7 @@ add_library(nimrtc_h264 STATIC
     src/decoder.cpp
     src/codec_plugin.cpp
     src/hw_backends.cpp
+    src/mediacodec_encoder.cpp
     )
 
 nimrtc_apply_options(nimrtc_h264)
@@ -61,8 +62,14 @@ include(NimRTHwPlugins)
 nimrtc_link_amf(nimrtc_h264)
 nimrtc_link_qsv(nimrtc_h264)
 nimrtc_link_dxva(nimrtc_h264)
-nimrtc_link_vaapi(nimrtc_h264)
+nimrtc_link_vaapi(nimrtc_h264 "${CMAKE_CURRENT_SOURCE_DIR}/src/vaapi_encoder.cpp")
 nimrtc_link_openh264(nimrtc_h264)
+
+# Android MediaCodec comes from the NDK's libmediandk (a platform
+# library, like aaudio in audio_device) -- L5 does not apply to it.
+if(ANDROID)
+    target_link_libraries(nimrtc_h264 PRIVATE mediandk log)
+endif()
 
 add_library(nimrtc::h264 ALIAS nimrtc_h264)
 

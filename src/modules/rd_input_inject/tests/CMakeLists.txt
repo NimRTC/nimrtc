@@ -8,5 +8,8 @@
 # need a real desktop session, so they are exercised by the example
 # application (examples/remote-desktop/) rather than by a unit test.
 # =============================================================================
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_rd_input_inject.cpp
     DEPS nimrtc::rd_input_inject)

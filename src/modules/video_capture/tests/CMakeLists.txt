@@ -1,4 +1,7 @@
 # modules/video_capture/tests/CMakeLists.txt
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_video_capture
     test_video_capture.cpp
     # The portable pixel-diff (the "what changed" fallback).

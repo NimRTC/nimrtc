@@ -242,13 +242,26 @@ endif()
 # Linux box without either development package), the portable stub
 # provides the `detail::create_*` entry points, so a host that names a
 # Unix backend gets a clean "unsupported" rather than a link error.
+#
+# The portable *camera* stub is guarded on the same set of platform
+# macros the backend files use (_WIN32 / __APPLE__ / __linux__).  A host
+# like Emscripten defines __unix__ but not __linux__, so it lands in
+# `elseif(UNIX AND NOT APPLE ...)` -- yet without a Linux factory glue it
+# still needs the camera stub, which the capture-stub list does not cover.
+# Add it explicitly whenever no real camera backend is compiled.
 if(NOT APPLE AND NOT UNIX)
     list(APPEND NIMRTC_VIDEO_CAPTURE_SOURCES
         src/platform/portable/portable_capture_stubs.cpp
+        src/platform/portable/portable_camera_stubs.cpp
         )
 elseif(UNIX AND NOT APPLE AND NOT _nimrtc_linux_factory_glue)
     list(APPEND NIMRTC_VIDEO_CAPTURE_SOURCES
         src/platform/portable/portable_capture_stubs.cpp
+        src/platform/portable/portable_camera_stubs.cpp
+        )
+elseif(EMSCRIPTEN)
+    list(APPEND NIMRTC_VIDEO_CAPTURE_SOURCES
+        src/platform/portable/portable_camera_stubs.cpp
         )
 endif()
 
@@ -265,15 +278,21 @@ add_library(nimrtc_video_capture STATIC
 # non-macOS host `open()` fails with kErrUnsupported.  Only the *link*
 # libraries are macOS-only:
 #
-#   - ScreenCaptureKit — the capture stream itself,
+#   - ScreenCaptureKit — the capture stream itself (macOS only: Apple
+#                        ships no such framework for iOS),
 #   - AVFoundation     — the sample buffers' media types,
 #   - CoreMedia        — CMSampleBuffer,
 #   - CoreVideo        — CVPixelBuffer,
 #   - CoreGraphics     — the screen-recording permission probe.
+#
+# The iOS leg takes every framework in this list except ScreenCaptureKit:
+# `NIMRTC_HAS_SCREEN_CAPTURE_KIT` is not defined there, the adapter
+# compiles its stub, and naming a framework the SDK does not contain is a
+# hard link error ("framework not found ScreenCaptureKit") rather than a
+# warning.
 # -----------------------------------------------------------------------------
 if(APPLE)
-    target_link_libraries(nimrtc_video_capture PRIVATE
-        "-framework ScreenCaptureKit"
+    set(_nimrtc_video_capture_apple_frameworks
         "-framework AVFoundation"
         "-framework CoreMedia"
         "-framework CoreVideo"
@@ -292,7 +311,16 @@ if(APPLE)
         # `_OBJC_METACLASS_$_NimRTCSCKStreamOutput`.
         "-lobjc"
         )
-    message(STATUS "  ScreenCaptureKit  : enabled (macOS)")
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        list(APPEND _nimrtc_video_capture_apple_frameworks
+            "-framework ScreenCaptureKit")
+        message(STATUS "  ScreenCaptureKit  : enabled (macOS)")
+    else()
+        message(STATUS "  ScreenCaptureKit  : unavailable on iOS "
+                       "(ReplayKit owns screen capture there)")
+    endif()
+    target_link_libraries(nimrtc_video_capture PRIVATE
+        ${_nimrtc_video_capture_apple_frameworks})
 endif()
 
 if(WIN32)
@@ -423,6 +451,18 @@ if(APPLE)
         PRIVATE NIMRTC_HAS_AVFOUNDATION_CAMERA=1)
 endif()
 
+# ScreenCaptureKit exists only in the macOS SDK: Apple ships no such
+# framework for iOS, where screen capture is ReplayKit's job and a
+# process cannot read the display anyway.  The macro is therefore
+# *macOS* only — an iOS build compiles the adapter's portable stub
+# (NIMRTC_SCK_AVAILABLE == 0 inside the .mm), and nothing tries to link
+# a framework the SDK does not have.  The framework itself is added with
+# the other Apple frameworks above (one list, one place).
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    target_compile_definitions(nimrtc_video_capture
+        PRIVATE NIMRTC_HAS_SCREEN_CAPTURE_KIT=1)
+endif()
+
 if(UNIX AND NOT APPLE)
     target_compile_definitions(nimrtc_video_capture
         PRIVATE NIMRTC_HAS_V4L2_CAMERA=1)
@@ -441,18 +481,6 @@ endif()
 # their backend was built, and they are what the availability probes
 # (`screen_capture_kit_available()` and friends) report.
 # ---------------------------------------------------------------------------
-if(APPLE)
-    target_compile_definitions(nimrtc_video_capture
-        PRIVATE NIMRTC_HAS_SCREEN_CAPTURE_KIT=1)
-    target_link_libraries(nimrtc_video_capture
-        PRIVATE
-            "-framework ScreenCaptureKit"
-            "-framework CoreMedia"
-            "-framework CoreVideo"
-            "-framework CoreGraphics"
-            "-framework AVFoundation"
-        )
-endif()
 
 if(UNIX AND NOT APPLE AND X11_FOUND)
     target_link_libraries(nimrtc_video_capture PRIVATE ${X11_LIBRARIES})

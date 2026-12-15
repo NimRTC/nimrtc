@@ -53,6 +53,12 @@ set(NIMRTC_AUDIO_DEVICE_SOURCES
     # PulseAudio).
     src/system_audio.cpp
     src/system_audio_platform.cpp
+    # v1.4.x Track C (C7): the Android AAudio backend.  Compiled on
+    # every platform; off Android the factories return nullptr.
+    src/aaudio_backend.cpp
+    # v1.4.x Track C (C8): the OpenHarmony OHAudio backend.  Compiled on
+    # every platform; off OHOS the factories return nullptr.
+    src/ohaudio_backend.cpp
     )
 
 add_library(nimrtc_audio_device STATIC
@@ -95,6 +101,55 @@ nimrtc_link_vendor_libsamplerate(nimrtc_audio_device)
 # dependency, so L5 is unaffected.
 if(WIN32)
     target_link_libraries(nimrtc_audio_device PRIVATE ole32)
+endif()
+
+# v1.4.x Track C (C7): the Android AAudio backend.  AAudio is part of the
+# NDK's platform library, so it is a system import library (like ole32
+# above), not a third-party dependency (L5 unaffected).
+if(ANDROID)
+    target_link_libraries(nimrtc_audio_device PRIVATE aaudio)
+endif()
+
+# v1.4.x Track C (C8): the OpenHarmony OHAudio backend.  libohaudio is the
+# OHOS NDK's platform library (sysroot/usr/lib/<triple>/libohaudio.so), so
+# it is a system import library too (L5 unaffected).
+if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    target_link_libraries(nimrtc_audio_device PRIVATE ohaudio)
+    target_compile_definitions(nimrtc_audio_device PRIVATE __OHOS__=1)
+endif()
+
+# v1.4.x Track C (P2.1): the iOS AVAudioSession + RemoteIO backend.
+# AVFAudio / AudioToolbox / CoreAudio / Foundation are iOS SDK frameworks
+# (platform libraries, like ole32 above), so L5 is unaffected.
+#
+# The source is Objective-C++ (`.mm`) because AVAudioSession is an
+# Objective-C class: on iOS it is compiled with the OBJCXX language, on
+# every other platform as plain C++ (the stub half, which includes no
+# Apple headers).
+target_sources(nimrtc_audio_device PRIVATE src/avaudiosession_backend.mm)
+if(APPLE)
+    enable_language(OBJCXX)
+    set_source_files_properties(src/avaudiosession_backend.mm
+        PROPERTIES LANGUAGE OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+else()
+    # Off Apple the file is the plain-C++ stub half (it includes no
+    # Apple headers); `.mm` is not a C++ extension to every generator, so
+    # say so explicitly.
+    set_source_files_properties(src/avaudiosession_backend.mm
+        PROPERTIES LANGUAGE CXX)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    find_library(NIMRTC_IOS_AVFAUDIO AVFAudio)
+    find_library(NIMRTC_IOS_AUDIOTOOLBOX AudioToolbox)
+    find_library(NIMRTC_IOS_COREAUDIO CoreAudio)
+    find_library(NIMRTC_IOS_FOUNDATION Foundation)
+    target_link_libraries(nimrtc_audio_device PRIVATE
+        ${NIMRTC_IOS_AVFAUDIO}
+        ${NIMRTC_IOS_AUDIOTOOLBOX}
+        ${NIMRTC_IOS_COREAUDIO}
+        ${NIMRTC_IOS_FOUNDATION})
 endif()
 
 add_library(nimrtc::audio_device ALIAS nimrtc_audio_device)

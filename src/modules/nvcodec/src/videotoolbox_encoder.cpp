@@ -71,6 +71,8 @@
 
 #if defined(__APPLE__)
 
+#include <TargetConditionals.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -163,11 +165,21 @@ public:
         // says "hardware acceleration is allowed", "Require" says "and
         // fail if it is not available".  Setting only "Require" would
         // be read by some OS versions as "hardware is disabled".
+        //
+        // ## iOS has no such keys
+        //
+        // Apple gates both keys behind `#if !TARGET_OS_IPHONE` in
+        // `VTCompressionProperties.h`: on iOS VideoToolbox only ever
+        // uses the hardware block, there is no software encoder to
+        // fall back to, and the keys are therefore not exported.  An
+        // empty specification is the correct request there — the
+        // "Require" intent is already guaranteed by the platform.
         CFMutableDictionaryRef encoder_spec =
             CFDictionaryCreateMutable(kCFAllocatorDefault, 2,
                                       &kCFTypeDictionaryKeyCallBacks,
                                       &kCFTypeDictionaryValueCallBacks);
         if (!encoder_spec) return false;
+#if !TARGET_OS_IPHONE
         CFDictionarySetValue(
             encoder_spec,
             kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
@@ -176,6 +188,7 @@ public:
             encoder_spec,
             kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
             kCFBooleanTrue);
+#endif
 
         // ---- The session -----------------------------------------------
         //

@@ -26,6 +26,9 @@ if(NOT GTEST_FOUND)
 endif()
 
 # --- test_transport_selector (Slice 7) --------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_transport_selector test_transport_selector.cpp)
 set_target_properties(test_transport_selector PROPERTIES
     VS_LINK_LIBRARY_DEPENDENCIES TRUE)
@@ -40,7 +43,7 @@ target_link_libraries(test_transport_selector PRIVATE
     GTest::gtest)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_transport_selector
+    nimrtc_gtest_discover_tests(test_transport_selector
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -60,7 +63,7 @@ target_link_libraries(test_transport_strategy PRIVATE
     GTest::gtest)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_transport_strategy
+    nimrtc_gtest_discover_tests(test_transport_strategy
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -85,7 +88,7 @@ target_link_libraries(test_raw_udp_arq_stack PRIVATE
     GTest::gtest)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_raw_udp_arq_stack
+    nimrtc_gtest_discover_tests(test_raw_udp_arq_stack
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
@@ -111,7 +114,7 @@ target_link_libraries(test_webrtc_classic_stack PRIVATE
     GTest::gtest)
 
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_webrtc_classic_stack
+    nimrtc_gtest_discover_tests(test_webrtc_classic_stack
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

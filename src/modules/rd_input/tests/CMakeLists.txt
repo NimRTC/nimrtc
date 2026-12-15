@@ -15,6 +15,9 @@
 #                            reassembly across transport records, the
 #                            malformed-frame rejection and the counters
 # =============================================================================
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 nimrtc_add_test(${CMAKE_CURRENT_SOURCE_DIR}/test_rd_input.cpp
     DEPS nimrtc::rd_input)
 

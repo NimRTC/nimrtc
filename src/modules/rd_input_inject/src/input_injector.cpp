@@ -24,9 +24,16 @@
 
 #include "stub_injector.hpp"
 
+// `__APPLE__` alone is not enough to name the macOS backend: iOS is an
+// Apple platform too, and `CGEvent*` / `ApplicationServices` do not
+// exist in the iOS SDK.  See the note in `platform/macos/macos_input.hpp`.
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #ifdef _WIN32
 #include "platform/windows/windows_input.hpp"
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
 #include "platform/macos/macos_input.hpp"
 #elif defined(__linux__)
 #include "platform/linux/linux_input.hpp"
@@ -43,7 +50,7 @@ InputInjector* create_input_injector() {
     const std::string reason = injector->unavailable_reason();
     delete injector;
     return new detail::StubInjector(reason);
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
     auto* injector = new detail::MacosInjector();
     if (injector->available()) return injector;
     const std::string reason = injector->unavailable_reason();
@@ -64,7 +71,7 @@ InputInjector* create_input_injector() {
 std::string_view default_injector_backend_name() noexcept {
 #ifdef _WIN32
     return "windows-sendinput";
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
     return "macos-cgevent";
 #elif defined(__linux__)
     return "linux-xtest / linux-uinput";

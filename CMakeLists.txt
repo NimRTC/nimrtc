@@ -40,6 +40,18 @@ endif()
 # -----------------------------------------------------------------------------
 # Declared BEFORE any include() so cache vars exist when helpers test them.
 option(NIMRTC_BUILD_TESTS      "Build unit tests"                  ON)
+# wasm32 smoke: tests/wasm/ links the engine and runs under Node.  It needs
+# Emscripten, so the `wasm` preset turns it on and a native build ignores it.
+option(NIMRTC_BUILD_WASM_SMOKE "Build the wasm32 runtime smoke (Emscripten only)" OFF)
+# wasm32 unit tests: the pure-logic module suites (sdp / rtp / jb / bwe) built
+# against the wasm targets and run under Node.  Emscripten only; the `wasm`
+# preset turns it on.
+option(NIMRTC_BUILD_WASM_TESTS "Build and run the wasm32 unit tests (Emscripten only)" OFF)
+# wasm32 coverage: instrument the wasm unit tests with LLVM source-based
+# coverage.  The profile is written into the host build tree through a
+# NodeFS mount (see tests/wasm/coverage_pre.js); tools/wasm_coverage.ps1/.sh
+# merge it and render an lcov report with the emsdk's llvm tools.
+option(NIMRTC_WASM_COVERAGE "Instrument the wasm32 unit tests for coverage (Emscripten only)" OFF)
 option(NIMRTC_BUILD_EXAMPLES   "Build examples"                    OFF)
 option(NIMRTC_BUILD_DOCS       "Build API documentation (Doxygen)" OFF)
 option(NIMRTC_BUILD_BRIDGE_TESTS
@@ -129,6 +141,10 @@ option(NIMRTC_MODULE_AUDIO3A "Build audio 3A module"                  ON)
 option(NIMRTC_MODULE_ICE  "Build ICE module"                         ON)
 option(NIMRTC_MODULE_SRTP "Build SRTP module"                        ON)
 option(NIMRTC_MODULE_DTLS "Build DTLS module"                        ON)
+# v1.4.x Track C (C7, Android): the WebTransport / QUIC seam.  msquic has
+# no wasm32 or Android platform layer in this tree, so a cross build can
+# switch it off.  The default stays ON so no existing artifact changes.
+option(NIMRTC_MODULE_WEB_TRANSPORT "Build WebTransport / QUIC seam (needs msquic)" ON)
 # v1.1 X1 (ADR-013): the GmSSL-backed DTLS factory (id="gmssl").
 # Declared HERE (not in src/modules/dtls/CMakeLists.txt) so the cache
 # variable exists before src/third_party is added — the vendored GmSSL
@@ -337,6 +353,17 @@ if(NIMRTC_TSAN)
     nimrtc_enable_sanitizer(thread)
 endif()
 
+# wasm32 coverage -- applied GLOBALLY like the sanitizers above, and for the
+# same reason: the profile runtime must be in every object and every final
+# link line, so the module libraries the wasm suites exercise are
+# instrumented too (instrumenting only tests/wasm would report the test
+# drivers and the headers they instantiate, not the libraries).
+# NIMRTC_BUILD_WASM_TESTS gates it so a plain wasm build pays nothing.
+if(EMSCRIPTEN AND NIMRTC_WASM_COVERAGE)
+    add_compile_options(-g -fprofile-instr-generate -fcoverage-mapping)
+    add_link_options(-fprofile-instr-generate -fcoverage-mapping)
+endif()
+
 # -----------------------------------------------------------------------------
 # CTest enablement.
 #
@@ -429,6 +456,20 @@ if(NIMRTC_MODULE_ASSEMBLY)
 endif()  # NIMRTC_MODULE_ASSEMBLY
 
 add_subdirectory(src/engine)   # Composition layer (wires plugins together)
+
+# wasm32 smoke + unit tests (Emscripten only): an engine-linked executable
+# and the pure-logic module suites, both run under Node.  They live in their
+# own directory because they need the Emscripten link options, and they are
+# built outside NIMRTC_BUILD_TESTS so the cross build stays test-free while
+# the smoke still exists as a target.  gtest_discover_tests cannot execute a
+# wasm binary at build time, so the suites are registered with add_test()
+# and an explicit Node command line (see tests/wasm/CMakeLists.txt).
+if(EMSCRIPTEN AND (NIMRTC_BUILD_WASM_SMOKE OR NIMRTC_BUILD_WASM_TESTS))
+    if(NIMRTC_BUILD_WASM_TESTS)
+        enable_testing()
+    endif()
+    add_subdirectory(tests/wasm)
+endif()
 
 # Tests
 if(NIMRTC_BUILD_TESTS)

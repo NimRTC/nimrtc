@@ -284,17 +284,44 @@ target_link_libraries(nimrtc_engine
                                # (used by engine via get_transport_stack() lookups).
         # v0.14.0-beta.1 (ADR-014): WebTransport / QUIC seam factory.
         # `pal_default_registrars.cpp` references
-        # `nimrtc::web_transport::register_default_plugins()` unconditionally,
-        # so any consumer linking `nimrtc::engine` must have the
-        # `nimrtc::web_transport` symbol resolved. Linking PRIVATE follows
-        # the same Layout Invariant 5 / MSVC-linker-quirk pattern as the
-        # other Slice 8 modules above — it guarantees the static-init
+        # `nimrtc::web_transport::register_default_plugins()` when the
+        # module is built, so any consumer linking `nimrtc::engine` must
+        # have the `nimrtc::web_transport` symbol resolved. Linking PRIVATE
+        # follows the same Layout Invariant 5 / MSVC-linker-quirk pattern as
+        # the other Slice 8 modules above — it guarantees the static-init
         # symbol in `web_transport_plugin.cpp` is included in
         # `nimrtc_engine.lib` and is therefore resolvable by every
         # downstream executable (tests/ examples/ chrome_interop_harness/).
-        nimrtc::web_transport
+        # v1.4.x Track C (C7): cross builds (Android / wasm) switch the
+        # module off because msquic has no platform layer there.
+        $<$<BOOL:${NIMRTC_MODULE_WEB_TRANSPORT}>:nimrtc::web_transport>
         nimrtc_vendor_libjuice # ICE vendor (P1)
 )
+
+# v1.4.x fix (iOS / Android static-library slices): the DataChannel module.
+#
+# `pal_default_registrars.cpp` has always carried an *unconditional*
+# `&nimrtc::datachannel::register_default_plugins` entry, but the engine
+# never linked the module.  The gap was invisible because every engine
+# test lists `nimrtc::datachannel` itself in `nimrtc_add_engine_test`
+# (tests/CMakeLists.txt), so the symbol was always present on those link
+# lines.  A host that links only `nimrtc::engine` -- a cross-built static
+# library handed to an Xcode or Gradle project, or any embedder of the
+# public API -- hit `undefined symbol: datachannel::register_default_plugins`.
+#
+# The engine reaches DataChannel only through `plugins::IDataChannel` /
+# `IDataChannelFactory` and the registry's datachannel slot (Layout
+# Invariant 4: no concrete module header), so the link is PRIVATE and
+# exists for the same two reasons as the audio_rx entry below: the
+# registrar symbol in `kDefaultRegistrars[]` must resolve, and the
+# module's static initialiser must not be dropped.
+#
+# The `NIMRTC_HAS_DATACHANNEL` mirror (src/core/CMakeLists.txt) makes the
+# table entry conditional on the module actually being built, so
+# `-DNIMRTC_MODULE_DATACHANNEL=OFF` stays a working configuration.
+if(NIMRTC_MODULE_DATACHANNEL)
+    target_link_libraries(nimrtc_engine PRIVATE nimrtc::datachannel)
+endif()
 
 if(NIMRTC_MODULE_OPUS)
     target_link_libraries(nimrtc_engine PRIVATE nimrtc::opus)
@@ -546,7 +573,12 @@ target_include_directories(nimrtc_engine
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     PRIVATE
-        ${CMAKE_BINARY_DIR}/include)
+        ${CMAKE_BINARY_DIR}/include
+        # v1.4.x Track C (C7): the engine names the WebTransport seam
+        # types in its internal headers, so the header-only interface
+        # path must be visible even when the msquic-backed module is
+        # switched off (Android / wasm).  Only the *link* is guarded.
+        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/src/modules/web_transport/include>)
 
 add_library(nimrtc::engine ALIAS nimrtc_engine)
 

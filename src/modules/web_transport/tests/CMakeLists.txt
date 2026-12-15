@@ -32,6 +32,9 @@ if(NOT GTEST_FOUND)
     endif()
 endif()
 
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 add_executable(test_web_transport_alpn test_web_transport_alpn.cpp)
 
 set_target_properties(test_web_transport_alpn PROPERTIES
@@ -95,10 +98,33 @@ endif()
 # without `-C <config>`.  The gtest_discover_tests() call below creates
 # per-case add_test() entries at build time that bypass the conditional.
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_web_transport_alpn
+    nimrtc_gtest_discover_tests(test_web_transport_alpn
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
-    gtest_discover_tests(test_web_transport_dc_capability
+    nimrtc_gtest_discover_tests(test_web_transport_dc_capability
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
+endif()
+
+# -----------------------------------------------------------------------------
+# test_web_transport_wasm_session -- the browser WebTransport adapter's
+# portable half (url construction, factory identity, honest failure off the
+# web, datagram subscription bookkeeping).  Links the browser target, which
+# needs core + plugins only (no msquic), so it builds in wasm configurations
+# too.
+# -----------------------------------------------------------------------------
+if(TARGET nimrtc::web_transport_browser)
+    add_executable(test_web_transport_wasm_session test_web_transport_wasm_session.cpp)
+    nimrtc_apply_options(test_web_transport_wasm_session LENIENT)
+    target_link_libraries(test_web_transport_wasm_session PRIVATE
+        nimrtc::web_transport_browser
+        nimrtc::core
+        nimrtc::plugins
+        GTest::gtest_main
+        GTest::gtest)
+    if(COMMAND gtest_discover_tests)
+        nimrtc_gtest_discover_tests(test_web_transport_wasm_session
+            PROPERTIES TIMEOUT 30
+            DISCOVERY_TIMEOUT 60)
+    endif()
 endif()

@@ -117,6 +117,12 @@ void do_register_default_plugins() noexcept {
 // was enabled at build time (NIMRTC_HAS_DTLS_GMSSL=1).
 #if defined(NIMRTC_HAS_DTLS_GMSSL)
             const IDtlsSessionFactory* g = gmssl_factory_singleton();
+            // Publish it under id "gmssl" so `EngineConfig::dtls_name =
+            // "gmssl"` (the OHOS profile default) resolves through the
+            // same registry hook wolfSSL uses.  The test-only slot is kept
+            // for the Slice-4 style accessors.
+            nimrtc::core::PluginRegistry::instance().register_dtls_session(
+                std::string_view{g->id()}, g);
             test_only::set_gmssl_factory_for_testing(g);
             nimrtc::core::log::Logger::instance().info(
                 std::string("nimrtc::dtls: GMSSL plugin registered (id=") +

@@ -33,6 +33,9 @@
 # tests/test_dtls_handshake_e2e.cpp and the per-module tests in
 # src/modules/dtls/tests/.
 # -----------------------------------------------------------------------------
+
+# CTest labels for gate.scope (ADR-097): <module> for this directory's tests.
+include(NimRTCTestLabels)
 function(nimrtc_add_dtls_seam_test name source)
     add_executable(${name} ${source})
     if(WIN32)
@@ -56,7 +59,7 @@ function(nimrtc_add_dtls_seam_test name source)
         COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
     if(COMMAND gtest_discover_tests)
-        gtest_discover_tests(${name}
+        nimrtc_gtest_discover_tests(${name}
             PROPERTIES TIMEOUT 30
             DISCOVERY_TIMEOUT 10)
     endif()
@@ -106,7 +109,7 @@ add_test(NAME test_dtls_handshake_reassembler
     COMMAND $<TARGET_FILE:test_dtls_handshake_reassembler>)
 set_tests_properties(test_dtls_handshake_reassembler PROPERTIES TIMEOUT 30)
 if(COMMAND gtest_discover_tests)
-    gtest_discover_tests(test_dtls_handshake_reassembler
+    nimrtc_gtest_discover_tests(test_dtls_handshake_reassembler
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()

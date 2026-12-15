@@ -273,10 +273,16 @@ function(nimrtc_link_vaapi target)
     if(NIMRTC_HW_HAVE_VAAPI)
         target_link_libraries(${target} PRIVATE NimRTC::va)
         target_compile_definitions(${target} PRIVATE NIMRTC_PLUGINS_VAAPI_ON=1)
-        target_include_directories(${target} PRIVATE
-            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/modules/h264/src")
-        target_sources(${target} PRIVATE
-            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/modules/h264/src/vaapi_encoder.cpp")
+        # Optional second argument: the VA-API source that belongs to this
+        # target.  Without it only the link and the define are applied --
+        # callers whose source always compiles (because it carries a
+        # no-VA-API fallback) add it to their own add_library() instead.
+        if(ARGC GREATER 1 AND NOT "${ARGV1}" STREQUAL "")
+            set(_vaapi_source "${ARGV1}")
+            get_filename_component(_vaapi_dir "${_vaapi_source}" DIRECTORY)
+            target_include_directories(${target} PRIVATE "${_vaapi_dir}")
+            target_sources(${target} PRIVATE "${_vaapi_source}")
+        endif()
     endif()
 endfunction()
 

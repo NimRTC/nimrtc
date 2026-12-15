@@ -789,6 +789,10 @@ RunResult run_scenario(const Options& opt) {
     std::unique_ptr<nimrtc::plugins::IBwe> estimator;
     if (opt.bwe == "goog-cc") {
         estimator = std::make_unique<nimrtc::bwe::GoogCcBwe>(bwe_cfg);
+    } else if (opt.bwe == "goog-cc-startup") {
+        // C4: the Hystart-lite startup probe, opt-in under its own name.
+        bwe_cfg.startup_probe_factor = 1.25;
+        estimator = std::make_unique<nimrtc::bwe::GoogCcBwe>(bwe_cfg);
     } else {
         estimator = std::make_unique<nimrtc::bwe::Bwe>(bwe_cfg);
     }
@@ -1279,7 +1283,7 @@ int main(int argc, char** argv) {
                 "  --packet-bytes N   the datagram size (default 1200)\n"
                 "  --saturation-s F   the saturation phase's length (default 20)\n"
                 "  --recovery-s F     the recovery phase's length (default 45)\n"
-                "  --bwe NAME         \"aimd\" or \"goog-cc\" (default aimd)\n"
+                "  --bwe NAME         \"aimd\", \"goog-cc\" or \"goog-cc-startup\" (default aimd)\n"
                 "  --mode NAME        \"quality\" or \"smoothness\" (default smoothness)\n"
                 "  --min-height N     the resolution floor in pixels (default 720, 0 = none)\n"
                 "  --report-ms N      the feedback reporting interval (default 100)\n"

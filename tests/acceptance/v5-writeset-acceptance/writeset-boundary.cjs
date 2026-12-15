@@ -293,9 +293,24 @@ function sliceIdsWithSpecs(root) {
     // 那一片 —— 兜底。只收 Scope 里含具体文件路径（带后缀、无通配）的：
     // 基线通配型规格（`src/**` / `tools/**` 这类）不收，收进来等于认领
     // 整个目录、判据被掏空；具体文件认领则是规格本意。
+    //
+    // **v0 基线片整类排除。** 它们的「范围」是**历史快照**：`v0-*` 描述
+    // 的是仓库当初长什么样，不是「现在这片在动这些文件」。收进索引的
+    // 后果比通配型更隐蔽 —— 它认领的是**具体**文件
+    // （`v0-15-0-web-transport-product-route` 认领
+    // `src/engine/include/nimrtc/engine/engine.hpp`、`src/web_transport/`
+    // 等），那些路径至今仍在演进。于是**任何**活跃切片改这些文件，都被
+    // 判成「明确属于 v0-15-0」→ 从改动清单里剔掉 → 真越界被静默放过。
+    // 这正是规格 §「但索引不能收所有规格」要防的「判据被掏空」，
+    // 只是发生在一个**看起来无害**的单独规格上。
+    //
+    // 判据用 `v0-` 前缀而不是「标题里有没有 v0」：文档本身就以
+    // `# Slice: v0.15.0-...` 自报基线身份，前缀是作者写下的分类，
+    // 不是我们从路径形状猜出来的。
     for (const name of fs.readdirSync(specDir)) {
         if (!name.endsWith('.md')) continue;
         const id = name.replace(/\.md$/, '');
+        if (/^v0[-.]/i.test(id)) continue;   // 基线快照，不是在做的活切片
         if (out.has(id)) continue;
         let paths = null;
         try { paths = own.specScopePaths(root, id); } catch { paths = null; }

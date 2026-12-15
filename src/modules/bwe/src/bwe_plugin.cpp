@@ -47,6 +47,21 @@ public:
     }
 };
 
+// The startup-probed Goog-CC (v1.4.x Track C, C4): the same estimator
+// with the Hystart-lite startup probe switched on.  Opt-in under its own
+// id so the default stays "aimd" and "goog-cc" keeps its exact behaviour.
+class GoogCcStartupPluginFactory final : public plugins::IBweFactory {
+public:
+    std::string_view id()          const noexcept override { return "goog-cc-startup"; }
+    std::string_view display_name()const noexcept override {
+        return "Goog-CC with the Hystart-lite startup probe (opt-in)";
+    }
+    plugins::IBwe* create(plugins::BweConfig config) const override {
+        config.startup_probe_factor = 1.25;
+        return new GoogCcBwe(config);
+    }
+};
+
 // ---------------------------------------------------------------------------
 // Public registration entry point
 // ---------------------------------------------------------------------------
@@ -64,6 +79,10 @@ void do_register_default_plugins() noexcept {
             nimrtc::core::PluginRegistry::instance().register_bwe(
                 std::string_view{s_goog_cc_factory.id()},
                 &s_goog_cc_factory);
+            static GoogCcStartupPluginFactory s_goog_cc_startup_factory{};
+            nimrtc::core::PluginRegistry::instance().register_bwe(
+                std::string_view{s_goog_cc_startup_factory.id()},
+                &s_goog_cc_startup_factory);
         }
     } s_registrar;
     (void)s_registrar;

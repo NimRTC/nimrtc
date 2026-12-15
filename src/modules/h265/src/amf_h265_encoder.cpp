@@ -57,9 +57,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nimrtc/core/log.hpp>
@@ -77,6 +79,11 @@ namespace {
 constexpr std::uint8_t kNalVps = 32;
 constexpr std::uint8_t kNalSps = 33;
 constexpr std::uint8_t kNalPps = 34;
+
+/** How many QueryOutput calls one encode() makes before giving up for
+ *  this input.  AMF usually has the packet ready one picture later, so a
+ *  handful of polls drains the pipeline without spinning. */
+constexpr int kDrainAttempts = 8;
 
 /** True iff @p p (Annex B) carries VPS/SPS/PPS and an IRAP slice.
  *
@@ -315,17 +322,31 @@ public:
             ++stats_.encode_errors;
             return false;
         }
+        // Remember which frame this surface belongs to.  AMF returns the
+        // packets in submission order, so a FIFO is enough to give each
+        // output its *own* timestamp instead of the current input's.
+        const amf_pts pts = static_cast<amf_pts>(raw.info.capture_ts_us);
+        pending_infos_.emplace_back(pts, raw.info);
 
+        // AMF is asynchronous: SubmitInput only queues the surface, and the
+        // encoded packet appears a picture or two later.  AMF_REPEAT means
+        // "nothing yet" -- normal flow control, not a hardware error --
+        // so drain until the pipeline hands us a packet or says it has
+        // nothing more to give this call.
         amf::AMFDataPtr data;
-        r = encoder_->QueryOutput(&data);
-        if (r == AMF_REPEAT || !data) {
-            err = "no output ready";
-            ++stats_.encode_errors;
-            return false;
+        for (int attempt = 0; attempt < kDrainAttempts && !data; ++attempt) {
+            r = encoder_->QueryOutput(&data);
+            if (r == AMF_REPEAT || r == AMF_NEED_MORE_INPUT) break;
+            if (r != AMF_OK) {
+                err = "QueryOutput failed";
+                ++stats_.encode_errors;
+                return false;
+            }
         }
-        if (r != AMF_OK) {
-            err = "QueryOutput failed";
-            ++stats_.encode_errors;
+        if (!data) {
+            // The frame is in the pipeline; the caller retries on the next
+            // input.  Not an encode error -- the pipeline is still filling.
+            err = "no output ready";
             return false;
         }
 
@@ -374,7 +395,10 @@ public:
         encoded_out.payload      = core::ByteSpan{output, annex_b.size()};
         encoded_out.is_keyframe  = saw_irap;
         encoded_out.payload_type = cfg_.payload_type;
-        encoded_out.info         = raw.info;
+        // The identity of the picture that *produced this packet*, taken
+        // from the buffer's own PTS -- not from the frame submitted just
+        // now.  The driver's PTS round-trips the value set on the surface.
+        encoded_out.info          = pop_pending_info(buffer->GetPts());
         return true;
     }
 
@@ -430,6 +454,7 @@ private:
         if (context_) { context_->Terminate(); context_ = nullptr; }
         factory_ = nullptr;
         extra_data_.clear();
+        pending_infos_.clear();
         force_idr_next_ = false;
         opened_ = false;
     }
@@ -484,10 +509,39 @@ private:
         }
     }
 
+    /** The capture info of the picture that produced the packet whose
+     *  PTS is @p pts.  AMF returns packets in submission order, so the
+     *  front of the FIFO is normally the match; a driver that reorders
+     *  is still served by searching the queue. */
+    video_frame::VideoFrameInfo pop_pending_info(amf_pts pts) {
+        for (auto it = pending_infos_.begin(); it != pending_infos_.end(); ++it) {
+            if (it->first == pts) {
+                video_frame::VideoFrameInfo info = it->second;
+                pending_infos_.erase(it);
+                return info;
+            }
+        }
+        // No match (the driver rewrote the PTS): fall back to the oldest
+        // pending picture, which is the one most likely to have produced
+        // this packet, and never invent a timestamp.
+        if (!pending_infos_.empty()) {
+            video_frame::VideoFrameInfo info = pending_infos_.front().second;
+            pending_infos_.pop_front();
+            info.capture_ts_us = static_cast<std::int64_t>(pts);
+            return info;
+        }
+        video_frame::VideoFrameInfo info{};
+        info.capture_ts_us = static_cast<std::int64_t>(pts);
+        return info;
+    }
     amf::AMFFactory* factory_ = nullptr;
     amf::AMFContextPtr context_;
     amf::AMFComponentPtr encoder_;
     std::vector<std::uint8_t> extra_data_;
+
+    /** Submission-ordered (PTS, capture info) of the surfaces still in
+     *  the encoder pipeline. */
+    std::deque<std::pair<amf_pts, video_frame::VideoFrameInfo>> pending_infos_;
 
     plugins::VideoCodecConfig cfg_{};
     bool opened_        = false;

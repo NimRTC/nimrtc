@@ -184,55 +184,10 @@ public:
             err = "geometry is zero";
             return false;
         }
-
-        drm_fd_ = open_drm_node();
-        if (drm_fd_ < 0) {
-            err = std::string("open(") + kRenderNode + ") failed: " + std::strerror(errno);
-            return false;
-        }
-        display_ = vaGetDisplayDRM(drm_fd_);
-        if (!display_) {
-            err = "vaGetDisplayDRM returned nullptr";
+        if (!setup_session(err)) {
             close_resources();
             return false;
         }
-        int major = 0, minor = 0;
-        VAStatus s = vaInitialize(display_, &major, &minor);
-        if (s != VA_STATUS_SUCCESS) {
-            err = std::string("vaInitialize failed: ") + vaErrorStr(s);
-            close_resources();
-            return false;
-        }
-
-        VAConfigAttrib attrib{};
-        attrib.type = VAConfigAttribRateControl;
-        attrib.value = VA_RC_CBR;
-        s = vaCreateConfig(display_, VAProfileHEVCMain, VAEntrypointEncSlice,
-                           &attrib, 1, &config_id_);
-        if (s != VA_STATUS_SUCCESS) {
-            // Not every driver supports CBR; retry letting it choose.
-            s = vaCreateConfig(display_, VAProfileHEVCMain, VAEntrypointEncSlice,
-                               nullptr, 0, &config_id_);
-        }
-        if (s != VA_STATUS_SUCCESS) {
-            err = std::string("vaCreateConfig(HEVC encode) failed: ") + vaErrorStr(s);
-            close_resources();
-            return false;
-        }
-
-        if (!create_surfaces(err)) { close_resources(); return false; }
-
-        s = vaCreateContext(display_, config_id_, static_cast<int>(width_),
-                            static_cast<int>(height_), VA_PROGRESSIVE, &input_surface_,
-                            1, &context_id_);
-        if (s != VA_STATUS_SUCCESS) {
-            err = std::string("vaCreateContext failed: ") + vaErrorStr(s);
-            close_resources();
-            return false;
-        }
-
-        if (!create_buffers(err)) { close_resources(); return false; }
-
         opened_ = true;
         NIMRTC_LOG_INFO("vaapi h265 encoder: opened " << width_ << "x" << height_);
         return true;
@@ -287,20 +242,39 @@ public:
         if (s != VA_STATUS_SUCCESS) {
             err = std::string("vaBeginPicture failed: ") + vaErrorStr(s);
             ++stats_.encode_errors;
+            // The context no longer accepts pictures; rebuild it so one
+            // driver hiccup does not kill the session.
+            std::string ignore;
+            if (!recover_session(ignore)) {
+                err += " (session rebuild failed: " + ignore + ")";
+            }
             return false;
         }
         VABufferID buffers[3] = {seq_buf_, pic_buf_, slice_buf_};
-        s = vaRenderPicture(display_, context_id_, buffers, 3);
-        if (s == VA_STATUS_SUCCESS) s = vaEndPicture(display_, context_id_);
-        if (s != VA_STATUS_SUCCESS) {
-            err = std::string("vaRenderPicture / vaEndPicture failed: ") + vaErrorStr(s);
+        const VAStatus render_st = vaRenderPicture(display_, context_id_, buffers, 3);
+        // A picture begun with vaBeginPicture must always be closed with
+        // vaEndPicture, even when the render failed: leaving it open
+        // makes the driver reject every later vaBeginPicture.
+        const VAStatus end_st = vaEndPicture(display_, context_id_);
+        if (render_st != VA_STATUS_SUCCESS || end_st != VA_STATUS_SUCCESS) {
+            err = std::string("vaRenderPicture / vaEndPicture failed: ") +
+                  vaErrorStr(render_st != VA_STATUS_SUCCESS ? render_st : end_st);
             ++stats_.encode_errors;
+            const std::string recover_err = err;
+            std::string ignore;
+            if (!recover_session(ignore)) {
+                err = recover_err + " (session rebuild failed: " + ignore + ")";
+            }
             return false;
         }
         s = vaSyncSurface(display_, input_surface_);
         if (s != VA_STATUS_SUCCESS) {
             err = std::string("vaSyncSurface failed: ") + vaErrorStr(s);
             ++stats_.encode_errors;
+            std::string ignore;
+            if (!recover_session(ignore)) {
+                err += " (session rebuild failed: " + ignore + ")";
+            }
             return false;
         }
 
@@ -398,6 +372,73 @@ public:
     }
 
 private:
+    /** Open the DRM node, VA display, config, context, surfaces and
+     *  buffers.  The caller owns cleanup on failure (close_resources). */
+    bool setup_session(std::string& err) {
+        drm_fd_ = open_drm_node();
+        if (drm_fd_ < 0) {
+            err = std::string("open(") + kRenderNode + ") failed: " + std::strerror(errno);
+            return false;
+        }
+        display_ = vaGetDisplayDRM(drm_fd_);
+        if (!display_) {
+            err = "vaGetDisplayDRM returned nullptr";
+            return false;
+        }
+        int major = 0, minor = 0;
+        VAStatus s = vaInitialize(display_, &major, &minor);
+        if (s != VA_STATUS_SUCCESS) {
+            err = std::string("vaInitialize failed: ") + vaErrorStr(s);
+            return false;
+        }
+
+        VAConfigAttrib attrib{};
+        attrib.type = VAConfigAttribRateControl;
+        attrib.value = VA_RC_CBR;
+        s = vaCreateConfig(display_, VAProfileHEVCMain, VAEntrypointEncSlice,
+                           &attrib, 1, &config_id_);
+        if (s != VA_STATUS_SUCCESS) {
+            // Not every driver supports CBR; retry letting it choose.
+            s = vaCreateConfig(display_, VAProfileHEVCMain, VAEntrypointEncSlice,
+                               nullptr, 0, &config_id_);
+        }
+        if (s != VA_STATUS_SUCCESS) {
+            err = std::string("vaCreateConfig(HEVC encode) failed: ") + vaErrorStr(s);
+            return false;
+        }
+
+        if (!create_surfaces(err)) return false;
+
+        s = vaCreateContext(display_, config_id_, static_cast<int>(width_),
+                            static_cast<int>(height_), VA_PROGRESSIVE, &input_surface_,
+                            1, &context_id_);
+        if (s != VA_STATUS_SUCCESS) {
+            err = std::string("vaCreateContext failed: ") + vaErrorStr(s);
+            return false;
+        }
+
+        if (!create_buffers(err)) return false;
+        return true;
+    }
+
+    /** Tear the session down and build it again, keeping the config.
+     *  The cached parameter sets stay valid across a rebuild: they come
+     *  from the stream, not from the context. */
+    bool recover_session(std::string& err) {
+        // `close_resources` drops the cached parameter sets, but they are
+        // a property of the stream, not of the context -- keep them so the
+        // next keyframe stays self-contained.
+        auto cached = std::move(params_);
+        close_resources();
+        params_ = std::move(cached);
+        if (!setup_session(err)) {
+            close_resources();
+            return false;
+        }
+        opened_ = true;
+        return true;
+    }
+
     void close_resources() noexcept {
         if (display_) {
             if (coded_buf_ != VA_INVALID_ID)   vaDestroyBuffer(display_, coded_buf_);

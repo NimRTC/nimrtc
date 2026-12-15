@@ -212,4 +212,19 @@ if(NIMRTC_WT_E2E_SERVER AND NODE_EXECUTABLE)
     set_tests_properties(wasm_wt_client_e2e PROPERTIES
         LABELS "wasm;web_transport;browser;e2e"
         TIMEOUT 180)
+elseif(NIMRTC_WT_E2E_SERVER)
+    # A requested E2E that cannot be registered must not disappear: the
+    # server is named but Node is missing, so the case would silently be
+    # outside the gate again (next-development-plan P1-6).  Register it as
+    # a test that fails and says why.
+    message(WARNING "NIMRTC_WT_E2E_SERVER is set but node was not found; "
+                    "wasm_wt_client_e2e cannot be registered")
+    add_test(NAME wasm_wt_client_e2e
+             COMMAND ${CMAKE_COMMAND} -E echo
+                     "wasm_wt_client_e2e: node was not found on PATH")
+    set_tests_properties(wasm_wt_client_e2e PROPERTIES
+        LABELS "wasm;web_transport;browser;e2e"
+        TIMEOUT 180
+        # `echo` exits 0, so the failure has to come from the text.
+        FAIL_REGULAR_EXPRESSION "node was not found")
 endif()

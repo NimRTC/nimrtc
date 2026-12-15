@@ -31,6 +31,11 @@ import process from 'node:process';
 
 const clientPage = process.argv[2];
 const serverBin = process.argv[3];
+// ctest passes $<TARGET_FILE:nimrtc_wt_client>, an absolute path; the page is
+// served from the directory it lives in, so both an absolute and a relative
+// spelling work.
+const webRoot = resolve(clientPage, '..');
+const pageName = clientPage.split(/[\\/]/).pop();
 let port = 9443;
 const portIdx = process.argv.indexOf('--port');
 if (portIdx !== -1 && process.argv[portIdx + 1]) port = Number(process.argv[portIdx + 1]);
@@ -95,7 +100,7 @@ let resolveResult;
 const result = new Promise((r) => (resolveResult = r));
 
 const http = createServer(async (req, res) => {
-  const path = req.url === '/' ? `/${clientPage}` : req.url.split('?')[0];
+  const path = req.url === '/' ? `/${pageName}` : req.url.split('?')[0];
   if (req.method === 'POST' && path === '/result') {
     let body = '';
     req.on('data', (c) => (body += c));
@@ -103,7 +108,7 @@ const http = createServer(async (req, res) => {
     return;
   }
   try {
-    const body = await readFile(join(process.cwd(), decodeURIComponent(path)));
+    const body = await readFile(join(webRoot, decodeURIComponent(path)));
     res.writeHead(200, {
       'Content-Type': MIME[extname(path)] ?? 'application/octet-stream',
       'Cross-Origin-Opener-Policy': 'same-origin',
@@ -116,8 +121,8 @@ const http = createServer(async (req, res) => {
 });
 await new Promise((r) => http.listen(0, '127.0.0.1', r));
 const pageUrl =
-  `http://127.0.0.1:${http.address().port}/${clientPage}` +
-  `?url=${encodeURIComponent(`https://localhost:${chosenPort}/webtransport`)}`;
+  `http://127.0.0.1:${http.address().port}/${pageName}` +
+    `?url=${encodeURIComponent(`https://localhost:${chosenPort}/webtransport`)}`;
 
 // ---- 3. Launch Chrome -------------------------------------------------------
 async function findChrome() {
@@ -153,7 +158,9 @@ if (!chrome) {
 // the native tree while the client lives in the wasm tree.
 let spki = '';
 for (const root of [
-  resolve(clientPage, '..', '..', '..'),
+  // The wasm build root (the page lives in <build>/tests/wasm), then the
+  // native build root (the server binary lives in <build>/examples/<config>).
+  resolve(webRoot, '..', '..'),
   resolve(serverBin, '..', '..', '..'),
 ]) {
   try {

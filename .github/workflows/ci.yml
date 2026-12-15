@@ -1043,10 +1043,58 @@ jobs:
 
       - name: Configure (wasm preset)
         # Examples are on so the wasm engine example is built and run too.
-        run: emcmake cmake --preset wasm -DNIMRTC_BUILD_EXAMPLES=ON
+        # NIMRTC_WT_E2E_SERVER names the native demo-wtserver built below:
+        # with it set, ctest registers `wasm_wt_client_e2e`, which runs the
+        # browser WebTransport client inside headless Chrome against that
+        # server.  Without it the test silently does not exist -- and a test
+        # that does not exist cannot fail, which is how the browser
+        # WebTransport path sat outside the merge gate
+        # (next-development-plan P1-6).
+        run: |
+          emcmake cmake --preset wasm -DNIMRTC_BUILD_EXAMPLES=ON \
+            -DNIMRTC_WT_E2E_SERVER="$PWD/build/examples/demo-wtserver"
+
+      - name: Configure the native WebTransport E2E server
+        # The wasm cross build cannot produce demo-wtserver (msquic has no
+        # wasm32 platform layer, and the wasm preset turns the web_transport
+        # module off), so Case E's server half is a separate native build.
+        run: |
+          cmake --preset debug -DNIMRTC_BUILD_EXAMPLES=ON -DNIMRTC_BUILD_TESTS=OFF \
+            -DNIMRTC_VENDORED_WEBRTC_APM=OFF
 
       - name: Build the engine + smoke
         run: cmake --build build-wasm --target nimrtc_wasm_smoke nimrtc_wasm_smoke_browser wasm-engine-demo -j 2
+
+      - name: Build the native WebTransport E2E server
+        run: cmake --build build --target demo-wtserver -j 2
+
+      - name: Build the wasm WebTransport E2E client
+        run: cmake --build build-wasm --target nimrtc_wt_client -j 2
+
+      - name: Provision WebTransport TLS material
+        # demo-wtserver (msquic's OpenSSL backend on Linux) loads the key +
+        # certificate from PEM files under the build root, and the browser
+        # is told to trust exactly that certificate's SPKI -- wt_client_smoke.mjs
+        # reads it from the wasm build root first.  The SPKI is the SHA-256
+        # of the certificate's subjectPublicKeyInfo, taken from the
+        # certificate itself so the AlgorithmIdentifier is whatever it
+        # actually used.
+        run: |
+          mkdir -p build-wasm
+          printf '%s\n' \
+            '[req]' 'distinguished_name = dn' 'x509_extensions = v3' 'prompt = no' \
+            '[dn]' 'CN = localhost' \
+            '[v3]' 'subjectAltName = DNS:localhost,IP:127.0.0.1' \
+            > build/wtserver_openssl.cnf
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -keyout build/wtserver_key.pem \
+            -out build/wtserver_cert.pem \
+            -config build/wtserver_openssl.cnf
+          openssl x509 -in build/wtserver_cert.pem -pubkey -noout \
+            | openssl pkey -pubin -outform der \
+            | openssl dgst -sha256 -binary | openssl base64 -A \
+            > build-wasm/wtserver_spki.b64
+          echo "SPKI SHA-256 (base64): $(cat build-wasm/wtserver_spki.b64)"
 
       - name: Run the smoke under Node
         working-directory: build-wasm/tests/wasm
@@ -1070,9 +1118,13 @@ jobs:
         # The pure-logic module suites, run under Node by ctest.
         # NIMRTC_COV_DIR is what coverage_pre.js mounts so the .profraw
         # files the Collect step merges actually land on disk.
+        #
+        # `wasm_wt_client_e2e` is included on purpose: the wasm preset was
+        # configured with NIMRTC_WT_E2E_SERVER, so the browser WebTransport
+        # path is a registered test and this line is what makes it a gate.
         run: |
           mkdir -p build-wasm/coverage
-          NIMRTC_COV_DIR="$PWD/build-wasm/coverage" ctest --test-dir build-wasm -R "wasm_test_" --output-on-failure
+          NIMRTC_COV_DIR="$PWD/build-wasm/coverage" ctest --test-dir build-wasm -R "wasm_test_|wasm_wt_client_e2e" --output-on-failure
 
       - name: Run the wasm engine example
         working-directory: build-wasm/examples

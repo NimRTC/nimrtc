@@ -30,7 +30,13 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ## [Unreleased]
 
-> Work that lands after v1.4.1.
+> Work that lands after `v1.4.2`.
+
+## [1.4.2] - 2026-12-15
+
+### Status: Stable
+
+> 1.4.2 is a PATCH release on the 1.4.x line. It closes the mobile, WebAssembly, OpenHarmony and hardware-HEVC work that had accumulated on `main` since `v1.4.1`: the Android NDK build with AAudio and MediaCodec H.264/H.265 backends, the iOS toolchain with AVAudioSession and the XCFramework packaging, the OpenHarmony aarch64 engine with OHAudio, the wasm32 engine with a browser WebTransport backend, and the oneVPL / VA-API / AMF H.265 encoders. It also fixes the H.265 encoders' handling of driver flow control and tightens the CI legs (macOS runner, shellcheck, wasm coverage). All public changes are additive; no ABI break.
 
 ### Added
 
@@ -103,6 +109,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   returning non-zero because of them.  The step now passes
   `--no-recurse-submodules`; submodules remain the next step's job
   (`tools/fetch_submodules.py`).  PR #228.
+
 - **The H.265 hardware encoders no longer treat driver flow control as a
   hardware error.**  AMF's `QueryOutput` is a drain loop: `AMF_REPEAT` /
   `AMF_NEED_MORE_INPUT` mean "nothing yet" (normal asynchronous flow
@@ -116,6 +123,7 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   `vaBeginPicture` with `vaEndPicture`, and a failure in begin, render/end
   or sync rebuilds the session while keeping the cached parameter sets,
   so one driver hiccup no longer bricks the encoder.
+
 - **The release freeze checklist gets a `GH_TOKEN`.**  Its `hardware`
   item reads the archived `hardware.yml` run through
   `tools/read_hardware_evidence.py`, which shells out to `gh api`; with
@@ -3977,7 +3985,6 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   wiring: `GET /actions/runners` returned `total_count: 0`, so the record
   was produced by the same recorder and the same harness, driven by hand
   on the GPU host.  See `docs/plan/v1.3-plan.md` §9.
-
 
 
 - **The shared write-set criterion now knows where a slice's work *ends*

@@ -103,6 +103,19 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   returning non-zero because of them.  The step now passes
   `--no-recurse-submodules`; submodules remain the next step's job
   (`tools/fetch_submodules.py`).  PR #228.
+- **The H.265 hardware encoders no longer treat driver flow control as a
+  hardware error.**  AMF's `QueryOutput` is a drain loop: `AMF_REPEAT` /
+  `AMF_NEED_MORE_INPUT` mean "nothing yet" (normal asynchronous flow
+  control), and the output packet's identity comes from the buffer PTS
+  through a FIFO of submitted frames, so each packet carries its own
+  timestamp instead of the current input's.  MediaCodec checks the input
+  buffer against the I420 size and refuses the frame (returning the input
+  slot) instead of silently truncating chroma, and every failure path
+  hands the dequeued input index back so repeated errors no longer
+  starve the codec.  VA-API always closes a picture opened with
+  `vaBeginPicture` with `vaEndPicture`, and a failure in begin, render/end
+  or sync rebuilds the session while keeping the cached parameter sets,
+  so one driver hiccup no longer bricks the encoder.
 - **The release freeze checklist gets a `GH_TOKEN`.**  Its `hardware`
   item reads the archived `hardware.yml` run through
   `tools/read_hardware_evidence.py`, which shells out to `gh api`; with

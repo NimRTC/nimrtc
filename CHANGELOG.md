@@ -32,6 +32,23 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after `v1.4.2`.
 
+### Changed
+
+- **CI: the browser WebTransport E2E is a gate.** The `wasm32` leg now configures the
+  tree with `NIMRTC_WT_E2E_SERVER` pointing at a native `demo-wtserver` built from the
+  same commit, so ctest registers `wasm_wt_client_e2e` (datagram + bidi-stream echo
+  through Chrome) and runs it with the wasm suites. Previously the test was registered
+  only when the server was passed by hand, so a regression in the browser
+  WebTransport path could not turn the leg red. `wt_client_smoke.mjs` now serves the
+  page relative to the client html's own directory (ctest passes an absolute target
+  path), and a requested-but-unregisterable E2E registers a failing test instead of
+  vanishing. Closes P1-6 of `docs/plan/next-development-plan.md`.
+
+### Documentation
+
+- The remote-desktop plan no longer lists the AEC activation on a vendored-APM build
+  as open: the `linux-apm / real 3A` leg measures it on every PR.
+
 ## [1.4.2] - 2026-12-15
 
 ### Status: Stable

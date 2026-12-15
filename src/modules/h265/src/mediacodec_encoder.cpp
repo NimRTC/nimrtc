@@ -480,35 +480,48 @@ public:
         if (!in_buf) {
             err = "AMediaCodec_getInputBuffer returned null";
             ++stats_.encode_errors;
+            // The slot is already dequeued; handing it back empty keeps the
+            // codec from running out of input buffers after a few failures.
+            AMediaCodec_queueInputBuffer(codec_.get(), static_cast<size_t>(in_idx),
+                                         0, 0, 0, 0);
             return false;
         }
 
         const auto& layout = cpu->layout();
-        std::size_t off = 0;
         const std::uint32_t w = raw.width();
         const std::uint32_t h = raw.height();
+        // I420 is 12 bits per pixel: one full-size luma plane and two
+        // half-size chroma planes.
+        const std::size_t needed =
+            static_cast<std::size_t>(w) * h +
+            2 * static_cast<std::size_t>(w / 2) * (h / 2);
+        if (in_size < needed) {
+            // Truncating here would queue a frame with half its chroma
+            // missing -- wrong colours, no error.  Refuse instead.
+            err = "input buffer too small for one I420 frame";
+            ++stats_.encode_errors;
+            AMediaCodec_queueInputBuffer(codec_.get(), static_cast<size_t>(in_idx),
+                                         0, 0, 0, 0);
+            return false;
+        }
+
+        std::size_t off = 0;
         // Y plane
         for (std::uint32_t row = 0; row < h; ++row) {
-            if (off >= in_size) break;
-            const std::size_t n = std::min<std::size_t>(w, in_size - off);
-            if (n == 0) break;
             std::memcpy(in_buf + off,
                         cpu->plane(0) + static_cast<std::size_t>(row) *
                                             static_cast<std::size_t>(layout.strides[0]),
-                        n);
-            off += n;
+                        w);
+            off += w;
         }
         // U and V planes (I420: separate planes, half width/height)
         for (std::uint8_t p = 1; p <= 2; ++p) {
             for (std::uint32_t row = 0; row < h / 2; ++row) {
-                if (off >= in_size) break;
-                const std::size_t n = std::min<std::size_t>(w / 2, in_size - off);
-                if (n == 0) break;
                 std::memcpy(in_buf + off,
                             cpu->plane(p) + static_cast<std::size_t>(row) *
                                                 static_cast<std::size_t>(layout.strides[p]),
-                            n);
-                off += n;
+                            w / 2);
+                off += w / 2;
             }
         }
 
@@ -843,6 +856,11 @@ public:
         if (!in_buf || in_cap < in_size_need) {
             err = "input buffer too small";
             ++stats_.decode_errors;
+            // The slot was dequeued above; return it empty.  Leaking it
+            // starves the decoder after a few failures and it stops
+            // producing output altogether.
+            AMediaCodec_queueInputBuffer(codec_.get(), static_cast<size_t>(in_idx),
+                                         0, 0, 0, 0);
             return false;
         }
         std::memcpy(in_buf, encoded.payload.data(), in_size_need);

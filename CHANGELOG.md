@@ -32,6 +32,17 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after `v1.4.2`.
 
+### Added
+
+- **A real input-to-photon measurement tool and artifact.** `tools/measure_input_to_photon.py`
+  runs a real loopback session (`rd_device --game-source` ↔ `rd_viewer` over localhost
+  ICE/DTLS/SRTP), drives real input events, and reads the input-to-photon percentiles the
+  QoE collector computes on the ADR-017 timeline. `docs/benchmarks/v1.4.3-input-to-photon.md`
+  records the measured p50 (13.3 ms on a 30 s clean loopback, 1279 frames presented, 0
+  freezes) next to the synthetic weak-network model's prediction, labeled 量测 vs 模型; the
+  tool reports p95 forward-compatibly and says SKIPPED with a reason when the rd binaries
+  or an input device are absent. Closes the measurement half of remote-desktop plan item J6.
+
 ### Fixed
 
 - **VA-API H.265: a recovered session now starts with a forced IDR.**

@@ -85,6 +85,19 @@ constexpr std::uint8_t kNalPps = 34;
  *  handful of polls drains the pipeline without spinning. */
 constexpr int kDrainAttempts = 8;
 
+/** Upper bound on `pending_infos_` (the submission-ordered PTS FIFO).
+ *
+ *  AMF should return packets within a picture or two, so the queue is
+ *  normally a handful of entries.  The bound exists for the day a driver
+ *  drops a frame silently: without it the dropped picture's entry sits
+ *  at the front forever and every later packet is matched against the
+ *  wrong capture info ("永久偏移").  Overflow drops the OLDEST entry
+ *  with a warning -- the newest packets keep correct timestamps, which
+ *  is recoverable, where a permanently shifted queue is not.  120
+ *  entries is two seconds of 60 fps pipeline, far beyond any real AMF
+ *  latency, so hitting the bound means the driver lost frames. */
+constexpr std::size_t kMaxPendingInfos = 120;
+
 /** True iff @p p (Annex B) carries VPS/SPS/PPS and an IRAP slice.
  *
  *  The driver's own frame type is a hint; the NAL types are the
@@ -326,7 +339,30 @@ public:
         // packets in submission order, so a FIFO is enough to give each
         // output its *own* timestamp instead of the current input's.
         const amf_pts pts = static_cast<amf_pts>(raw.info.capture_ts_us);
-        pending_infos_.emplace_back(pts, raw.info);
+        // A capture timestamp that does not strictly increase cannot be
+        // matched against a later packet's PTS (AMF looks packets up by
+        // exact PTS), so an out-of-order/duplicate surface would poison
+        // the FIFO.  Drop the submission-order bookkeeping for it rather
+        // than queueing an entry that can never match -- pop_pending_info
+        // falls back to buffer PTS for the packet it produces.
+        if (!pending_infos_.empty() && pts <= pending_infos_.back().first) {
+            NIMRTC_LOG_WARN("amf h265 encoder: non-monotonic capture PTS " << pts
+                            << " after " << pending_infos_.back().first
+                            << "; not queued in pending_infos_");
+        } else {
+            pending_infos_.emplace_back(pts, raw.info);
+            if (pending_infos_.size() > kMaxPendingInfos) {
+                // The driver has not returned a packet for the oldest
+                // queued picture within the bound -- it dropped it.
+                // Drop the oldest entry (and say so) so later packets
+                // are not permanently matched against the wrong frame.
+                NIMRTC_LOG_WARN("amf h265 encoder: pending_infos_ overflow ("
+                                << pending_infos_.size() << " > " << kMaxPendingInfos
+                                << "); dropping oldest PTS " << pending_infos_.front().first
+                                << " (driver dropped a frame?)");
+                pending_infos_.pop_front();
+            }
+        }
 
         // AMF is asynchronous: SubmitInput only queues the surface, and the
         // encoded packet appears a picture or two later.  AMF_REPEAT means
@@ -346,7 +382,11 @@ public:
         if (!data) {
             // The frame is in the pipeline; the caller retries on the next
             // input.  Not an encode error -- the pipeline is still filling.
+            // The adapter maps this sentinel to kErrTryAgain (no ERROR log,
+            // no buffer-resize retry in the engine); counting it here keeps
+            // a draining pipeline observable without inflating encode_errors.
             err = "no output ready";
+            ++stats_.try_again;
             return false;
         }
 
@@ -583,6 +623,10 @@ public:
         bool is_key = false;
         std::string err;
         if (!encoder_.encode(raw, output, capacity, encoded_out, is_key, err)) {
+            if (err == "no output ready") {
+                // Pipeline still filling: explicit try-again, not an error.
+                return plugins::kErrTryAgain;
+            }
             NIMRTC_LOG_ERROR("amf h265 encoder: encode failed: " << err);
             return plugins::kErrHardwareError;
         }

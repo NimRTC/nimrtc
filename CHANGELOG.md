@@ -32,6 +32,40 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after `v1.4.2`.
 
+### Fixed
+
+- **VA-API H.265: a recovered session now starts with a forced IDR.**
+  `recover_session()` rebuilds the VA context with an empty DPB but did not
+  set `force_idr_next_`, so the next frame could be a P frame referencing the
+  destroyed reference pictures — corruption until the next periodic keyframe.
+  The rebuilt session now forces an IDR and counts the recovery in the new
+  `VideoCodecStats::recoveries` field (with a WARN log), so it is visible to
+  operators instead of silent.
+- **AMF H.265: "no packet ready yet" is no longer a hardware error.**
+  When AMF's asynchronous pipeline has nothing ready, the encoder returned an
+  error that the adapter turned into `kErrHardwareError` and the video
+  pipeline turned into `kErrInternal` (every AMF session dropped its first
+  frame with an ERROR log). There is now an explicit `kErrTryAgain` status:
+  the AMF adapter returns it without logging, and both engine encode paths
+  (default stream and per-stream) pass it through instead of resizing the
+  buffer or failing the frame. The occurrences are counted in the new
+  `VideoCodecStats::try_again` field. The AMF submission FIFO
+  (`pending_infos_`) also gains a bound (`kMaxPendingInfos = 120`): a driver
+  that silently drops a frame no longer shifts every later packet's timestamp
+  permanently — the oldest entry is dropped with a warning — and a
+  non-monotonic capture PTS is rejected with a warning instead of queueing an
+  entry that can never match.
+- **Release preflight now pins its own tag baseline.** `scripts/check-release-freeze.sh`
+  prints the server tag list (`git ls-remote --tags origin`) at the top of its
+  report and syncs local tags with the fixed `git fetch origin --prune --force
+  --tags`, so a review can never judge a tag tree against a stale or moved
+  local ref. `docs/plan/release-status-v1.4.md` gains the missing `v1.4.2`
+  section (first tag whose tree, README, CHANGELOG, version constants and
+  preflight are all self-consistent; `release/1.4` remains frozen at the
+  `v1.4.0` commit `9c4a6dff`). A long-standing UTF-16LE residue (55 NUL bytes)
+  in this file was transcoded to plain text so `grep`/`file` no longer
+  classify it as binary.
+
 ### Changed
 
 - **CI: the browser WebTransport E2E is a gate.** The `wasm32` leg now configures the
@@ -16559,7 +16593,5 @@ Pre-1.0 tags use the form `0.MINOR.PATCH` where:
 - `0.MINOR.N>0` indicates post-RC patches on the same milestone
 - `1.0.0` indicates the first API-stable release
 
- 
- < ! - -   n o o p :   f o r c e   t r i g g e r   v 0 . 1 4 . 0   p u b l i s h   r e - r u n   - - > 
- 
- 
+<!-- noop: force trigger v0.14.0 publish re-run -->
+

@@ -780,6 +780,18 @@ struct NIMRTC_API_STABLE VideoCodecStats {
      *  was full (the encoder is behind the capture). */
     std::uint64_t queue_drops = 0;
 
+    /** How many times the encoder tore down and rebuilt its hardware
+     *  session after a driver error (e.g. VA-API `recover_session()`).
+     *  The first frame after a rebuild is a forced IDR, so this counter
+     *  is what makes a silent recovery visible to operators. */
+    std::uint64_t recoveries = 0;
+
+    /** How many encode() calls returned the "no output yet, retry later"
+     *  answer (`kErrTryAgain`) instead of a packet.  Normal for an
+     *  asynchronous encoder still filling its pipeline; a spike means
+     *  the pipeline is draining slower than frames arrive. */
+    std::uint64_t try_again = 0;
+
     // ---- Spatial-layer statistics (VP9 SVC send, slice s1) ----------------
     //
     // The send side of SVC reports how many layers it declared, which

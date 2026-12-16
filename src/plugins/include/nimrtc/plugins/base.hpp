@@ -56,6 +56,14 @@ inline constexpr NIMRTC_API_STABLE Status kErrClosed        = 0x1007;  // peer c
  *  The macOS ScreenCaptureKit backend is the first producer (remote-
  *  desktop plan A4). */
 inline constexpr NIMRTC_API_STABLE Status kErrPermissionDenied = 0x1008;
+/** The operation made progress none / produced nothing yet: retry later.
+ *
+ *  Distinct from `kErrHardwareError` and `kErrInternal`: an asynchronous
+ *  hardware encoder (AMF) legitimately has no packet ready on some calls
+ *  -- the input is inside its pipeline and the packet appears on a later
+ *  call.  That is normal flow control, not a failure: the caller must not
+ *  log it as an error nor convert it into a buffer-size retry. */
+inline constexpr NIMRTC_API_STABLE Status kErrTryAgain      = 0x1009;
 inline constexpr NIMRTC_API_STABLE Status kErrInternal      = 0x1FFF;
 
 /** Human-readable status message, may be nullptr. */
@@ -70,6 +78,7 @@ inline const char* status_string(Status s) noexcept {
         case kErrHardwareError: return "hardware/driver error";
         case kErrClosed:        return "closed";
         case kErrPermissionDenied: return "permission denied";
+        case kErrTryAgain:      return "try again";
         default:                return "unknown error";
     }
 }

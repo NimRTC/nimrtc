@@ -3125,6 +3125,17 @@ nimrtc_add_engine_test(test_engine_audio_bitrate test_engine_audio_bitrate.cpp)
 nimrtc_add_engine_test(test_engine_ref_frame test_engine_ref_frame.cpp)
 
 # ---------------------------------------------------------------------------
+# Embodied-AI P0 / plan G5+E9 — command-to-frame skew on a loopback.
+#
+# 100 commands each resolve the ref_frame they name; the skew between
+# the command instant and the frame's capture instant is sampled through
+# the engine's own T2 query and its p99 is asserted against a loopback
+# regression bound.  An unknown id must resolve to "absent", not crash.
+# Shell strategy, no ICE/DTLS handshake.
+# ---------------------------------------------------------------------------
+nimrtc_add_engine_test(test_engine_cmd_frame_skew test_engine_cmd_frame_skew.cpp)
+
+# ---------------------------------------------------------------------------
 # v1.2.0 (session capability plan) — the engine's renegotiation surface.
 #
 # N1 — the engine resolves a pluggable session model through the

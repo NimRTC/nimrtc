@@ -96,7 +96,7 @@ CI 多腿红（run 49299981648 等）：`android-arm64/ndk`、`ios-arm64`（1s �
 |---|---|---|---|
 | P2-1 | Wasm 交互式 demo | 补 getUserMedia 适配与浏览器音视频轨道（当前 wasm demo 无 socket、无设备；WebTransport 通道已通） | Chrome 页内双向音视频，页两台引擎或 Chrome↔原生 |
 | P2-2 | 移动端示例应用 | Android/iOS 各一个消费 AAR/XCFramework 的最小 app（现在只有 smoke 二进制），含签名/分发说明 | 新人按 README 在真机跑通第一帧 |
-| P2-3 | 远程桌面 M2 收尾 | AEC 在 vendored WebRTC APM 构建上的激活验证（计划记为 open）；input-to-photon 延迟测量工件 | 工件提交、DO​D 行关闭 |
+| P2-3 | 远程桌面 M2 收尾 | AEC 激活在 vendored WebRTC APM 构建上已由 `linux-apm / real 3A` CI 腿每 PR 量测（ERLE 见 `docs/interop/aec-erle-results.md`，计划不再记为 open）；input-to-photon 量测工具（`tools/measure_input_to_photon.py`）与工件（`docs/benchmarks/v1.4.3-input-to-photon.md`）已落地 | 工件已提交、DoD 行关闭 |
 | P2-4 | BWE 默认值决策 | Hystart-lite 已 opt-in 且工件结论「不输于」；用弱网竞技场（C1c）在更多 profile 上复测后，再按 C4-1 议程决定是否改默认（`bwe_name` 默认 `aimd`） | 新工件 + 明确的「改/不改」结论，不许含糊 |
 | P2-5 | OHOS 音频真机 | OHAudio HAL 在真机上的采集/播放（配合 P1-4 一起验） | 真机收发计数为正 |
 

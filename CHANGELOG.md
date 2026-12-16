@@ -32,6 +32,17 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after `v1.4.2`.
 
+### Added
+
+- **A real input-to-photon measurement tool and artifact.** `tools/measure_input_to_photon.py`
+  runs a real loopback session (`rd_device --game-source` ↔ `rd_viewer` over localhost
+  ICE/DTLS/SRTP), drives real input events, and reads the input-to-photon percentiles the
+  QoE collector computes on the ADR-017 timeline. `docs/benchmarks/v1.4.3-input-to-photon.md`
+  records the measured p50 (13.3 ms on a 30 s clean loopback, 1279 frames presented, 0
+  freezes) next to the synthetic weak-network model's prediction, labeled 量测 vs 模型; the
+  tool reports p95 forward-compatibly and says SKIPPED with a reason when the rd binaries
+  or an input device are absent. Closes the measurement half of remote-desktop plan item J6.
+
 ### Fixed
 
 - **VA-API H.265: a recovered session now starts with a forced IDR.**
@@ -77,6 +88,18 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   page relative to the client html's own directory (ctest passes an absolute target
   path), and a requested-but-unregisterable E2E registers a failing test instead of
   vanishing. Closes P1-6 of `docs/plan/next-development-plan.md`.
+
+- **BWE default decision: no change.** `tools/benchmark_weaknet.py` gains a
+  `--bwe-compare` mode that runs the three estimators (aimd / goog-cc /
+  goog-cc-startup) over the committed weak-net profile set as a
+  deterministic closed-loop model, and
+  `docs/benchmarks/v1.4.3-bwe-default-decision.md` records the verdict:
+  on four of the five profiles the estimators are indistinguishable to the
+  measurement, and on the capped link the opt-in estimators hold at most
+  0.7 % more delivery at an identical p95.  `EngineConfig::bwe_name`
+  stays `"aimd"`; the C4 "does not lose" verdict is extended to the
+  weak-net set without a default flip.  Closes P2-4 of
+  `docs/plan/next-development-plan.md`.
 
 ### Documentation
 

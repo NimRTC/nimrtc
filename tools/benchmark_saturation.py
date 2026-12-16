@@ -628,8 +628,11 @@ def print_summary(doc: dict) -> None:
         print(f"  SKIPPED {s['scenario']}.{s['invariant']}: {s['detail']}")
     if not verdict.get("all_invariants_hold", False):
         for f in verdict.get("failures", []):
-            print(f"  FAILED {f['scenario']}.{f['invariant']}: "
+            kind = "UNMEASURED" if f.get("skipped") else "FAILED"
+            print(f"  {kind} {f['scenario']}.{f['invariant']}: "
                   f"measured {f['measured']}, limit {f['limit']}")
+            if f.get("detail"):
+                print(f"    {f['detail']}")
 
 
 # ---------------------------------------------------------------------------
@@ -713,15 +716,15 @@ def main() -> int:
                   f"{MAX_SCENARIO_ATTEMPTS}); re-running")
 
         for c in checks:
-            if not c["ok"]:
-                failures.append({"scenario": spec["name"], **c})
-            elif c.get("skipped"):
+            if c.get("skipped"):
                 if attempt >= MAX_SCENARIO_ATTEMPTS:
                     # The scenario could not be measured even after the
                     # retries: the host was too busy every time.  That
                     # is a failure of the *gate*, not a pass with a
                     # footnote — a gate that cannot measure is not a
-                    # gate.
+                    # gate.  The measurement itself still did not happen,
+                    # so the entry says so instead of reading like a
+                    # failed assertion.
                     failures.append({
                         "scenario": spec["name"],
                         **c,
@@ -732,6 +735,8 @@ def main() -> int:
                     })
                 else:
                     skips.append({"scenario": spec["name"], **c})
+            elif not c["ok"]:
+                failures.append({"scenario": spec["name"], **c})
         scenarios.append({
             "name": spec["name"],
             "title": spec["title"],

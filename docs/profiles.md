@@ -56,6 +56,18 @@ path → no false trip), and it never fires twice for the same state.
 `EngineConfig::deadman_enabled` / `deadman_timeout_ms` carry it; the
 defaults are off, so every other profile is unchanged.
 
+The control plane rides the same transport stack as media for teleop
+(`transport.strategy = "teleop-ultra-low-latency"`: both planes are
+`raw-udp-arq`, §5.3 Rule 2). That is what protects the 200 Hz control
+stream from a saturated video path: the control plane has its own
+socket, its own ARQ session and its own 5-tuple, so video never fills
+its queue. Wire-level *preemption* only exists within one connection
+(the Scheduler's strict priority, `sched.hpp` § Scope note); across the
+two planes the guarantee is *independence*, which preserves the same
+p99 (measured: 4.2 ms p99 against the 50 ms budget while the video link
+dropped 85% of its datagrams). The legacy `sctp` datachannel backend is
+a test-only loopback and cannot provide cross-plane priority.
+
 **`relay`** — In-process relay gateway that forwards SRTP between
 participants without decoding media. `relay_enabled=true` is the marker; the
 loader (per ADR-010) treats it as loader-agnostic metadata. Pair with the

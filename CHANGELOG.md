@@ -78,6 +78,18 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   path), and a requested-but-unregisterable E2E registers a failing test instead of
   vanishing. Closes P1-6 of `docs/plan/next-development-plan.md`.
 
+- **BWE default decision: no change.** `tools/benchmark_weaknet.py` gains a
+  `--bwe-compare` mode that runs the three estimators (aimd / goog-cc /
+  goog-cc-startup) over the committed weak-net profile set as a
+  deterministic closed-loop model, and
+  `docs/benchmarks/v1.4.3-bwe-default-decision.md` records the verdict:
+  on four of the five profiles the estimators are indistinguishable to the
+  measurement, and on the capped link the opt-in estimators hold at most
+  0.7 % more delivery at an identical p95.  `EngineConfig::bwe_name`
+  stays `"aimd"`; the C4 "does not lose" verdict is extended to the
+  weak-net set without a default flip.  Closes P2-4 of
+  `docs/plan/next-development-plan.md`.
+
 ### Documentation
 
 - The remote-desktop plan no longer lists the AEC activation on a vendored-APM build

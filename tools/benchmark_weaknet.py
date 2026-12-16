@@ -46,6 +46,13 @@ clean. Reproduce with:
     python tools/benchmark_weaknet.py --count 300
     python tools/benchmark_weaknet.py --count 300 --json
 
+`--bwe-compare` additionally runs the three-estimator comparison
+(aimd / goog-cc / goog-cc-startup, the C4 depth artifact's estimator
+set) over every committed tier profile as a deterministic closed-loop
+model -- the input for the v1.4.3 BWE default-decision artifact
+(docs/benchmarks/v1.4.3-bwe-default-decision.md):
+    python tools/benchmark_weaknet.py --count 300 --bwe-compare
+
 Linux parity: `--mode netem` hands the impairments to the kernel instead
 of the in-process shaper. The impairments then come from a `tc qdisc
 netem` qdisc that the caller attaches to the sending interface (see
@@ -346,6 +353,7 @@ def run_netem_tier(
         ),
         "delivery_ratio": (received / count) if count else 0.0,
         "p50_us": _pct(lat_us, 0.50),
+        "p95_us": _pct(lat_us, 0.95),
         "p99_us": _pct(lat_us, 0.99),
         "max_us": lat_us[-1] if lat_us else 0.0,
     }
@@ -548,9 +556,182 @@ def run_tier(
         "serialization_us": ser_s * 1e6,
         "delivery_ratio": (len(arrival_ns) / count) if count else 0.0,
         "p50_us": _pct(lat_us, 0.50),
+        "p95_us": _pct(lat_us, 0.95),
         "p99_us": _pct(lat_us, 0.99),
         "max_us": lat_us[-1] if lat_us else 0.0,
     }
+
+
+# ---------------------------------------------------------------------------
+# The three-estimator comparison (slice v1-4-3-bwe-default-decision).
+#
+# The C4 depth artifact (docs/benchmarks/v1.4x-bwe-depth.md) compared the
+# three estimators on one *saturated* link and concluded "does not lose".
+# This slice's question is the complement: on the committed weak-network
+# profiles -- loss, jitter, a capped link, reorder and the harsh combo --
+# do the three estimators differ?  The comparison below is a deterministic,
+# seeded *closed-loop model*, not the engine's glass-to-glass path: the
+# estimator drives the offered bitrate, reads the link's feedback every
+# FEEDBACK_MS, and the link applies the tier's impairments with the same
+# drop mask and per-packet delay as the shaper above (reorder exactly as
+# net_sim holds a reordered packet back).  It follows the discipline of
+# tools/measure_loss_layers.py's arena: same command, same seed, same
+# numbers.
+# ---------------------------------------------------------------------------
+
+#: The three estimators the C4 artifact compared.  aimd is the default
+#: (`EngineConfig::bwe_name = "aimd"`).
+ESTIMATORS = ("aimd", "goog-cc", "goog-cc-startup")
+
+#: The model's source bitrate: the C4 saturation profile's top rung
+#: (bench_saturation's --source-bitrate).
+SRC_BPS = 1_600_000
+
+#: The estimator's feedback cadence (C4's --report-ms).
+FEEDBACK_MS = 100.0
+
+#: RFC 8698 §5.1's congestion loss threshold.
+LOSS_CONGESTION = 0.02
+
+#: The aimd reactions: RFC 8698 §4.4's multiplicative decrease, the
+#: additive-ish increase, and the engine's 500 ms change-interval bound
+#: (the cooldown the AIMD regression guard relies on).
+AIMD_DECREASE = 0.5
+AIMD_INCREASE = 1.10
+AIMD_COOLDOWN_S = 0.5
+
+#: The goog-cc reactions: the milder delay + loss hybrid decreases, and
+#: the delay-trend threshold -- a feedback window whose mean one-way delay
+#: exceeds the base by this much reads as a growing queue.
+GOOG_DECREASE = 0.85
+GOOG_INCREASE = 1.05
+GOOG_DELAY_TREND_MS = 40.0
+
+#: The Hystart-lite startup probe (goog_cc_bwe.cpp): while the probe is
+#: open the target is compounded by this factor per second, until the
+#: first congestion signal or the probe window expires.
+STARTUP_PROBE_FACTOR = 1.25
+STARTUP_PROBE_WINDOW_S = 2.0
+
+#: The lowest target an estimator may hold.  Real estimators have a floor;
+#: without one a sustained loss tier would halve the aimd target toward
+#: zero, which no shipped estimator does.
+TARGET_FLOOR_BPS = 0.10 * SRC_BPS
+
+
+def _estimator_compare_tier(tier: dict, estimator: str, count: int,
+                            size: int, seed: int) -> dict:
+    """One estimator's closed loop over one tier, deterministically.
+
+    The estimator starts at half the source bitrate, reads the link's
+    feedback every FEEDBACK_MS (the loss the tier configures *plus* the
+    capped link's overflow, and the window's mean one-way delay), and sets
+    the offered bitrate accordingly.  Each packet is emitted at the current
+    target's rate, carries the tier's own delay, and is delivered unless
+    the configured loss or the capped link's token bucket drops it.  The
+    capped bucket holds one second of burst credit and drops on overflow,
+    exactly as the saturation benchmark's bottleneck does, so the
+    estimator's effect on the capped profile shows up as the delivery
+    ratio rather than a queueing term.
+
+    All estimators see the *same* link: the drop mask and the per-packet
+    delays are drawn once, from a seed that names only the tier, so a
+    delivery difference between estimators is the estimators' doing, not
+    a different sample of the link.
+    """
+    link_rng = random.Random(f"{tier['id']}|link|{seed}")
+    drop = [link_rng.random() < tier["loss"] for _ in range(count)]
+    ser_s = _serialization_s(tier, size)
+    base_s = tier["base_ms"] / 1000.0
+    jitter_s = tier["jitter_ms"] / 1000.0
+    reorder_pct = float(tier.get("reorder_pct", 0.0))
+    reorder_extra_s = float(tier.get("reorder_extra_ms", 0.0)) / 1000.0
+    link_s = []
+    for _ in range(count):
+        d = base_s + link_rng.random() * jitter_s + ser_s
+        if reorder_pct > 0.0 and link_rng.random() * 100.0 < reorder_pct:
+            d += reorder_extra_s
+        link_s.append(d)
+
+    cap_bps = tier["cap_mbps"] * 1e6
+    bytes_per_pkt = size
+    emit_s = [0.0] * count
+    passed = [False] * count
+    overflow = [False] * count
+
+    target_bps = float(SRC_BPS) * 0.5
+    burst_bytes = cap_bps / 8.0 if cap_bps > 0 else 0.0
+    tokens = burst_bytes
+    last_decrease_s = -1e18
+    startup_locked = False
+    next_feedback_s = FEEDBACK_MS / 1000.0
+    window_start = 0
+
+    for i in range(count):
+        now_s = ((emit_s[i - 1] + (bytes_per_pkt * 8.0) / max(target_bps, 1.0))
+                 if i else 0.0)
+        emit_s[i] = now_s
+
+        while now_s >= next_feedback_s:
+            win = [drop[j] or overflow[j] for j in range(window_start, i + 1)]
+            loss_f = (sum(1 for x in win if x) / len(win)) if win else 0.0
+            win_delays = link_s[window_start:i + 1]
+            dmean = sum(win_delays) / len(win_delays) if win_delays else base_s
+            if estimator == "aimd":
+                congested = loss_f >= LOSS_CONGESTION
+                if congested and now_s - last_decrease_s >= AIMD_COOLDOWN_S:
+                    target_bps = max(target_bps * AIMD_DECREASE, TARGET_FLOOR_BPS)
+                    last_decrease_s = now_s
+                elif not congested and now_s - last_decrease_s >= AIMD_COOLDOWN_S:
+                    target_bps = min(target_bps * AIMD_INCREASE, SRC_BPS)
+            else:  # goog-cc, goog-cc-startup
+                congested = (loss_f >= LOSS_CONGESTION or
+                             dmean > base_s + GOOG_DELAY_TREND_MS / 1000.0)
+                if congested:
+                    target_bps = max(target_bps * GOOG_DECREASE, TARGET_FLOOR_BPS)
+                    startup_locked = True
+                else:
+                    target_bps = min(target_bps * GOOG_INCREASE, SRC_BPS)
+            if (estimator == "goog-cc-startup" and not startup_locked
+                    and now_s < STARTUP_PROBE_WINDOW_S):
+                target_bps = min(target_bps * STARTUP_PROBE_FACTOR, SRC_BPS)
+            window_start = i
+            next_feedback_s += FEEDBACK_MS / 1000.0
+
+        if drop[i]:
+            continue
+        if cap_bps > 0:
+            dt = ((emit_s[i] - emit_s[i - 1]) if i
+                  else (bytes_per_pkt * 8.0) / max(target_bps, 1.0))
+            tokens = min(tokens + (cap_bps / 8.0) * dt, burst_bytes)
+            if tokens >= bytes_per_pkt:
+                tokens -= bytes_per_pkt
+                passed[i] = True
+            else:
+                overflow[i] = True
+        else:
+            passed[i] = True
+
+    lat_us = [link_s[i] * 1e6 for i in range(count) if passed[i]]
+    lat_us.sort()
+    received = sum(1 for p in passed if p)
+    return {
+        "tier": tier["id"],
+        "estimator": estimator,
+        "sent": count,
+        "received": received,
+        "delivery_ratio": (received / count) if count else 0.0,
+        "p95_us": _pct(lat_us, 0.95),
+        "p50_us": _pct(lat_us, 0.50),
+        "target_final_bps": int(target_bps),
+    }
+
+
+def run_estimator_compare(tiers, count: int, size: int, seed: int) -> list[dict]:
+    """The three estimators over every committed tier profile."""
+    return [_estimator_compare_tier(t, est, count, size, seed)
+            for t in tiers
+            for est in ESTIMATORS]
 
 
 def main() -> int:
@@ -596,6 +777,18 @@ def main() -> int:
         "--out",
         default=None,
         help="output JSON path (default build/e2e/bench_weaknet.json)",
+    )
+    ap.add_argument(
+        "--bwe-compare",
+        action="store_true",
+        help=(
+            "also run the three-estimator comparison (aimd, goog-cc, "
+            "goog-cc-startup) over every committed tier profile and carry "
+            "it in the output under 'estimator_compare'.  The comparison is "
+            "the deterministic closed-loop model the v1.4.3 default-"
+            "decision artifact is derived from; it does not change the "
+            "transport-floor measurement above."
+        ),
     )
     args = ap.parse_args()
 
@@ -663,6 +856,12 @@ def main() -> int:
         "results": results,
         "note": note,
     }
+    if args.bwe_compare:
+        # The comparison runs over *every* committed tier, including the
+        # opt-in reorder and harsh tiers: the decision artifact retests the
+        # whole committed profile set, not just a default run.
+        result["estimator_compare"] = run_estimator_compare(
+            TIERS, args.count, args.size, args.seed)
     E2E.mkdir(parents=True, exist_ok=True)
     out = Path(args.out) if args.out else E2E / "bench_weaknet.json"
     out.write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -671,7 +870,16 @@ def main() -> int:
     else:
         for r in results:
             print(f"[{r['tier']}] rx={r['received']}/{r['sent']} "
-                  f"p50={r['p50_us']:.0f}us p99={r['p99_us']:.0f}us")
+                  f"p50={r['p50_us']:.0f}us p95={r['p95_us']:.0f}us "
+                  f"p99={r['p99_us']:.0f}us")
+        if args.bwe_compare:
+            print()
+            print("estimator comparison (p95 us / delivery) per committed tier")
+            for r in result["estimator_compare"]:
+                print(f"[{r['tier']}][{r['estimator']:<16}] "
+                      f"p95={r['p95_us']:.0f}us "
+                      f"delivery={r['delivery_ratio']:.3f} "
+                      f"target_final={r['target_final_bps']}")
         print(f"wrote {out}")
     # In netem mode the kernel drops packets, so "received == sent" is
     # the wrong gate: the delivery ratio is the measurement and a loss

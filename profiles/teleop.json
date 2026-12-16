@@ -67,6 +67,18 @@
   // on DC. Per-stream QoS is declared at DC creation time, not here.
   "datachannel_enabled": true,
 
+  // ---- Dead-man watchdog (plan G6, embodied-AI P0) -------------------------
+  // A robot that keeps executing the last command after the operator link
+  // dies is the failure this exists to prevent.  The engine trips when the
+  // peer's control heartbeats stop for `timeout_ms`, reports the trip once
+  // (set_on_deadman), and reports one recovery when the link returns.
+  // 500 ms: tight enough to stop a moving robot, loose enough to ride out a
+  // normal jitter spike without a false trip.
+  "deadman": {
+    "enabled": true,
+    "timeout_ms": 500
+  },
+
   // ---- Audio format --------------------------------------------------------
   "audio_sample_rate_hz": 48000,
   "audio_channels": 1,

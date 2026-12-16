@@ -188,6 +188,19 @@ TEST_F(AssemblyTest, ProfileTeleopTimelineAndDatachannel) {
               nimrtc::assembly::SchedulerConfig::Strategy::kStrictPriority);
 }
 
+TEST_F(AssemblyTest, ProfileTeleopEnablesDeadman) {
+    // Embodied-AI P0 (plan G6): teleop is the profile that turns the
+    // dead-man watchdog on, and it carries a timeout; no other built-in
+    // profile does, so the default is unchanged everywhere else.
+    const auto& p = nimrtc::assembly::kProfileTeleop;
+    EXPECT_TRUE(p.deadman_enabled);
+    EXPECT_EQ(p.deadman_timeout_ms, 500u);
+
+    EXPECT_FALSE(nimrtc::assembly::kProfileCall.deadman_enabled);
+    EXPECT_FALSE(nimrtc::assembly::kProfileAgent.deadman_enabled);
+    EXPECT_FALSE(nimrtc::assembly::kProfileRemoteDesktop.deadman_enabled);
+}
+
 TEST_F(AssemblyTest, ProfileCallDefaults) {
     const auto& p = nimrtc::assembly::kProfileCall;
     EXPECT_EQ(p.name, "call");
@@ -363,6 +376,8 @@ static void expect_profiles_equal(
     EXPECT_EQ(a.scheduler_name,        b.scheduler_name);
     EXPECT_EQ(a.timeline_enabled,      b.timeline_enabled);
     EXPECT_EQ(a.datachannel_enabled,   b.datachannel_enabled);
+    EXPECT_EQ(a.deadman_enabled,       b.deadman_enabled);
+    EXPECT_EQ(a.deadman_timeout_ms,    b.deadman_timeout_ms);
     EXPECT_EQ(a.audio_sample_rate_hz,  b.audio_sample_rate_hz);
     EXPECT_EQ(a.audio_channels,        b.audio_channels);
     EXPECT_EQ(a.audio_payload_type,    b.audio_payload_type);

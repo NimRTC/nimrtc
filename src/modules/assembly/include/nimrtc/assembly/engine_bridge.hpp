@@ -279,6 +279,8 @@ video_content_hint_of(std::string_view content_type) noexcept {
 //   Profile::scheduler.enabled       → EngineConfig::scheduler_config.enabled
 //   Profile::timeline_enabled        → EngineConfig::timeline_enabled
 //   Profile::datachannel_enabled     → EngineConfig::datachannel_backend
+//   Profile::deadman_enabled         → EngineConfig::deadman_enabled
+//   Profile::deadman_timeout_ms      → EngineConfig::deadman_timeout_ms
 //   Profile::audio_sample_rate_hz    → EngineConfig::pcm_sample_rate_hz
 //   Profile::audio_channels          → EngineConfig::pcm_channels
 //   Profile::audio_payload_type      → EngineConfig::audio_codec.payload_type
@@ -396,6 +398,12 @@ to_engine_config(const Profile& profile, engine::EngineConfig cfg) {
 
     // ---- Feature switches --------------------------------------------------
     cfg.timeline_enabled = profile.timeline_enabled;
+
+    // ---- The dead-man watchdog (plan G6) -----------------------------------
+    // The scenario declares it; the engine executes it.  Disabled stays
+    // disabled (the engine's default), enabled carries the timeout.
+    cfg.deadman_enabled    = profile.deadman_enabled;
+    cfg.deadman_timeout_ms = profile.deadman_timeout_ms;
 
     // The DataChannel plane is a *backend family* selector on the engine
     // side (`datachannel_backend`).  A Profile that disables the

@@ -520,6 +520,24 @@ struct NIMRTC_API_STABLE Profile {
     ///       under GCC's `-Wmissing-field-initializers`, which the build
     ///       promotes to an error.
     VideoSection video = {};
+
+    // ---- v1.2 additive: the dead-man watchdog (plan G6) -------------------
+    //
+    // The scenario side of `EngineConfig::deadman_enabled` /
+    // `deadman_timeout_ms`.  A robot scene that loses its operator link
+    // must stop moving; the timeout is how long the robot may keep
+    // executing the last command before it enters its safe state.
+    //
+    // Declared as the additive JSON key `"deadman": { "enabled": bool,
+    // "timeout_ms": int }`.  Omitted = disabled, so every existing
+    // profile (and every v1.0/v1.1 JSON) keeps its behaviour.
+
+    /// Enable the dead-man watchdog for this scene.
+    bool deadman_enabled = false;
+
+    /// The dead-man timeout in milliseconds (0 = the engine default,
+    /// 1000 ms, when enabled).
+    std::uint32_t deadman_timeout_ms = 0;
 };
 
 // ---------------------------------------------------------------------------

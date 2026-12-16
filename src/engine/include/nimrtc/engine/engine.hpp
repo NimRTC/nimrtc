@@ -644,6 +644,26 @@ struct NIMRTC_API_STABLE EngineConfig
      *  a *wrong* input event, which is worse than a missing one. */
     std::size_t control_channel_max_message_bytes = 0;
 
+    // ---- The dead-man watchdog (plan G6, embodied-AI P0) ----------------
+    //
+    // A robot that keeps executing the last command after the link dies is
+    // the failure this watchdog exists to prevent.  When it is enabled and
+    // the control channel is active, the engine trips once the peer's
+    // liveness heartbeats (`send_control_heartbeat()`) stop arriving for
+    // `deadman_timeout_ms`, reports the trip exactly once through
+    // `set_on_deadman()`, and reports one recovery when the next
+    // heartbeat arrives.
+    //
+    // Default OFF: a session without a control plane has nothing to
+    // watch, and no existing host may change behaviour.
+
+    /** Enable the dead-man watchdog. */
+    bool deadman_enabled = false;
+
+    /** The dead-man timeout in milliseconds.  0 = the default (1000 ms)
+     *  when `deadman_enabled` is true. */
+    std::uint32_t deadman_timeout_ms = 0;
+
     // ---- Transport config (forwarded to ITransport::open) ----
 
     /** ICE binding address. Empty = "0.0.0.0" (any IPv4). */
@@ -5236,6 +5256,56 @@ public:
      */
     NIMRTC_API_STABLE plugins::Status send_control_heartbeat() noexcept;
 
+    // ---- The dead-man watchdog (plan G6, embodied-AI P0) -----------------
+
+    /**
+     * @brief One dead-man state transition.
+     *
+     * `tripped == true` means the peer's heartbeats stopped for longer
+     * than the configured timeout: the device side must enter its safe
+     * state (stop motion, release actuators, ...).  `tripped == false`
+     * means the link came back (a heartbeat arrived after a trip).
+     *
+     * The report fires on a **transition only** — never twice for the
+     * same state.
+     */
+    NIMRTC_API_STABLE struct DeadmanReport {
+        /** True on the trip, false on the recovery. */
+        bool tripped = false;
+        /** The engine's monotonic clock at the transition, in microseconds. */
+        std::int64_t at_us = 0;
+        /** The timeout that was in force, in milliseconds. */
+        std::uint32_t timeout_ms = 0;
+    };
+
+    using NIMRTC_API_STABLE DeadmanCallback =
+        std::function<void(const DeadmanReport&)>;
+
+    /** Install the dead-man callback.  Fires on the engine (tick) thread;
+     *  it must not block.  Pass an empty `std::function` to clear. */
+    NIMRTC_API_STABLE void set_on_deadman(DeadmanCallback cb) noexcept {
+        on_deadman_ = std::move(cb);
+    }
+
+    /**
+     * @brief The watchdog's counters.
+     */
+    NIMRTC_API_STABLE struct DeadmanStats {
+        /** The number of trips (heartbeats lost → safe state). */
+        std::uint64_t trips = 0;
+        /** The number of recoveries (a heartbeat after a trip). */
+        std::uint64_t recoveries = 0;
+        /** The engine clock at the last transition, in microseconds
+         *  (0 = no transition yet). */
+        std::int64_t last_transition_us = 0;
+    };
+
+    /** The watchdog's counters. */
+    NIMRTC_API_STABLE DeadmanStats deadman_stats() const noexcept;
+
+    /** True when the watchdog has tripped and not yet recovered. */
+    NIMRTC_API_STABLE bool deadman_tripped() const noexcept;
+
     /**
      * @brief The `ref_frame` id of the frame the operator was last shown
      *        (remote-desktop plan **G5**).
@@ -6753,6 +6823,9 @@ private:
     // surface, so it is stored here.
     std::function<void(std::span<const std::uint8_t>)> on_control_message_;
 
+    /** The dead-man callback (plan G6).  Public surface, stored here. */
+    DeadmanCallback on_deadman_;
+
     // ---- The input echo (remote-desktop plan E6) -------------------------
     //
     // The *decision* lives in `detail::InputEchoController` (engine
@@ -8097,6 +8170,15 @@ private:
      *  and delivered here, so the host's callback always runs on the
      *  engine's thread and never under a lock. */
     void drain_control_messages() noexcept;
+
+    /** Judge the dead-man watchdog once (plan G6).
+     *
+     *  Called at the tail of `drain_control_messages()`, once per tick.
+     *  It is a no-op unless `EngineConfig::deadman_enabled` is set and
+     *  the control channel is active (no heartbeat path → no judgement,
+     *  so no false trip).  The trip and the recovery each fire exactly
+     *  once, through `set_on_deadman()`. */
+    void poll_deadman() noexcept;
 
     /** The transport the control channel uses, or nullptr when there is
      *  none (the engine is closed, or the session has no usable

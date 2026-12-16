@@ -422,6 +422,13 @@ inline const Profile kProfileTeleop = Profile{
     // split", which is the zero value and the right default
     // for a profile that does not declare one.
     .video_stream_weights = {},
+    // v1.2 additive (embodied-AI P0, plan G6): the dead-man watchdog is
+    // ON for teleop.  A robot that keeps executing the last command after
+    // the operator link dies is the failure this exists to prevent; 500 ms
+    // is tight enough to stop a moving robot yet loose enough to ride out
+    // a normal jitter spike without a false trip.
+    .deadman_enabled    = true,
+    .deadman_timeout_ms = 500,
 };
 
 // ---------------------------------------------------------------------------

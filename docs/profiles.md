@@ -47,6 +47,15 @@ timeline (for mouth-to-ASR latency tracking).
 scheduler with control_weight=20 ensures control commands preempt
 everything else. 20 ms JB initial delay is the tightest v1.0 option.
 
+The dead-man watchdog is **on** for teleop (`deadman.enabled = true`,
+`timeout_ms = 500`): when the operator's control heartbeats stop arriving
+for the timeout, the engine trips once (`set_on_deadman`), the device side
+enters its safe state, and a recovery is reported when the link returns.
+The judge is skipped while the control channel is inactive (no heartbeat
+path → no false trip), and it never fires twice for the same state.
+`EngineConfig::deadman_enabled` / `deadman_timeout_ms` carry it; the
+defaults are off, so every other profile is unchanged.
+
 **`relay`** — In-process relay gateway that forwards SRTP between
 participants without decoding media. `relay_enabled=true` is the marker; the
 loader (per ADR-010) treats it as loader-agnostic metadata. Pair with the

@@ -34,6 +34,20 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **PREEMPT_RT latency baseline (embodied-AI P2).** `docs/guides/preempt-rt.md` is the
+  real-time half of the embodied-AI story: how to bound a media / control thread's wakeup
+  jitter on Linux with the three knobs that each address one source of it -- CPU isolation
+  (`isolcpus` / `nohz_full` / `rcu_nocbs` / `irqaffinity`), `SCHED_FIFO`, and
+  `mlockall(MCL_CURRENT | MCL_FUTURE)` -- with the risk of each written down (an RT thread
+  can starve the system, priority inversion, `MCL_FUTURE` turning a leak into an
+  allocation failure). `tools/measure_rt_latency.py` is the evidence: it runs a 1 ms
+  control loop and a 16.6 ms media loop for a fixed duration and reports p50 / p99 / max
+  per path as JSON, with `--realtime` and `--cpu` to apply the tuning it is measuring.
+  It runs on any kernel -- the values differ, the format does not -- so the comparison
+  itself is the evidence. This is deliberately the alternative to porting the engine to
+  an RTOS: the Linux side needs bounded jitter, and the hard 1 kHz loop belongs on the
+  MCU.
+
 - **WHIP / WHEP signalling example (embodied-AI P2).** `examples/whip-whep/` adds the
   standard HTTP signalling shape for getting a WebRTC stream into or out of a media server
   (RFC 9725): a client that POSTs an SDP offer with `Content-Type: application/sdp`, reads

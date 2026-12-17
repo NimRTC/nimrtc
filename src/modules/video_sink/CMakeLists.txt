@@ -18,6 +18,7 @@
 # ----------------------------------------------------------------------------
 add_library(nimrtc_video_sink STATIC
     src/video_sink.cpp
+    src/mp4_recorder.cpp
     src/displayed_frame.cpp
     src/presenter_core.cpp
     src/d3d11_renderer.cpp

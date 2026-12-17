@@ -34,6 +34,23 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **MP4 recording sink (embodied-AI P2).** `video_sink` gains the `mp4-recorder` sink and
+  its `Mp4Recorder` muxer: already-encoded H.264 / H.265 access units and Opus packets are
+  multiplexed into one ISO base media file, for a robot's incident evidence and for
+  regression replay. The recorder stores exactly what the codec produced -- it never
+  re-encodes -- and lifts the parameter sets out of the first keyframe to build the sample
+  description (`avcC` / `hvcC`), which is what makes the file playable rather than merely
+  well-formed. The `mdat` box is streamed with a 64-bit placeholder size patched at
+  `close()`, so only per-sample metadata is held in memory and a long recording does not
+  grow the heap. A write failure (a full disk) freezes the error: the recorder stops
+  accepting samples, `last_error()` reports it, and `close()` still writes the index from
+  what reached the disk -- a cut-short recording stays readable and nothing throws.
+  `read_mp4_summary()` parses the box tree back (sample count and per-track presentation
+  times), which is how the "N in, N out, monotonic" criterion is verified. The sink is
+  registered but never defaulted: a host selects it explicitly, and the empty path a
+  default configuration carries is rejected by `open()`. This adds one public header
+  (`video_sink/mp4_recorder.hpp`), so the ADR-015 baseline moves from 217 to 218.
+
 - **Direct ALSA audio backend for embedded Linux (embodied-AI P1).** `audio_device` gains the
   `alsa-direct` capture and playback backends, which talk to libasound directly instead of
   going through PortAudio's host-API layer -- the shape an embedded SoC's I2S codec wants

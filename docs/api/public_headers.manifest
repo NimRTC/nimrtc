@@ -9,7 +9,7 @@
 #
 # Regenerate with: python scripts/check_api_manifest.py --write
 #
-# count: 217
+# count: 218
 
 src/core/include/nimrtc/core/api_version.hpp
 src/core/include/nimrtc/core/bytes.hpp
@@ -166,6 +166,7 @@ src/modules/video_sink/include/nimrtc/video_sink/d3d11_renderer.hpp
 src/modules/video_sink/include/nimrtc/video_sink/displayed_frame.hpp
 src/modules/video_sink/include/nimrtc/video_sink/egl_renderer.hpp
 src/modules/video_sink/include/nimrtc/video_sink/metal_renderer.hpp
+src/modules/video_sink/include/nimrtc/video_sink/mp4_recorder.hpp
 src/modules/video_sink/include/nimrtc/video_sink/presenter_core.hpp
 src/modules/video_sink/include/nimrtc/video_sink/scale_to_fit.hpp
 src/modules/video_sink/include/nimrtc/video_sink/video_sink.hpp

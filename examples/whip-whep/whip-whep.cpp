@@ -75,7 +75,12 @@
     #include <unistd.h>
     using socket_t = int;
     #define NIMRTC_INVALID_SOCKET (-1)
-    #define closesocket close
+    // A function, not `#define closesocket close`: a macro expands to a
+    // bare `close(...)`, and inside TcpSocket that name resolves to the
+    // member `close()` first -- which takes no arguments -- so every
+    // call site fails to compile on POSIX while Windows, where
+    // `closesocket` is a real function, is fine.
+    inline int closesocket(socket_t s) { return ::close(s); }
 #endif
 
 namespace {

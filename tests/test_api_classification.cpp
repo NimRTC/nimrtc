@@ -819,7 +819,7 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //     - video_bitrate_control/include/nimrtc/video_bitrate_control/
     //       low_latency.hpp (the teleop / throughput profiles and the
     //        resolve_low_latency() honesty rule)
-    constexpr std::size_t kBaselineHeaderCount = 216;
+    constexpr std::size_t kBaselineHeaderCount = 217;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

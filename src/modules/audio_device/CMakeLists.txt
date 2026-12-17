@@ -59,6 +59,12 @@ set(NIMRTC_AUDIO_DEVICE_SOURCES
     # v1.4.x Track C (C8): the OpenHarmony OHAudio backend.  Compiled on
     # every platform; off OHOS the factories return nullptr.
     src/ohaudio_backend.cpp
+    # Embodied-AI P1: the direct ALSA backend (I2S microphone / speaker on
+    # an embedded SoC).  The device logic is portable and driven through the
+    # private AlsaPcmDevice seam; alsa_pcm_linux.cpp is the libasound half,
+    # compiled only when the ALSA development headers are found.
+    src/alsa_direct_backend.cpp
+    src/alsa_pcm_linux.cpp
     )
 
 add_library(nimrtc_audio_device STATIC
@@ -79,7 +85,12 @@ target_include_directories(nimrtc_audio_device
         ${CMAKE_BINARY_DIR}/include)
 
 target_compile_definitions(nimrtc_audio_device
-    PUBLIC NIMRTC_HAS_AUDIO_DEVICE=1)
+    PUBLIC NIMRTC_HAS_AUDIO_DEVICE=1
+    # Embodied-AI P1: the direct ALSA backend.  The probe below flips this
+    # to 1 when the ALSA development headers are present; 0 keeps the
+    # libasound half out of the build and leaves every other backend
+    # untouched.
+    PRIVATE NIMRTC_HAS_ALSA=0)
 
 # PortAudio (MIT, vendored).  The helper sets NIMRTC_USE_PORTAUDIO=1 or
 # =0 depending on whether the vendored tree is available, so the module
@@ -116,6 +127,38 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     target_link_libraries(nimrtc_audio_device PRIVATE ohaudio)
     target_compile_definitions(nimrtc_audio_device PRIVATE __OHOS__=1)
+endif()
+
+# Embodied-AI P1: the direct ALSA backend (I2S microphone / speaker).
+#
+# libasound is the platform's own audio library on Linux (the kernel's ALSA
+# userspace half), not a third-party dependency NimRTC would have to
+# vendor -- the same way aaudio and ohaudio above are NDK platform
+# libraries (L5 unaffected).  When the ALSA development headers are absent
+# (a Windows / macOS / Android host, or a cross toolchain without the
+# target sysroot's alsa-lib) the probe leaves NIMRTC_HAS_ALSA=0: the
+# libasound half is not compiled, `alsa_direct_available()` is false and
+# nothing is registered.  Every other backend is unaffected.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    find_path(NIMRTC_ALSA_INCLUDE_DIR
+        NAMES alsa/asoundlib.h
+        DOC "ALSA development headers (libasound2-dev)")
+    find_library(NIMRTC_ALSA_LIBRARY
+        NAMES asound
+        DOC "The ALSA userspace library (libasound)")
+
+    if(NIMRTC_ALSA_INCLUDE_DIR AND NIMRTC_ALSA_LIBRARY)
+        target_include_directories(nimrtc_audio_device PRIVATE
+            ${NIMRTC_ALSA_INCLUDE_DIR})
+        target_link_libraries(nimrtc_audio_device PRIVATE
+            ${NIMRTC_ALSA_LIBRARY})
+        target_compile_definitions(nimrtc_audio_device PRIVATE
+            NIMRTC_HAS_ALSA=1)
+        message(STATUS "  ALSA (direct backend): ${NIMRTC_ALSA_LIBRARY}")
+    else()
+        message(STATUS "  ALSA (direct backend): not found — "
+                       "the alsa-direct backend is not compiled in")
+    endif()
 endif()
 
 # v1.4.x Track C (P2.1): the iOS AVAudioSession + RemoteIO backend.

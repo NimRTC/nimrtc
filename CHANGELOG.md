@@ -34,6 +34,20 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **Direct ALSA audio backend for embedded Linux (embodied-AI P1).** `audio_device` gains the
+  `alsa-direct` capture and playback backends, which talk to libasound directly instead of
+  going through PortAudio's host-API layer -- the shape an embedded SoC's I2S codec wants
+  when there is no desktop sound server. Sample rate, channel count and period size are the
+  existing `AudioDeviceFormat` fields, so the latency knob is `frames_per_buffer` and needs
+  no new vocabulary. The libasound half is compiled only when CMake finds the ALSA
+  development headers (`NIMRTC_HAS_ALSA`); without them `alsa_direct_available()` is false,
+  `create()` reports the backend is unavailable, nothing is registered, and every other
+  backend behaves exactly as before. The device logic itself sits behind a private
+  `detail::AlsaPcmDevice` seam, so the period sizing, the ring buffer and the stats are
+  unit-tested on every CI leg -- including Windows, which has no ALSA at all. This adds one
+  public header (`audio_device/alsa_direct.hpp`), so the ADR-015 baseline moves from 216 to
+  217.
+
 - **Low-latency encoder parameter surface (embodied-AI P1).** `plugins::VideoEncoderParams`
   gains the four knobs a closed control loop needs and a general call does not:
   `max_b_frames` (0 = no reorder delay), `slice_mode`, `drop_frame_policy` and

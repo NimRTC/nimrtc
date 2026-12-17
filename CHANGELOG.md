@@ -34,6 +34,18 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **WHIP / WHEP signalling example (embodied-AI P2).** `examples/whip-whep/` adds the
+  standard HTTP signalling shape for getting a WebRTC stream into or out of a media server
+  (RFC 9725): a client that POSTs an SDP offer with `Content-Type: application/sdp`, reads
+  the answer from the 201 body, keeps the `Location` resource for trickle ICE and teardown
+  (DELETE), and a mock endpoint that speaks the server half. Both refuse to move anything
+  that is not structurally an SDP session description. The example speaks plain HTTP over
+  TCP -- a minimal socket, no HTTP or TLS library -- so an `https://` URL is refused
+  explicitly rather than silently downgraded; point it at a local endpoint or a
+  TLS-terminating forward. **It is a signalling example, not an SFU**: it forwards no
+  media, and the SFU question stays decided NO (`docs/plan/v1.0-plan.md` §7). It touches
+  no engine API.
+
 - **MP4 recording sink (embodied-AI P2).** `video_sink` gains the `mp4-recorder` sink and
   its `Mp4Recorder` muxer: already-encoded H.264 / H.265 access units and Opus packets are
   multiplexed into one ISO base media file, for a robot's incident evidence and for

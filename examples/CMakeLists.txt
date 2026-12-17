@@ -401,3 +401,17 @@ if(TARGET nimrtc::h264 AND TARGET nimrtc::video_pipeline
     # The msquic runtime DLL and the Chrome-friendly DTLS cert.
     nimrtc_stage_runtime(hw-e2e)
 endif()
+
+# ---------------------------------------------------------------------------
+# whip-whep -- the WHIP / WHEP signalling client (embodied-AI P2)
+# ---------------------------------------------------------------------------
+#
+# A signalling example, not an SFU: it POSTs an SDP offer to a media
+# server's HTTP endpoint and prints the answer.  It links no NimRTC library
+# -- it is the protocol shape, with a minimal TCP socket, so it builds and
+# runs on every leg.
+add_executable(whip-whep whip-whep/whip-whep.cpp)
+nimrtc_apply_options(whip-whep)
+if(WIN32)
+    target_link_libraries(whip-whep PRIVATE ws2_32)
+endif()

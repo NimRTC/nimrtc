@@ -202,6 +202,12 @@ option(NIMRTC_MODULE_AV1           "Build AV1 module (codec plugin + hardware ba
 # option-gated and defaults OFF.  The module itself is always built —
 # it ships the stub decoder and the backend table.
 option(NIMRTC_MODULE_VP9           "Build VP9 module (stub decoder + optional libvpx encoder)" ON)
+# Embedded SoC hardware codec backend (V4L2 Memory-to-Memory: Rockchip MPP,
+# Jetson, Allwinner, i.MX).  Default OFF like every other hardware backend:
+# a host opts into it.  It compiles on every platform; on a non-Linux host
+# the factory registers and open() reports kErrUnsupported.
+option(NIMRTC_MODULE_VIDEO_CODEC_V4L2M2M
+       "Build V4L2 Memory-to-Memory hardware codec module (embedded SoC enc/dec)" OFF)
 # Video R2:
 option(NIMRTC_MODULE_VIDEO_SDP_ATTRIBUTES
        "Build video SDP attribute module (H.264/VP8/VP9 fmtp parsing)" ON)

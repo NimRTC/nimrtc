@@ -251,6 +251,12 @@ endif()
 if(NIMRTC_MODULE_VP9)
     target_compile_definitions(nimrtc_core_objects PRIVATE NIMRTC_HAS_VP9=1)
 endif()
+# Embodied-AI P1: the V4L2 M2M hardware codec backend.  Its registrar entry
+# materialises only when the module is built.  Same shape as the VP9 entry
+# above; default OFF, so a normal build is unchanged.
+if(NIMRTC_MODULE_VIDEO_CODEC_V4L2M2M)
+    target_compile_definitions(nimrtc_core_objects PRIVATE NIMRTC_HAS_V4L2M2M=1)
+endif()
 # v1.4.x Track C (C7, Android/wasm): the WebTransport registrar entry
 # materialises only when the msquic-backed module is built.  Cross
 # builds switch it off because msquic has no Android / wasm32 platform

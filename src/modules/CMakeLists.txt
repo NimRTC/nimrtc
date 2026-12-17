@@ -232,6 +232,13 @@ if(NIMRTC_MODULE_VP9 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vp9/CMakeLists.txt"
     add_subdirectory(vp9)
 endif()
 
+# Embedded SoC hardware codec backend (V4L2 Memory-to-Memory).  Self-contained:
+# it depends on nimrtc::core, nimrtc::plugins and nimrtc::video_frame only.
+# Default OFF, like every other hardware backend.
+if(NIMRTC_MODULE_VIDEO_CODEC_V4L2M2M AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/video_codec_v4l2m2m/CMakeLists.txt")
+    add_subdirectory(video_codec_v4l2m2m)
+endif()
+
 # -----------------------------------------------------------------------------
 # Video R2 modules — must each be self-contained, no cross-module deps
 # unless explicitly listed in the module's own CMakeLists.txt.

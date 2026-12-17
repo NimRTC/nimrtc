@@ -561,6 +561,13 @@ if(NIMRTC_MODULE_VP9)
     target_link_libraries(nimrtc_engine PRIVATE nimrtc::vp9)
 endif()
 
+# Embodied-AI P1: the V4L2 M2M hardware codec backend.  Its registrar symbol is
+# referenced from pal_default_registrars.cpp (the same table the VP9 entry
+# above lives in), so the engine must link the module when it is built.
+if(NIMRTC_MODULE_VIDEO_CODEC_V4L2M2M)
+    target_link_libraries(nimrtc_engine PRIVATE nimrtc::video_codec_v4l2m2m)
+endif()
+
 # The video pixel storage (nimrtc::video_frame) — send_video() stages the
 # caller's VideoSourceFrame into a VideoFrameBuffer so the codec can read
 # the planes.  The engine references the concrete types here (it builds

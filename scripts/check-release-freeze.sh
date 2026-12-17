@@ -173,6 +173,31 @@ echo "release freeze checklist ($REPO_ROOT)"
 if [ "$FINAL_TAG" -eq 1 ]; then
     echo "mode: --final-tag (NIMRTC_API_VERSION_PRE_RELEASE must be empty)"
 fi
+
+# ---------------------------------------------------------------------------
+# Tag baseline — the criterion for every criterion above.  A local tag can
+# be stale or moved (a re-cut release tag keeps the same name), so the
+# sync is FIXED to `git fetch origin --prune --force --tags` and the
+# server values from `git ls-remote --tags origin` are printed at the top
+# of the report, before any check verdict.  Judging a tag tree against a
+# locally cached ref that the server has since moved is how a review
+# ends up certifying a tree nobody released.  --no-network skips both.
+# ---------------------------------------------------------------------------
+echo "server tags (git ls-remote --tags origin):"
+if [ "$NO_NETWORK" -eq 1 ]; then
+    echo "  (skipped: --no-network)"
+elif git ls-remote --tags origin >build/ls-remote-tags.txt 2>/dev/null; then
+    sed 's/^/  /' build/ls-remote-tags.txt
+    if git fetch origin --prune --force --tags 2>/dev/null; then
+        echo "tag sync: git fetch origin --prune --force --tags (done)"
+    else
+        echo "tag sync: git fetch origin --prune --force --tags FAILED (local tags may be stale; the server list above is authoritative)"
+    fi
+else
+    echo "  (unavailable: git ls-remote failed; local tags below may be stale)"
+fi
+echo "local v1.4.* tags after sync:"
+git tag -l 'v1.4.*' | sed 's/^/  /'
 echo
 
 FAILED=""

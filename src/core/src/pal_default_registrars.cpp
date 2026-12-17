@@ -124,6 +124,14 @@ constexpr RegistrarFn kDefaultRegistrars[] = {
     // optional vendored libvpx row plus the stub).
     &nimrtc::vp9::register_default_plugins,
 #endif
+#ifdef NIMRTC_HAS_V4L2M2M
+    // Embodied-AI P1: the V4L2 Memory-to-Memory hardware codec backend.
+    // Its entry point populates the registry's video-encoder and
+    // video-decoder slots under the id "v4l2m2m", so an embedded SoC's
+    // hardware codec is reachable through the seam without naming a
+    // concrete module (Layout Invariant 4).
+    &nimrtc::v4l2m2m::register_default_plugins,
+#endif
     &nimrtc::ice::register_default_plugins,
     &nimrtc::jb::register_default_plugins,
 #ifdef NIMRTC_HAS_NET_FEEDBACK

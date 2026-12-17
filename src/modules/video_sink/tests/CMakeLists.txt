@@ -142,3 +142,29 @@ if(COMMAND gtest_discover_tests)
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 10)
 endif()
+
+# ---------------------------------------------------------------------------
+# The MP4 recording sink (embodied-AI P2).
+#
+# No GPU, no display, no codec: the recorder multiplexes already-encoded
+# samples into an ISO base media file, and the read-back parses the box
+# tree.  The output goes to the system temp directory, never the repo root.
+# ---------------------------------------------------------------------------
+add_executable(test_mp4_recorder test_mp4_recorder.cpp)
+target_link_libraries(test_mp4_recorder PRIVATE
+    nimrtc::video_sink
+    GTest::gtest_main
+    )
+target_include_directories(test_mp4_recorder PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../include"
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include")
+nimrtc_apply_options(test_mp4_recorder LENIENT)
+add_test(NAME test_mp4_recorder
+    COMMAND $<TARGET_FILE:test_mp4_recorder>)
+set_tests_properties(test_mp4_recorder PROPERTIES TIMEOUT 60)
+if(COMMAND gtest_discover_tests)
+    nimrtc_gtest_discover_tests(test_mp4_recorder
+        PROPERTIES TIMEOUT 60
+        DISCOVERY_TIMEOUT 10)
+endif()

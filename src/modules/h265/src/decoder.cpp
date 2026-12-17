@@ -6,6 +6,16 @@
  * (random-access) NAL unit, and returns an empty DecodedImage.  A real
  * decoder produces a fully-populated VideoFrameBuffer; the hardware path
  * is the shared NVDEC backend in the `nvcodec` module.
+ *
+ * ## Why there is no software HEVC decoder here
+ *
+ * Every mature open-source HEVC decoder is copyleft (libde265 LGPL,
+ * FFmpeg LGPL/GPL, GStreamer LGPL) and ADR-021 excludes copyleft codecs
+ * from the tree with no exceptions; unlike H.264 there is no permissive
+ * equivalent to `openh264` (`kvazaar` / `x265` only encode).  The decision
+ * (recorded as X-3 in docs/plan/remote-desktop-plan.md) is to keep this
+ * stub honest and let the registered hardware rows (NVDEC, MediaCodec,
+ * VA-API, DXVA, VideoToolbox) do pixel decoding.
  */
 
 #include <nimrtc/h265/decoder.hpp>

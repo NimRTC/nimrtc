@@ -20,6 +20,7 @@
     </a>
     <nav class="nav-links">
       <a href="#demo">Live demo</a>
+      <a href="#interactive">Interactive</a>
       <a href="#start">Quick start</a>
       <a href="#status">Status</a>
       <a href="#arch">Architecture</a>
@@ -82,6 +83,58 @@
       <code>.ps1</code> on Windows) — it captures an <code>asciinema</code>
       cast and copies it here.
     </p>
+  </div>
+</section>
+
+<section id="interactive" class="demo">
+  <div class="container">
+    <h2>Interactive demo — getUserMedia ↔ WebTransport</h2>
+    <p class="section-lead">
+      The browser half of slice v1-4-3: this page captures the microphone
+      and the camera with <code>getUserMedia</code>, pumps audio PCM and
+      video frames over an <b>existing</b> browser WebTransport session
+      (RFC 9298 — the same session interface the <code>wasm_wt_client_e2e</code>
+      CI leg connects with) to the native <code>demo-wtserver</code> echo
+      server, and renders the echoed media back. <b>There is no raw UDP ICE
+      path in this page</b>: browsers do not expose a raw UDP socket API, so
+      the demo rides the WebTransport channel instead of a UDP hole-punch.
+    </p>
+    <div style="margin:24px 0;">
+      <div style="display:flex;flex-wrap:wrap;gap:16px;">
+        <div>
+          <video id="wt-local-video" width="320" height="240" autoplay muted playsinline
+                 style="display:block;background:#000;border:1px solid var(--border);border-radius:6px;"></video>
+          <p class="small muted" style="margin:6px 0 0;">local camera (the echo mirrors it)</p>
+        </div>
+        <div>
+          <canvas id="wt-video-echo" width="320" height="240"
+                  style="display:block;background:#000;border:1px solid var(--border);border-radius:6px;"></canvas>
+          <p class="small muted" style="margin:6px 0 0;">echoed video frames (canvas sink)</p>
+        </div>
+      </div>
+      <p style="margin:12px 0;"><audio id="wt-local-audio" controls autoplay muted style="width:320px;"></audio></p>
+      <p style="margin:12px 0;">
+        <button id="wt-start" class="btn primary">Start</button>
+        <button id="wt-stop" class="btn" disabled>Stop</button>
+        <span id="wt-status" class="muted">idle</span>
+      </p>
+      <ul style="list-style:none;margin:0;padding:0;font-size:14.5px;">
+        <li>audio frames sent: <b id="wt-sent-audio">0</b></li>
+        <li>video frames sent: <b id="wt-sent-video">0</b></li>
+        <li>audio frames received: <b id="wt-recv-audio">0</b></li>
+        <li>video frames received: <b id="wt-recv-video">0</b></li>
+        <li>frames dropped (backpressure): <b id="wt-drops">0</b></li>
+        <li>audio track: <b id="wt-audio-state">—</b> · video track: <b id="wt-video-state">—</b></li>
+      </ul>
+      <p class="small muted" style="max-width:720px;">
+        A live loop needs the native echo server and a capture device (or
+        Chrome's virtual one via <code>--use-fake-device-for-media-stream</code>);
+        see <code>examples/wasm-demo/README.md</code> for the exact commands.
+        Without a camera/microphone or without a reachable
+        <code>demo-wtserver</code>, the demo reports a skipped leg honestly
+        and the counters stay 0.
+      </p>
+    </div>
   </div>
 </section>
 
@@ -203,15 +256,19 @@ python tools/run_e2e_acceptance.py    # Chrome ↔ NimRTC Case D</code></pre>
   <div class="container">
     <h2>This page · and what comes next</h2>
     <p>
-      <b>The wasm32 engine build has landed; the interactive demo is still to come.</b>
-      The engine now compiles for <code>wasm32</code> with Emscripten
-      (<code>cmake --preset wasm</code>, see <code>scripts/build_wasm.*</code>), and a
-      runtime smoke test in Node exercises the registry, engine lifecycle,
+      <b>The wasm32 engine build has landed, and so has the interactive demo.</b>
+      The engine compiles for <code>wasm32</code> with Emscripten
+      (<code>cmake --preset wasm</code>, see <code>scripts/build_wasm.*</code>),
+      and the runtime smoke in Node exercises the registry, engine lifecycle,
       <code>std::thread</code> and a real wolfSSL DTLS handshake with SRTP key
-      export. ICE connectivity is skipped there because Node has no UDP socket
-      layer; a browser datagram shim is the next step. What this page still lacks
-      is the interactive part: Chrome ↔ NimRTC audio + video with
-      <code>getUserMedia</code> on the browser side.
+      export. The interactive part — the <a href="#interactive">getUserMedia
+      ↔ WebTransport demo</a> above — captures the microphone and camera in
+      the page and carries the media over the browser WebTransport channel
+      (RFC 9298) to the native <code>demo-wtserver</code> echo server, the
+      same session interface the <code>wasm_wt_client_e2e</code> CI leg uses.
+      It runs as an honest echo loop; the engine-in-page integration (feeding
+      the wasm engine's own PCM/frame callbacks directly instead of the echo
+      leg) is the next step.
     </p>
     <p>
       In the meantime, if you want to see NimRTC actually move audio and
@@ -242,6 +299,27 @@ python tools/run_e2e_acceptance.py    # Chrome ↔ NimRTC Case D</code></pre>
   </div>
 </footer>
 
+<script src="media-bridge.js"></script>
+<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    var startBtn = document.getElementById('wt-start');
+    var stopBtn = document.getElementById('wt-stop');
+    if (!startBtn || !stopBtn || !window.NimRTCMediaBridge) return;
+    function startDemo() {
+      NimRTCMediaBridge.start({
+        wtUrl: 'https://localhost:9443/webtransport'
+      });
+    }
+    startBtn.addEventListener('click', startDemo);
+    stopBtn.addEventListener('click', function () {
+      NimRTCMediaBridge.stop();
+    });
+    // ?wt_auto=1 starts the demo without a click — the headless round-trip
+    // check (see examples/wasm-demo/README.md) drives the page this way.
+    var params = new URLSearchParams(window.location.search);
+    if (params.get('wt_auto') === '1') startDemo();
+  });
+</script>
 <script src="player.js"></script>
 </body>
 </html>

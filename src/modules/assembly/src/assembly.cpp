@@ -462,6 +462,17 @@ Profile profile_from_json_file(const std::string& file_path) {
         }
     }
 
+    // -- v1.2 additive: the dead-man watchdog (plan G6) --------------------
+    //
+    // The block is OPTIONAL: a profile that does not declare it loads
+    // disabled, so every v1.0/v1.1/v1.2 profile keeps its behaviour.
+    // Shape: `"deadman": { "enabled": bool, "timeout_ms": int }`.
+    if (root.contains("deadman") && root["deadman"].is_object()) {
+        const auto& dm = root["deadman"];
+        p.deadman_enabled    = dm.value("enabled", false);
+        p.deadman_timeout_ms = dm.value("timeout_ms", 0u);
+    }
+
     return p;
 }
 
@@ -639,6 +650,18 @@ std::string profile_to_json_string(const Profile& p) {
             v["color_matrix"] = p.video.color_matrix;
         }
         root["video"] = std::move(v);
+    }
+
+    // v1.2 additive: the dead-man watchdog (plan G6).  Emitted only when
+    // the profile enables it, so every existing profile round-trips
+    // byte-identically (the block is absent, not disabled).
+    if (p.deadman_enabled) {
+        json dm = json::object();
+        dm["enabled"] = true;
+        if (p.deadman_timeout_ms != 0) {
+            dm["timeout_ms"] = p.deadman_timeout_ms;
+        }
+        root["deadman"] = std::move(dm);
     }
 
     return root.dump(/*indent=*/2);

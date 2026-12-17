@@ -436,6 +436,15 @@ private:
             return false;
         }
         opened_ = true;
+        // The rebuilt context starts with an empty DPB: the next frame
+        // must be an IDR.  Without this a P frame would reference the
+        // destroyed reference pictures and corrupt the stream until the
+        // next periodic keyframe.  Count the recovery so it is visible
+        // in stats() (and logged like every other forced keyframe).
+        force_idr_next_ = true;
+        ++stats_.recoveries;
+        NIMRTC_LOG_WARN("vaapi h265 encoder: session recovered; next frame forced IDR (recoveries="
+                        << stats_.recoveries << ")");
         return true;
     }
 

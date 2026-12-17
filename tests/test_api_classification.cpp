@@ -807,7 +807,19 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     // v1.4.x bump: +1 public header (213 -> 214) for the browser
     //   WebTransport adapter (wasm32 Phase 1, datagrams):
     //     - web_transport/web_transport_wasm_session.hpp
-    constexpr std::size_t kBaselineHeaderCount = 214;
+    //
+    // Embodied-AI P1 bump: +1 public header (214 -> 215) for the V4L2 M2M
+    //   hardware codec backend:
+    //     - video_codec_v4l2m2m/include/nimrtc/v4l2m2m/v4l2m2m_codec.hpp
+    //       (the device enumeration + encoder / decoder factories + the
+    //        register_default_plugins() entry point)
+    //
+    // Embodied-AI P1 bump: +1 public header (215 -> 216) for the
+    //   low-latency encoder parameter surface:
+    //     - video_bitrate_control/include/nimrtc/video_bitrate_control/
+    //       low_latency.hpp (the teleop / throughput profiles and the
+    //        resolve_low_latency() honesty rule)
+    constexpr std::size_t kBaselineHeaderCount = 218;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

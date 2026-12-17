@@ -32,6 +32,7 @@
 #include "engine_impl.hpp"
 
 #include <mutex>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -304,6 +305,11 @@ uint32_t NimRTCEngine::resolve_control_channel() noexcept {
                                                        message.end());
         });
 
+    // Arm the dead-man watchdog (plan G6): the timeout is counted from
+    // here until the first heartbeat arrives, so a fresh session is not
+    // tripped before the peer had a chance to say anything.
+    impl_->deadman.armed_at_us = detail::steady_now_us();
+
     return 0;
 }
 
@@ -362,6 +368,7 @@ void NimRTCEngine::drain_control_messages() noexcept {
         // but a session with no callback must not accumulate.
         std::lock_guard<std::mutex> lock(impl_->control_inbox.queue_mutex);
         impl_->control_inbox.pending.clear();
+        poll_deadman();
         return;
     }
 
@@ -378,6 +385,44 @@ void NimRTCEngine::drain_control_messages() noexcept {
         on_control_message_(std::span<const std::uint8_t>(message.data(),
                                                           message.size()));
     }
+
+    // The dead-man judge runs at the tail of the drain: once per tick,
+    // after the inbound messages have been delivered, so a heartbeat
+    // that arrived in this tick counts as "arrived" for this tick.
+    poll_deadman();
+}
+
+// ---------------------------------------------------------------------------
+// The dead-man watchdog (plan G6, embodied-AI P0)
+// ---------------------------------------------------------------------------
+
+void NimRTCEngine::poll_deadman() noexcept {
+    // The rule is a pure function in `engine_deadman_state.hpp`; this
+    // method owns the clock, the channel lookup and the callback.
+    const std::uint32_t timeout_ms =
+        config_.deadman_timeout_ms > 0 ? config_.deadman_timeout_ms : 1000u;
+
+    const detail::DeadmanTransition transition = detail::judge_deadman(
+        impl_->deadman, config_.deadman_enabled, impl_->control_seam.active(),
+        timeout_ms, impl_->control_seam.last_heartbeat_us(),
+        detail::steady_now_us());
+
+    if (transition == detail::DeadmanTransition::kNone || !on_deadman_) return;
+    on_deadman_(DeadmanReport{
+        transition == detail::DeadmanTransition::kTripped,
+        impl_->deadman.last_transition_us, timeout_ms});
+}
+
+NimRTCEngine::DeadmanStats NimRTCEngine::deadman_stats() const noexcept {
+    DeadmanStats out;
+    out.trips              = impl_->deadman.trips;
+    out.recoveries         = impl_->deadman.recoveries;
+    out.last_transition_us = impl_->deadman.last_transition_us;
+    return out;
+}
+
+bool NimRTCEngine::deadman_tripped() const noexcept {
+    return impl_->deadman.tripped;
 }
 
 }  // namespace nimrtc::engine

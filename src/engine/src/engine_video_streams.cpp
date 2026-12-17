@@ -1553,6 +1553,11 @@ plugins::Status NimRTCEngine::encode_and_send_video_frame_for(
     plugins::EncodedVideoFrame encoded{};
     plugins::Status enc_rc = enc->encoder->encode(raw, enc->enc_buf.data(),
                                                   enc->enc_buf.size(), encoded);
+    if (enc_rc == plugins::kErrTryAgain) {
+        // Async encoder has no packet ready yet (normal pipeline fill):
+        // surface it as-is instead of flattening it into kErrInternal.
+        return plugins::kErrTryAgain;
+    }
     if (enc_rc != plugins::kOk) {
         // The codec refused the frame.  A software stub codec ignores
         // the pixels and encodes a synthetic frame; a hardware codec

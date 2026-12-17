@@ -60,6 +60,7 @@
 #include "engine_audio_state.hpp"
 #include "engine_control_inbox.hpp"
 #include "engine_control_seam.hpp"
+#include "engine_deadman_state.hpp"
 #include "engine_datachannel_state.hpp"
 #include "engine_feedback_state.hpp"
 #include "engine_qoe_seam.hpp"
@@ -343,6 +344,12 @@ struct NimRTCEngine::Impl {
     // `plugins::IControlChannel` seam (the framing lives in the
     // `rd_input` module — see `engine_control_seam.hpp`).
     detail::ControlChannelSeam control_seam;
+
+    // ---- The dead-man watchdog (plan G6, embodied-AI P0) ----------------
+    // The state machine lives in its own collaborator
+    // (`engine_deadman_state.hpp`) because this header is under a hard
+    // line budget (architecture remediation plan §4.3 / D1).
+    detail::DeadmanState deadman;
 
     // ---- The QoE collector (plan J3 / J6) -------------------------------
     //

@@ -2507,7 +2507,7 @@ target_link_libraries(test_registry_contract PRIVATE
 # symbol only exists when the module is compiled in.
 foreach(_mod opus h264 h265 av1 video_source video_sink video_pipeline
               video_capture audio_rx dtmf srtp vp9 video_bitrate_control
-              rd_input rd_qoe video_sync audio_device)
+              rd_input rd_qoe video_sync audio_device video_codec_v4l2m2m)
     if(TARGET nimrtc::${_mod})
         target_link_libraries(test_registry_contract PRIVATE nimrtc::${_mod})
     endif()
@@ -2592,7 +2592,7 @@ target_link_libraries(test_plugin_id_contract PRIVATE
 # only when it was actually built.
 foreach(_mod opus h264 h265 av1 video_source video_sink video_pipeline
               video_capture audio_rx dtmf srtp vp9 video_bitrate_control
-              rd_input rd_qoe video_sync audio_device)
+              rd_input rd_qoe video_sync audio_device video_codec_v4l2m2m)
     if(TARGET nimrtc::${_mod})
         target_link_libraries(test_plugin_id_contract PRIVATE nimrtc::${_mod})
     endif()
@@ -3123,6 +3123,17 @@ nimrtc_add_engine_test(test_engine_audio_bitrate test_engine_audio_bitrate.cpp)
 # the 1024-entry ring eviction. Shell strategy, no ICE/DTLS handshake.
 # ---------------------------------------------------------------------------
 nimrtc_add_engine_test(test_engine_ref_frame test_engine_ref_frame.cpp)
+
+# ---------------------------------------------------------------------------
+# Embodied-AI P0 / plan G5+E9 — command-to-frame skew on a loopback.
+#
+# 100 commands each resolve the ref_frame they name; the skew between
+# the command instant and the frame's capture instant is sampled through
+# the engine's own T2 query and its p99 is asserted against a loopback
+# regression bound.  An unknown id must resolve to "absent", not crash.
+# Shell strategy, no ICE/DTLS handshake.
+# ---------------------------------------------------------------------------
+nimrtc_add_engine_test(test_engine_cmd_frame_skew test_engine_cmd_frame_skew.cpp)
 
 # ---------------------------------------------------------------------------
 # v1.2.0 (session capability plan) — the engine's renegotiation surface.

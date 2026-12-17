@@ -3,6 +3,7 @@
 
 #include <nimrtc/audio_device/audio_device.hpp>
 #include <nimrtc/audio_device/aaudio_backend.hpp>
+#include <nimrtc/audio_device/alsa_direct.hpp>
 #include <nimrtc/audio_device/avaudiosession_backend.hpp>
 #include <nimrtc/audio_device/ohaudio_backend.hpp>
 #include <nimrtc/audio_device/system_audio.hpp>
@@ -49,6 +50,12 @@ const OhAudioSinkFactory   g_ohaudio_sink_factory;
 // create() returns nullptr (see avaudiosession_backend.cpp).
 const AvaudioSessionSourceFactory g_avaudiosession_source_factory;
 const AvaudioSessionSinkFactory   g_avaudiosession_sink_factory;
+
+// The direct ALSA factories (embodied-AI P1).  Registered on every platform
+// so the id "alsa-direct" is stable; where ALSA is not compiled in the
+// factory's create() reports "unsupported" (see alsa_direct_backend.cpp).
+const AlsaDirectSourceFactory g_alsa_direct_source_factory;
+const AlsaDirectSinkFactory   g_alsa_direct_sink_factory;
 
 } // namespace
 
@@ -278,6 +285,13 @@ void do_register_default_plugins() noexcept {
                     g_avaudiosession_source_factory.id(),
                     &g_avaudiosession_source_factory);
             }
+            // Embodied-AI P1: the direct ALSA backend.  Only registered where
+            // it can actually open a PCM; the id stays stable in the header.
+            if (alsa_direct_available()) {
+                reg.register_audio_source(
+                    g_alsa_direct_source_factory.id(),
+                    &g_alsa_direct_source_factory);
+            }
 
             // The playback devices.
             reg.register_audio_sink(
@@ -298,6 +312,12 @@ void do_register_default_plugins() noexcept {
                 reg.register_audio_sink(
                     g_avaudiosession_sink_factory.id(),
                     &g_avaudiosession_sink_factory);
+            }
+            // Embodied-AI P1: the direct ALSA playback backend.
+            if (alsa_direct_available()) {
+                reg.register_audio_sink(
+                    g_alsa_direct_sink_factory.id(),
+                    &g_alsa_direct_sink_factory);
             }
         }
     } s_registrar;

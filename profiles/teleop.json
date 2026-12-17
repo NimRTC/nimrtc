@@ -67,6 +67,18 @@
   // on DC. Per-stream QoS is declared at DC creation time, not here.
   "datachannel_enabled": true,
 
+  // ---- Dead-man watchdog (plan G6, embodied-AI P0) -------------------------
+  // A robot that keeps executing the last command after the operator link
+  // dies is the failure this exists to prevent.  The engine trips when the
+  // peer's control heartbeats stop for `timeout_ms`, reports the trip once
+  // (set_on_deadman), and reports one recovery when the link returns.
+  // 500 ms: tight enough to stop a moving robot, loose enough to ride out a
+  // normal jitter spike without a false trip.
+  "deadman": {
+    "enabled": true,
+    "timeout_ms": 500
+  },
+
   // ---- Audio format --------------------------------------------------------
   "audio_sample_rate_hz": 48000,
   "audio_channels": 1,
@@ -113,6 +125,31 @@
   // ttl_ms 100 for partial-reliable fallback). This is the tightest
   // p99 budget in the strategy table.
   // See docs/plan/transport-strategies.md §2.2.
+  //
+  // Why both planes are on the same stack (embodied-AI P0):
+  //   The strategy's TransportRequirements are needs_browser_interop =
+  //   false + needs_high_freq_control = true, which is §5.3 Rule 2:
+  //   media = raw-udp-arq AND control = raw-udp-arq.  Putting control on
+  //   the same *stack* as media is deliberate: the control plane then has
+  //   its own raw-UDP socket, its own ARQ session and its own 5-tuple, so
+  //   a saturated video path cannot starve it at the transport layer.
+  //   (Under the default web_transport datachannel backend the DataChannel
+  //   rides a separate QUIC connection, which is also fine for teleop
+  //   because the two planes never share congestion control.)
+  //
+  // Wire-level preemption, honestly:
+  //   - Within one connection, the Scheduler's strict priority does
+  //     preempt: a control packet enqueued ahead of a video packet is
+  //     sent first (sched.hpp § Scope note, DC-2).
+  //   - Across the two planes (media socket vs control socket) there is
+  //     no shared queue to preempt: the guarantee is *independence*, not
+  //     preemption.  The measured effect is the same p99 protection
+  //     (docs/benchmarks/control_saturation_windows_x86_64.json: p99
+  //     4.2 ms against the 50 ms budget while the video link dropped
+  //     85% of its datagrams), because the control socket's queue never
+  //     fills with video.
+  //   - The legacy "sctp" datachannel backend is a test-only in-process
+  //     loopback and cannot provide cross-plane priority either.
   "transport": {
     "strategy": "teleop-ultra-low-latency",
     "media":   { "stack": "raw-udp-arq", "max_p99_ms": 100 },

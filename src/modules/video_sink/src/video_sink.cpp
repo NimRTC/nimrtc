@@ -8,6 +8,7 @@
 #include <nimrtc/video_sink/d3d11_renderer.hpp>
 #include <nimrtc/video_sink/egl_renderer.hpp>
 #include <nimrtc/video_sink/metal_renderer.hpp>
+#include <nimrtc/video_sink/mp4_recorder.hpp>
 #include <nimrtc/video_sink/video_sink.hpp>
 
 #include <cassert>
@@ -272,6 +273,9 @@ void do_register_default_plugins() noexcept {
             // Remote-desktop plan E4: the Linux EGL / Wayland / X11
             // renderer.
             static EglRendererFactory     s_egl{};
+            // Embodied-AI P2: the MP4 recording sink.  Registered, but a
+            // host has to select it -- no default changes.
+            static Mp4RecorderPluginFactory s_mp4_recorder{};
             nimrtc::core::PluginRegistry::instance().register_video_sink(
                 s_headless.id(), &s_headless);
             nimrtc::core::PluginRegistry::instance().register_video_sink(
@@ -282,6 +286,8 @@ void do_register_default_plugins() noexcept {
                 s_metal.id(), &s_metal);
             nimrtc::core::PluginRegistry::instance().register_video_sink(
                 s_egl.id(), &s_egl);
+            nimrtc::core::PluginRegistry::instance().register_video_sink(
+                s_mp4_recorder.id(), &s_mp4_recorder);
         }
     } s_registrar;
     (void)s_registrar;

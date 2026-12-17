@@ -32,6 +32,122 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after `v1.4.2`.
 
+### Added
+
+- **PREEMPT_RT latency baseline (embodied-AI P2).** `docs/guides/preempt-rt.md` is the
+  real-time half of the embodied-AI story: how to bound a media / control thread's wakeup
+  jitter on Linux with the three knobs that each address one source of it -- CPU isolation
+  (`isolcpus` / `nohz_full` / `rcu_nocbs` / `irqaffinity`), `SCHED_FIFO`, and
+  `mlockall(MCL_CURRENT | MCL_FUTURE)` -- with the risk of each written down (an RT thread
+  can starve the system, priority inversion, `MCL_FUTURE` turning a leak into an
+  allocation failure). `tools/measure_rt_latency.py` is the evidence: it runs a 1 ms
+  control loop and a 16.6 ms media loop for a fixed duration and reports p50 / p99 / max
+  per path as JSON, with `--realtime` and `--cpu` to apply the tuning it is measuring.
+  It runs on any kernel -- the values differ, the format does not -- so the comparison
+  itself is the evidence. This is deliberately the alternative to porting the engine to
+  an RTOS: the Linux side needs bounded jitter, and the hard 1 kHz loop belongs on the
+  MCU.
+
+- **WHIP / WHEP signalling example (embodied-AI P2).** `examples/whip-whep/` adds the
+  standard HTTP signalling shape for getting a WebRTC stream into or out of a media server
+  (RFC 9725): a client that POSTs an SDP offer with `Content-Type: application/sdp`, reads
+  the answer from the 201 body, keeps the `Location` resource for trickle ICE and teardown
+  (DELETE), and a mock endpoint that speaks the server half. Both refuse to move anything
+  that is not structurally an SDP session description. The example speaks plain HTTP over
+  TCP -- a minimal socket, no HTTP or TLS library -- so an `https://` URL is refused
+  explicitly rather than silently downgraded; point it at a local endpoint or a
+  TLS-terminating forward. **It is a signalling example, not an SFU**: it forwards no
+  media, and the SFU question stays decided NO (`docs/plan/v1.0-plan.md` §7). It touches
+  no engine API.
+
+- **MP4 recording sink (embodied-AI P2).** `video_sink` gains the `mp4-recorder` sink and
+  its `Mp4Recorder` muxer: already-encoded H.264 / H.265 access units and Opus packets are
+  multiplexed into one ISO base media file, for a robot's incident evidence and for
+  regression replay. The recorder stores exactly what the codec produced -- it never
+  re-encodes -- and lifts the parameter sets out of the first keyframe to build the sample
+  description (`avcC` / `hvcC`), which is what makes the file playable rather than merely
+  well-formed. The `mdat` box is streamed with a 64-bit placeholder size patched at
+  `close()`, so only per-sample metadata is held in memory and a long recording does not
+  grow the heap. A write failure (a full disk) freezes the error: the recorder stops
+  accepting samples, `last_error()` reports it, and `close()` still writes the index from
+  what reached the disk -- a cut-short recording stays readable and nothing throws.
+  `read_mp4_summary()` parses the box tree back (sample count and per-track presentation
+  times), which is how the "N in, N out, monotonic" criterion is verified. The sink is
+  registered but never defaulted: a host selects it explicitly, and the empty path a
+  default configuration carries is rejected by `open()`. This adds one public header
+  (`video_sink/mp4_recorder.hpp`), so the ADR-015 baseline moves from 217 to 218.
+
+- **Direct ALSA audio backend for embedded Linux (embodied-AI P1).** `audio_device` gains the
+  `alsa-direct` capture and playback backends, which talk to libasound directly instead of
+  going through PortAudio's host-API layer -- the shape an embedded SoC's I2S codec wants
+  when there is no desktop sound server. Sample rate, channel count and period size are the
+  existing `AudioDeviceFormat` fields, so the latency knob is `frames_per_buffer` and needs
+  no new vocabulary. The libasound half is compiled only when CMake finds the ALSA
+  development headers (`NIMRTC_HAS_ALSA`); without them `alsa_direct_available()` is false,
+  `create()` reports the backend is unavailable, nothing is registered, and every other
+  backend behaves exactly as before. The device logic itself sits behind a private
+  `detail::AlsaPcmDevice` seam, so the period sizing, the ring buffer and the stats are
+  unit-tested on every CI leg -- including Windows, which has no ALSA at all. This adds one
+  public header (`audio_device/alsa_direct.hpp`), so the ADR-015 baseline moves from 216 to
+  217.
+
+- **Low-latency encoder parameter surface (embodied-AI P1).** `plugins::VideoEncoderParams`
+  gains the four knobs a closed control loop needs and a general call does not:
+  `max_b_frames` (0 = no reorder delay), `slice_mode`, `drop_frame_policy` and
+  `min_keyframe_interval_ms`. Every default reproduces the pre-existing behaviour, so a
+  backend that ignores them codes exactly what it coded before. The new
+  `video_bitrate_control/low_latency.hpp` adds the named teleop / throughput profiles and
+  `resolve_low_latency()`, the honesty rule that fits a profile to what a backend declares:
+  a tool whose loss only costs a benefit (slice layout, keyframe floor) is ignored **and
+  reported** in `ignored_mask`, while a tool whose loss would silently change the stream
+  (B-frame reordering, an unbounded input queue) is refused with `kErrUnsupported` and
+  named in `rejected_mask`. `strict` mode upgrades the safe ignores to refusals. This adds
+  one public header (`video_bitrate_control/low_latency.hpp`), so the ADR-015 baseline
+  moves from 215 to 216.
+
+- **A real input-to-photon measurement tool and artifact.** `tools/measure_input_to_photon.py`
+  runs a real loopback session (`rd_device --game-source` ↔ `rd_viewer` over localhost
+  ICE/DTLS/SRTP), drives real input events, and reads the input-to-photon percentiles the
+  QoE collector computes on the ADR-017 timeline. `docs/benchmarks/v1.4.3-input-to-photon.md`
+  records the measured p50 (13.3 ms on a 30 s clean loopback, 1279 frames presented, 0
+  freezes) next to the synthetic weak-network model's prediction, labeled 量测 vs 模型; the
+  tool reports p95 forward-compatibly and says SKIPPED with a reason when the rd binaries
+  or an input device are absent. Closes the measurement half of remote-desktop plan item J6.
+
+### Fixed
+
+- **VA-API H.265: a recovered session now starts with a forced IDR.**
+  `recover_session()` rebuilds the VA context with an empty DPB but did not
+  set `force_idr_next_`, so the next frame could be a P frame referencing the
+  destroyed reference pictures — corruption until the next periodic keyframe.
+  The rebuilt session now forces an IDR and counts the recovery in the new
+  `VideoCodecStats::recoveries` field (with a WARN log), so it is visible to
+  operators instead of silent.
+- **AMF H.265: "no packet ready yet" is no longer a hardware error.**
+  When AMF's asynchronous pipeline has nothing ready, the encoder returned an
+  error that the adapter turned into `kErrHardwareError` and the video
+  pipeline turned into `kErrInternal` (every AMF session dropped its first
+  frame with an ERROR log). There is now an explicit `kErrTryAgain` status:
+  the AMF adapter returns it without logging, and both engine encode paths
+  (default stream and per-stream) pass it through instead of resizing the
+  buffer or failing the frame. The occurrences are counted in the new
+  `VideoCodecStats::try_again` field. The AMF submission FIFO
+  (`pending_infos_`) also gains a bound (`kMaxPendingInfos = 120`): a driver
+  that silently drops a frame no longer shifts every later packet's timestamp
+  permanently — the oldest entry is dropped with a warning — and a
+  non-monotonic capture PTS is rejected with a warning instead of queueing an
+  entry that can never match.
+- **Release preflight now pins its own tag baseline.** `scripts/check-release-freeze.sh`
+  prints the server tag list (`git ls-remote --tags origin`) at the top of its
+  report and syncs local tags with the fixed `git fetch origin --prune --force
+  --tags`, so a review can never judge a tag tree against a stale or moved
+  local ref. `docs/plan/release-status-v1.4.md` gains the missing `v1.4.2`
+  section (first tag whose tree, README, CHANGELOG, version constants and
+  preflight are all self-consistent; `release/1.4` remains frozen at the
+  `v1.4.0` commit `9c4a6dff`). A long-standing UTF-16LE residue (55 NUL bytes)
+  in this file was transcoded to plain text so `grep`/`file` no longer
+  classify it as binary.
+
 ### Changed
 
 - **CI: the browser WebTransport E2E is a gate.** The `wasm32` leg now configures the
@@ -43,6 +159,18 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   page relative to the client html's own directory (ctest passes an absolute target
   path), and a requested-but-unregisterable E2E registers a failing test instead of
   vanishing. Closes P1-6 of `docs/plan/next-development-plan.md`.
+
+- **BWE default decision: no change.** `tools/benchmark_weaknet.py` gains a
+  `--bwe-compare` mode that runs the three estimators (aimd / goog-cc /
+  goog-cc-startup) over the committed weak-net profile set as a
+  deterministic closed-loop model, and
+  `docs/benchmarks/v1.4.3-bwe-default-decision.md` records the verdict:
+  on four of the five profiles the estimators are indistinguishable to the
+  measurement, and on the capped link the opt-in estimators hold at most
+  0.7 % more delivery at an identical p95.  `EngineConfig::bwe_name`
+  stays `"aimd"`; the C4 "does not lose" verdict is extended to the
+  weak-net set without a default flip.  Closes P2-4 of
+  `docs/plan/next-development-plan.md`.
 
 ### Documentation
 
@@ -16559,7 +16687,5 @@ Pre-1.0 tags use the form `0.MINOR.PATCH` where:
 - `0.MINOR.N>0` indicates post-RC patches on the same milestone
 - `1.0.0` indicates the first API-stable release
 
- 
- < ! - -   n o o p :   f o r c e   t r i g g e r   v 0 . 1 4 . 0   p u b l i s h   r e - r u n   - - > 
- 
- 
+<!-- noop: force trigger v0.14.0 publish re-run -->
+

@@ -234,6 +234,12 @@ namespace av1     { void register_default_plugins() noexcept; }
 #ifdef NIMRTC_HAS_VP9
 namespace vp9     { void register_default_plugins() noexcept; }
 #endif
+// Embodied-AI P1: the V4L2 Memory-to-Memory hardware codec backend.  The
+// declaration is guarded by the same define the module's target sets, so a
+// build without the module never references its registrar.
+#ifdef NIMRTC_HAS_V4L2M2M
+namespace v4l2m2m { void register_default_plugins() noexcept; }
+#endif
 #ifdef NIMRTC_HAS_VIDEO_SOURCE
 namespace video_source    { void register_default_plugins() noexcept; }
 #endif

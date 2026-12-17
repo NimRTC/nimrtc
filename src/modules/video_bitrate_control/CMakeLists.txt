@@ -27,6 +27,7 @@ add_library(nimrtc_video_bitrate_control STATIC
     src/controller.cpp
     src/factory.cpp
     src/ladder.cpp
+    src/low_latency.cpp
     )
 
 nimrtc_apply_options(nimrtc_video_bitrate_control)

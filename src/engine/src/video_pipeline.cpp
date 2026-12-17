@@ -1883,6 +1883,14 @@ plugins::Status VideoPipeline::encode_and_send_frame(
             encode_ns = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     enc_end - enc_start).count());
+            if (enc_rc == plugins::kErrTryAgain) {
+                // Asynchronous encoder still filling its pipeline (AMF):
+                // no packet yet is normal flow control, not a failure and
+                // certainly not a buffer-size problem -- do not resize/retry,
+                // do not log an error, just drop this call.
+                state_->stage_timings.record(Stage::kEncode, encode_ns);
+                return plugins::kErrTryAgain;
+            }
             if (enc_rc != plugins::kOk) {
                 // Codec may need a larger buffer than reserved (e.g. very high
                 // bitrate IDR).  Resize to the codec's expected capacity and retry

@@ -9,7 +9,7 @@
 #
 # Regenerate with: python scripts/check_api_manifest.py --write
 #
-# count: 214
+# count: 218
 
 src/core/include/nimrtc/core/api_version.hpp
 src/core/include/nimrtc/core/bytes.hpp
@@ -36,6 +36,7 @@ src/modules/audio3a/include/nimrtc/audio3a/audio3a.hpp
 src/modules/audio3a/include/nimrtc/audio3a/audio3a_plugin.hpp
 src/modules/audio_device/include/nimrtc/audio_device/aaudio_backend.hpp
 src/modules/audio_device/include/nimrtc/audio_device/aec_delay.hpp
+src/modules/audio_device/include/nimrtc/audio_device/alsa_direct.hpp
 src/modules/audio_device/include/nimrtc/audio_device/audio_device.hpp
 src/modules/audio_device/include/nimrtc/audio_device/avaudiosession_backend.hpp
 src/modules/audio_device/include/nimrtc/audio_device/mixer.hpp
@@ -134,6 +135,7 @@ src/modules/transport/include/nimrtc/transport/transport_strategy.hpp
 src/modules/video_bitrate_control/include/nimrtc/video_bitrate_control/controller.hpp
 src/modules/video_bitrate_control/include/nimrtc/video_bitrate_control/factory.hpp
 src/modules/video_bitrate_control/include/nimrtc/video_bitrate_control/ladder.hpp
+src/modules/video_bitrate_control/include/nimrtc/video_bitrate_control/low_latency.hpp
 src/modules/video_capture/include/nimrtc/video_capture/camera_capture.hpp
 src/modules/video_capture/include/nimrtc/video_capture/capture_queue.hpp
 src/modules/video_capture/include/nimrtc/video_capture/cursor_compositor.hpp
@@ -143,6 +145,7 @@ src/modules/video_capture/include/nimrtc/video_capture/synthetic_capture.hpp
 src/modules/video_capture/include/nimrtc/video_capture/unix_capture.hpp
 src/modules/video_capture/include/nimrtc/video_capture/unix_capture_core.hpp
 src/modules/video_capture/include/nimrtc/video_capture/windows_capture.hpp
+src/modules/video_codec_v4l2m2m/include/nimrtc/v4l2m2m/v4l2m2m_codec.hpp
 src/modules/video_frame/include/nimrtc/video_frame/frame.hpp
 src/modules/video_frame/include/nimrtc/video_frame/roi.hpp
 src/modules/video_frame/include/nimrtc/video_frame/scaler.hpp
@@ -163,6 +166,7 @@ src/modules/video_sink/include/nimrtc/video_sink/d3d11_renderer.hpp
 src/modules/video_sink/include/nimrtc/video_sink/displayed_frame.hpp
 src/modules/video_sink/include/nimrtc/video_sink/egl_renderer.hpp
 src/modules/video_sink/include/nimrtc/video_sink/metal_renderer.hpp
+src/modules/video_sink/include/nimrtc/video_sink/mp4_recorder.hpp
 src/modules/video_sink/include/nimrtc/video_sink/presenter_core.hpp
 src/modules/video_sink/include/nimrtc/video_sink/scale_to_fit.hpp
 src/modules/video_sink/include/nimrtc/video_sink/video_sink.hpp

@@ -184,3 +184,28 @@ nimrtc_apply_options(test_avaudiosession_backend LENIENT)
 
 add_test(NAME avaudiosession_backend_tests
          COMMAND test_avaudiosession_backend)
+
+# The direct ALSA backend's tests (embodied-AI P1).  They run on every
+# platform: the device logic is driven through the private AlsaPcmDevice
+# seam with a synthetic PCM, so no sound card is needed -- and on a host
+# without ALSA they also assert the honest "not available" path.
+#   ctest -R alsa_direct
+add_executable(test_alsa_direct
+    test_alsa_direct.cpp
+    )
+
+target_include_directories(test_alsa_direct PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+
+target_link_libraries(test_alsa_direct
+    PRIVATE
+        nimrtc::audio_device
+        nimrtc::core
+        nimrtc::plugins
+        GTest::gtest_main
+    )
+
+nimrtc_apply_options(test_alsa_direct LENIENT)
+
+add_test(NAME alsa_direct_tests
+         COMMAND test_alsa_direct)

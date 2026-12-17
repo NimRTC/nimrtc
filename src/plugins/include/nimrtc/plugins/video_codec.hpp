@@ -492,6 +492,87 @@ struct NIMRTC_API_STABLE VideoRegion {
     }
 };
 
+// ---------------------------------------------------------------------------
+// Low-latency coding tools (embodied-AI P1, slice e-p1-lowlatency-encoder)
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief How a frame is split into slices.
+ *
+ * A slice is an independently decodable strip of one picture.  The
+ * choice is a latency / resilience trade-off, not a quality one:
+ *
+ *   - **one slice per frame** is the lowest-latency shape.  The encoder
+ *     can hand the first slice to the packetiser before it has finished
+ *     the last one, and a decoder can start on the first slice as soon
+ *     as it arrives.
+ *   - **several slices** cost a little coding efficiency (each slice
+ *     restarts entropy coding) but bound the damage of a lost packet:
+ *     only the slice that was lost is unrecoverable, not the frame.
+ *
+ * A closed control loop (teleoperation) wants the first shape; a lossy
+ * uplink wants the second.  `kAuto` means "the backend's own default",
+ * which is what every existing backend does today.
+ */
+enum class NIMRTC_API_STABLE VideoSliceMode : std::uint8_t {
+    /** The backend's own default (today: whatever it did before). */
+    kAuto = 0,
+    /** One slice per frame — the lowest-latency shape. */
+    kSingleSlice = 1,
+    /** Several slices per frame — better loss resilience. */
+    kMultiSlice = 2,
+    /** As many slices as the backend allows. */
+    kMaxSlices = 3,
+};
+
+/** Human-readable slice-mode name (for logs / stats). */
+inline NIMRTC_API_STABLE std::string_view video_slice_mode_name(
+        VideoSliceMode m) noexcept {
+    switch (m) {
+        case VideoSliceMode::kSingleSlice: return "single";
+        case VideoSliceMode::kMultiSlice:  return "multi";
+        case VideoSliceMode::kMaxSlices:   return "max";
+        case VideoSliceMode::kAuto:        break;
+    }
+    return "auto";
+}
+
+/**
+ * @brief Which frame to drop when the encoder cannot keep up.
+ *
+ * The encoder's input queue is bounded, and a closed control loop would
+ * rather lose a frame than fall behind: a late frame is worthless to a
+ * teleoperator, and an unbounded queue turns "late" into "lagging
+ * forever".  Which frame to drop is the policy:
+ *
+ *   - **drop the oldest** keeps the freshest picture, which is what a
+ *     control loop wants (the operator acts on what is in front of them);
+ *   - **drop the newest** preserves temporal order, which is what an
+ *     offline-quality stream wants.
+ *
+ * `kNone` never drops: the encoder blocks or the caller handles it, and
+ * that is the default, so an existing deployment is unchanged.
+ */
+enum class NIMRTC_API_STABLE VideoDropFramePolicy : std::uint8_t {
+    /** Never drop (the default, and the pre-existing behaviour). */
+    kNone = 0,
+    /** Discard the oldest queued frame to make room for the newest. */
+    kDropOldest = 1,
+    /** Discard the arriving frame, keeping the queued ones. */
+    kDropNewest = 2,
+};
+
+/** Human-readable drop-policy name (for logs / stats). */
+inline NIMRTC_API_STABLE std::string_view video_drop_frame_policy_name(
+        VideoDropFramePolicy p) noexcept {
+    switch (p) {
+        case VideoDropFramePolicy::kDropOldest: return "drop-oldest";
+        case VideoDropFramePolicy::kDropNewest: return "drop-newest";
+        case VideoDropFramePolicy::kNone:       break;
+    }
+    return "none";
+}
+
 /** The *one* parameter set the engine computes and pushes to the encoder.
  *
  *  ## Why this struct exists
@@ -592,6 +673,60 @@ struct NIMRTC_API_STABLE VideoEncoderParams {
      * for a screen whose whole picture matters equally.
      */
     std::optional<VideoRegion> roi;
+
+    // ---- Low-latency coding tools (embodied-AI P1) ------------------------
+    //
+    // The knobs a closed control loop (teleoperation) needs and a
+    // general call does not.  Every default below reproduces the
+    // pre-existing behaviour exactly, so a codec that ignores them
+    // entirely codes byte-for-byte what it coded before.
+
+    /** Maximum number of B-frames the encoder may insert.
+     *
+     *  Zero (the default) means **no B-frames** in the sense the phrase
+     *  is used here: the encoder never reorders, so the decode order is
+     *  the display order and there is no reorder delay.  A B-frame costs
+     *  one frame interval of latency twice over (it cannot be decoded
+     *  until a later frame exists, and it cannot be displayed until it
+     *  is decoded).
+     *
+     *  Note the pre-existing behaviour: backends are configured with
+     *  zero B-frames already on the low-latency presets, and this field
+     *  makes the request explicit and checkable rather than implicit in
+     *  a preset.  A backend that cannot disable B-frames reports
+     *  `kErrUnsupported` from `set_params()` rather than silently
+     *  keeping them. */
+    std::uint32_t max_b_frames = 0;
+
+    /** How the picture is split into slices.  `kAuto` = the backend's
+     *  own default. */
+    VideoSliceMode slice_mode = VideoSliceMode::kAuto;
+
+    /** Which frame to drop when the encoder cannot keep up.
+     *  `kNone` = never drop. */
+    VideoDropFramePolicy drop_frame_policy = VideoDropFramePolicy::kNone;
+
+    /** The shortest interval between two IDRs, in milliseconds.
+     *
+     *  `keyframe_interval` is a *maximum* (frames between IDRs); this is
+     *  a *minimum*.  It exists because the rate controller, the
+     *  keyframe-request feedback and a scene cut can each force an IDR,
+     *  and a burst of IDRs is a bandwidth spike exactly when the link is
+     *  congested.  Zero (the default) means "no minimum": a forced
+     *  keyframe is honoured immediately, which is the pre-existing
+     *  behaviour. */
+    std::uint32_t min_keyframe_interval_ms = 0;
+
+    /** True iff the parameter set asks for a no-reorder configuration
+     *  (no B-frames). */
+    [[nodiscard]] bool is_low_latency() const noexcept {
+        return max_b_frames == 0;
+    }
+
+    /** True iff the parameter set carries a keyframe-rate floor. */
+    [[nodiscard]] bool has_keyframe_floor() const noexcept {
+        return min_keyframe_interval_ms != 0;
+    }
 
     /** True iff `qp` carries a meaningful value (i.e. != 255). */
     [[nodiscard]] bool has_qp() const noexcept { return qp != 255; }

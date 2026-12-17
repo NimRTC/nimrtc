@@ -813,7 +813,13 @@ TEST(public_header_classification, total_header_count_matches_baseline) {
     //     - video_codec_v4l2m2m/include/nimrtc/v4l2m2m/v4l2m2m_codec.hpp
     //       (the device enumeration + encoder / decoder factories + the
     //        register_default_plugins() entry point)
-    constexpr std::size_t kBaselineHeaderCount = 215;
+    //
+    // Embodied-AI P1 bump: +1 public header (215 -> 216) for the
+    //   low-latency encoder parameter surface:
+    //     - video_bitrate_control/include/nimrtc/video_bitrate_control/
+    //       low_latency.hpp (the teleop / throughput profiles and the
+    //        resolve_low_latency() honesty rule)
+    constexpr std::size_t kBaselineHeaderCount = 216;
 
     EXPECT_EQ(headers.size(), kBaselineHeaderCount)
         << "Public header count drifted from the v1.0.0-beta.1 baseline "

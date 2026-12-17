@@ -9,7 +9,7 @@
 #
 # Regenerate with: python scripts/check_api_manifest.py --write
 #
-# count: 215
+# count: 216
 
 src/core/include/nimrtc/core/api_version.hpp
 src/core/include/nimrtc/core/bytes.hpp
@@ -134,6 +134,7 @@ src/modules/transport/include/nimrtc/transport/transport_strategy.hpp
 src/modules/video_bitrate_control/include/nimrtc/video_bitrate_control/controller.hpp
 src/modules/video_bitrate_control/include/nimrtc/video_bitrate_control/factory.hpp
 src/modules/video_bitrate_control/include/nimrtc/video_bitrate_control/ladder.hpp
+src/modules/video_bitrate_control/include/nimrtc/video_bitrate_control/low_latency.hpp
 src/modules/video_capture/include/nimrtc/video_capture/camera_capture.hpp
 src/modules/video_capture/include/nimrtc/video_capture/capture_queue.hpp
 src/modules/video_capture/include/nimrtc/video_capture/cursor_compositor.hpp

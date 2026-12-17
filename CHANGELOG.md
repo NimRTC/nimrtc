@@ -34,6 +34,20 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Added
 
+- **Low-latency encoder parameter surface (embodied-AI P1).** `plugins::VideoEncoderParams`
+  gains the four knobs a closed control loop needs and a general call does not:
+  `max_b_frames` (0 = no reorder delay), `slice_mode`, `drop_frame_policy` and
+  `min_keyframe_interval_ms`. Every default reproduces the pre-existing behaviour, so a
+  backend that ignores them codes exactly what it coded before. The new
+  `video_bitrate_control/low_latency.hpp` adds the named teleop / throughput profiles and
+  `resolve_low_latency()`, the honesty rule that fits a profile to what a backend declares:
+  a tool whose loss only costs a benefit (slice layout, keyframe floor) is ignored **and
+  reported** in `ignored_mask`, while a tool whose loss would silently change the stream
+  (B-frame reordering, an unbounded input queue) is refused with `kErrUnsupported` and
+  named in `rejected_mask`. `strict` mode upgrades the safe ignores to refusals. This adds
+  one public header (`video_bitrate_control/low_latency.hpp`), so the ADR-015 baseline
+  moves from 215 to 216.
+
 - **A real input-to-photon measurement tool and artifact.** `tools/measure_input_to_photon.py`
   runs a real loopback session (`rd_device --game-source` ↔ `rd_viewer` over localhost
   ICE/DTLS/SRTP), drives real input events, and reads the input-to-photon percentiles the

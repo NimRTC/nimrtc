@@ -458,6 +458,7 @@ Legend for landing sites: `P` = `src/plugins/`, `M` = `src/modules/<name>/`,
 | **X-7** | Client-side session recording | Same reason; a file-sink plug-in on `IVideoSink` is the natural extension point. | v1.7.0+ |
 | **X-8** | Hardware encode coverage on every CI leg | The CI legs do not all have a hardware encoder. The **software** path is what CI enforces; the hardware paths are validated on a dedicated hardware leg (§B.7). | ongoing |
 | **X-9** | VA-API / QSV HEVC hardware round trip | `src/modules/h265/src/vaapi_h265_encoder.cpp` and `qsv_h265_encoder.cpp` are compile-verified against libva / libvpl headers and covered by the host tests, but the hardware leg needs a machine with an Intel/AMD HEVC-capable GPU on native Linux. WSL2 is not such a machine (no `/dev/dri` render node), and an NVIDIA GPU has no VA-API encode entry point, so this cannot be measured in the current environment. To be verified during hardware adaptation: `vainfo` must show `VAProfileHEVCMain : VAEntrypointEncSlice` (or oneVPL must expose an HEVC encoder), then the B10a round trip must pass. Must not be claimed as measured until then. | hardware adaptation |
+| **X-10** | AV1 NVENC round trip (needs Ada or newer) | NVENC AV1 **encoding** requires the 8th-generation encoder on Ada (RTX 40 series) and newer; on Ampere (RTX 3060, 5th-gen NVDEC + 7th-gen NVENC) AV1 *decode* works but encode does not (`nvEncInitializeEncoder` returns status 8), so `HwRoundTrip.NvencNvdecRoundTripAv1` skips on the RTX 3060 host. The AV1 software paths (dav1d decode, SVT-AV1 round trip) are covered in the tree and are what CI enforces. To be verified on an Ada+ machine: the NVENC AV1 encode → NVDEC AV1 decode round trip must pass. Must not be claimed as measured until then. | hardware adaptation |
 
 ---
 
@@ -973,6 +974,6 @@ A milestone is done when **all** of the following hold:
 | I — Session | I1, I2, I3, I4, I5, I6 | M2 |
 | J — Observability | J1, J2, J3, J4, J5, J6 | M3 (J1–J4), M4 (J5, J6) |
 | K — Governance | K1, K2, K3, K4, K5, K6, K7, K8, K8b, K9, K10 | M1 (K1, K2, K6, K7, K8, K8b), M2 (K3, K4, K9, K10), M5 (K5) |
-| X — Deferred | X-1 .. X-9 + X-4b | — |
+| X — Deferred | X-1 .. X-10 + X-4b | — |
 
-**Count:** 89 in-scope items (A 12 + B 17 + C 5 + D 5 + E 9 + F 6 + G 8 + H 4 + I 6 + J 6 + K 11) + 10 deferred.
+**Count:** 89 in-scope items (A 12 + B 17 + C 5 + D 5 + E 9 + F 6 + G 8 + H 4 + I 6 + J 6 + K 11) + 11 deferred.

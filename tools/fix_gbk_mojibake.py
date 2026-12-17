@@ -185,9 +185,15 @@ def reverse_run(raw: bytes, tail: str):
     first completion that yields plausible text is the one that was
     meant.  Returns (text, consumed) or None.
     """
+    # `tail` comes from a file decoded with `surrogateescape`, so it can
+    # hold lone surrogates -- bytes that were never valid UTF-8 in the
+    # first place.  Encoding them back with the same handler returns the
+    # original bytes instead of raising, which is what this function
+    # wants: it only ever asks "what did this byte sequence mean".
+    tail_bytes = tail.encode("utf-8", "surrogateescape")
     for eaten in range(min(len(tail), 3), -1, -1):
         try:
-            decoded = (raw + tail[:eaten].encode("utf-8")).decode("utf-8")
+            decoded = (raw + tail_bytes[:eaten]).decode("utf-8")
         except UnicodeDecodeError:
             continue
         if not is_plausible(decoded):
@@ -196,7 +202,7 @@ def reverse_run(raw: bytes, tail: str):
         # what was there.  One that ends mid-character took the next
         # character with it -- that is what the question mark ate -- so
         # the space it swallowed is restored.
-        joined = raw + tail[:eaten].encode("utf-8")
+        joined = raw + tail_bytes[:eaten]
         if len(joined) == len(decoded.encode("utf-8")):
             return decoded, eaten
         # The eaten bytes are only partly known: the decoder took a
@@ -370,6 +376,12 @@ def _self_test() -> int:
         # the mangled character sits at the byte level.
         (b"\xe2\x80\x3fthe seam", b"\xe2\x80\x94 the seam"),
         (b"\xe2\x86\x3fengine demux", b"\xe2\x86\x92 engine demux"),
+        # A damaged sequence whose tail is itself not valid UTF-8 (a
+        # binary-ish byte that only survives as a lone surrogate): the
+        # repair must give up on this run instead of raising.  A file
+        # like this is reported by `damaged_files`, which is the point --
+        # the check exists to report damage, not to crash on it.
+        (b"\xe9\x88?a \xff b", b"\xe9\x88?a \xff b"),
     ]
 
     for damaged, expected in fixtures:

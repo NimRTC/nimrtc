@@ -59,7 +59,7 @@
 namespace nimrtc::audio_device {
 
 /** The ALSA PCM device id prefix: "alsa-direct:<pcm name>". */
-inline constexpr std::string_view kAlsaDirectIdPrefix = "alsa-direct";
+inline constexpr NIMRTC_API_STABLE std::string_view kAlsaDirectIdPrefix = "alsa-direct";
 
 /**
  * @brief Whether this build has the ALSA backend compiled in.

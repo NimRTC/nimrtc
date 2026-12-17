@@ -62,7 +62,7 @@ using plugins::VideoSliceMode;
 // ---------------------------------------------------------------------------
 
 /** The four low-latency knobs, as a bit index. */
-enum class LowLatencyTool : std::uint8_t {
+enum class NIMRTC_API_STABLE LowLatencyTool : std::uint8_t {
     kNoBFrames = 0,
     kSliceMode = 1,
     kDropFramePolicy = 2,
@@ -70,7 +70,7 @@ enum class LowLatencyTool : std::uint8_t {
 };
 
 /** How many tools there are (the width of a bitmask). */
-inline constexpr std::size_t kLowLatencyToolCount = 4;
+inline constexpr NIMRTC_API_STABLE std::size_t kLowLatencyToolCount = 4;
 
 /** Human-readable tool name (for logs / error messages). */
 NIMRTC_API_STABLE const char* low_latency_tool_name(LowLatencyTool t) noexcept;

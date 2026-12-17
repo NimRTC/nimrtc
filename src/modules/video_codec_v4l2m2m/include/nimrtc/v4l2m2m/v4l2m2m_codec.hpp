@@ -52,7 +52,7 @@
 namespace nimrtc::v4l2m2m {
 
 /** One M2M-capable device node, as the probe found it. */
-struct DeviceInfo {
+struct NIMRTC_API_UNSTABLE DeviceInfo {
     /** The device path, e.g. "/dev/video10". */
     std::string path;
     /** The driver's card name ("rkisp", "hantro-vpu", ...). */
@@ -68,7 +68,7 @@ struct DeviceInfo {
  *
  * Empty on a non-Linux host, and on a Linux host with no M2M device.
  */
-std::vector<DeviceInfo> enumerate_m2m_devices() noexcept;
+NIMRTC_API_UNSTABLE std::vector<DeviceInfo> enumerate_m2m_devices() noexcept;
 
 /**
  * @brief True iff some M2M node can do @p kind in @p direction.
@@ -76,15 +76,15 @@ std::vector<DeviceInfo> enumerate_m2m_devices() noexcept;
  * @param kind  The codec family (H.264 / H.265 / AV1).
  * @param encode true = encoder direction, false = decoder.
  */
-bool codec_available(plugins::VideoCodecKind kind, bool encode) noexcept;
+NIMRTC_API_UNSTABLE bool codec_available(plugins::VideoCodecKind kind, bool encode) noexcept;
 
 /** Create an M2M hardware encoder for @p cfg.  nullptr when unavailable
  *  (the caller owns the open() step and will see kErrUnsupported). */
-std::unique_ptr<plugins::IVideoEncoder>
+NIMRTC_API_UNSTABLE std::unique_ptr<plugins::IVideoEncoder>
 make_v4l2m2m_encoder(plugins::VideoCodecConfig cfg);
 
 /** Create an M2M hardware decoder.  nullptr when unavailable. */
-std::unique_ptr<plugins::IVideoDecoder>
+NIMRTC_API_UNSTABLE std::unique_ptr<plugins::IVideoDecoder>
 make_v4l2m2m_decoder(plugins::VideoCodecConfig cfg);
 
 /**
@@ -93,6 +93,6 @@ make_v4l2m2m_decoder(plugins::VideoCodecConfig cfg);
  * Idempotent.  The module's build can call it from its own registration
  * entry point; tests call it directly.
  */
-void register_default_plugins() noexcept;
+NIMRTC_API_UNSTABLE void register_default_plugins() noexcept;
 
 }  // namespace nimrtc::v4l2m2m

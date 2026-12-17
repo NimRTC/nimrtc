@@ -47,6 +47,7 @@
 #include <string>
 #include <vector>
 
+#include <nimrtc/core/api_version.hpp>
 #include <nimrtc/plugins/video_codec.hpp>
 
 namespace nimrtc::v4l2m2m {

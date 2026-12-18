@@ -269,7 +269,11 @@ bool NimRTCEngine::pump_video_capture() noexcept {
     if (rc == plugins::kOk) {
         ++vstate.video_capture_pumped_frames;
         ++vstate.video_capture_frames_pumped;
-    } else {
+    } else if (rc != plugins::kErrTryAgain) {
+        // kErrTryAgain is the asynchronous encoder saying "the surface is
+        // in my pipeline, the packet comes later" -- normal flow control,
+        // not a failure (plugins/base.hpp).  Counting it would make the
+        // error rate look 100% while a pipeline fills.
         ++vstate.video_capture_pump_errors;
     }
     return rc == plugins::kOk;
@@ -672,6 +676,12 @@ bool NimRTCEngine::pump_video_capture_gpu() noexcept {
     plugins::EncodedVideoFrame encoded{};
     const plugins::Status rc = video_encoder_->encode_zero_copy(
         *frame.gpu_buffer, encoded);
+    if (rc == plugins::kErrTryAgain) {
+        // The asynchronous encoder took the surface into its pipeline but
+        // has no packet yet: normal flow control, not a GPU error
+        // (plugins/base.hpp).  The picture is encoded on a later call.
+        return false;
+    }
     if (rc != plugins::kOk) {
         ++vstate.video_capture_gpu_errors;
         core::log::Logger::instance().warn(

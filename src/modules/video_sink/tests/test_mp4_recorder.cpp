@@ -13,10 +13,17 @@
 
 #include <gtest/gtest.h>
 
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <share.h>
+#include <sys/locking.h>
+#include <sys/stat.h>
+#endif
+
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -239,18 +246,33 @@ TEST(Mp4Recorder, AWriteFailureStopsRecordingAndIsReportedOnce) {
     ASSERT_EQ(rec.write_video(key.data(), key.size(), 0, true), np::kOk);
 
 #if defined(_WIN32)
-    // Hold the file open with no sharing, so the recorder's next write
-    // fails the way a full disk does.
-    std::ifstream hog(path, std::ios::binary);
-    ASSERT_TRUE(hog.is_open());
-    // A flush of the recorder's buffered sample is what trips the error;
-    // writing more data pushes it past the buffer.
-    for (int i = 0; i < 256; ++i) {
+    // Lock a byte range of the file from another handle: the recorder's
+    // writes into it then fail, the way a full disk does.  (Holding the
+    // file open is not enough -- the stream shares it.)  The range starts
+    // past the header and the first samples, so the file on disk keeps the
+    // boxes and samples that were written *before* the failure -- exactly
+    // what a full disk leaves behind.
+    constexpr long kLockedFrom = 8192;
+    constexpr long kLockedBytes = 1 << 20;
+    int hog_fd = -1;
+    const int open_rc = _sopen_s(&hog_fd, path.c_str(), _O_WRONLY | _O_BINARY,
+                                 _SH_DENYNO, _S_IREAD | _S_IWRITE);
+    ASSERT_EQ(open_rc, 0);
+    ASSERT_GE(hog_fd, 0);
+    ASSERT_EQ(_lseek(hog_fd, kLockedFrom, SEEK_SET), kLockedFrom);
+    const int lock_rc = _locking(hog_fd, _LK_NBLCK, kLockedBytes);
+    ASSERT_EQ(lock_rc, 0);
+
+    bool saw_failure = false;
+    // A flush of the recorder's buffered samples is what trips the error;
+    // writing more data pushes it past the stream buffer.
+    for (int i = 0; i < 8192; ++i) {
         const auto inter = h264_interframe(static_cast<std::uint8_t>(i));
         const auto st = rec.write_video(inter.data(), inter.size(),
                                        static_cast<std::int64_t>(i) * 1000,
                                        false);
         if (st != np::kOk) {
+            saw_failure = true;
             // The first failure is reported, and afterwards the same code
             // is returned without retrying the disk.
             EXPECT_EQ(st, np::kErrHardwareError);
@@ -262,14 +284,27 @@ TEST(Mp4Recorder, AWriteFailureStopsRecordingAndIsReportedOnce) {
             break;
         }
     }
-    // Whatever the outcome, the calls returned -- no crash, no throw --
-    // and close() is safe afterwards.
-    hog.close();
+    EXPECT_TRUE(saw_failure) << "the write never failed: the test is vacuous";
+    // The space is free again (a disk that was full, now drained).
+    ASSERT_EQ(_lseek(hog_fd, kLockedFrom, SEEK_SET), kLockedFrom);
+    _locking(hog_fd, _LK_UNLCK, kLockedBytes);
+    _close(hog_fd);
 #else
     // On POSIX the same case is covered by the unopenable-path test above:
     // an error is returned, nothing throws.
 #endif
     EXPECT_NO_THROW(rec.close());
+
+    // The point of the failure handling: once the disk is writable again,
+    // close() still patches the mdat header and appends the index, so the
+    // samples that did reach the disk are a readable recording.  (A
+    // failed stream left alone would silently skip both writes and leave
+    // an mp4 with no moov at all.)
+    const auto summary = vs::read_mp4_summary(cfg.path);
+    ASSERT_TRUE(summary.has_value())
+        << "close() after a write error produced no readable index";
+    EXPECT_TRUE(summary->has_video);
+    EXPECT_GE(summary->video.sample_count, 1u);
 }
 
 TEST(Mp4Recorder, WritingBeforeOpenIsClosedNotACrash) {

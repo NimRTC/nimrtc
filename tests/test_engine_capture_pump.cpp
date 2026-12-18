@@ -252,6 +252,10 @@ struct ThreadRecordingCodecState {
     std::atomic<std::uint64_t> encode_thread_hash{0};
     std::atomic<std::uint64_t> frames_encoded{0};
     std::atomic<std::uint64_t> keyframes{0};
+    /** How many of the first encode() calls answer kErrTryAgain (the
+     *  asynchronous-encoder flow control).  Zero means "never". */
+    std::atomic<std::uint64_t> try_again_budget{0};
+    std::atomic<std::uint64_t> try_again_calls{0};
 };
 
 class ThreadRecordingCodec : public np::IVideoCodec {
@@ -281,6 +285,15 @@ public:
         state_->encode_thread_hash.store(std::hash<std::thread::id>{}(
                                              std::this_thread::get_id()),
                                          std::memory_order_release);
+
+        // An asynchronous encoder (AMF) answering "nothing yet": the
+        // surface is in the pipeline, the packet comes on a later call.
+        // That is flow control, not a failure -- the engine must not count
+        // it as a pump error (plugins/base.hpp: kErrTryAgain).
+        if (state_->try_again_calls.load() < state_->try_again_budget.load()) {
+            ++state_->try_again_calls;
+            return np::kErrTryAgain;
+        }
 
         if (output_capacity < 16) return np::kErrBufferTooSmall;
 
@@ -439,7 +452,46 @@ TEST(EngineCapturePump, ProducesStreamWithoutSendVideo) {
 }
 
 // ===========================================================================
-// 2. The pump can be switched off: then nothing is encoded without
+// 2. kErrTryAgain ("the encoder's pipeline is filling") is not an error.
+//    It must not move the pump's error counter (plugins/base.hpp).
+// ===========================================================================
+TEST(EngineCapturePump, TryAgainIsNotCountedAsAPumpError) {
+    PumpCaptureState state;
+    static const PumpCaptureFactory capture_factory(&state);
+
+    ThreadRecordingCodecState codec_state;
+    codec_state.try_again_budget.store(6);
+    static const ThreadRecordingCodecFactory codec_factory(&codec_state);
+
+    PluginRegistry::instance().register_video_capture(
+        capture_factory.id(), &capture_factory);
+    PluginRegistry::instance().register_video_codec(
+        codec_factory.id(), &codec_factory);
+
+    NimRTCEngine engine(make_config());
+    ASSERT_EQ(engine.open(), 0u);
+
+    for (int i = 0; i < 200; ++i) {
+        engine.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (codec_state.try_again_calls.load() >= 6
+            && engine.stats().video_capture_pumped_frames >= 3) {
+            break;
+        }
+    }
+
+    // The codec really answered "nothing yet" -- and those answers were
+    // not counted as failures.
+    EXPECT_GE(codec_state.try_again_calls.load(), 6u);
+    EXPECT_EQ(engine.stats().video_capture_pump_errors, 0u);
+    // Frames flow again once the pipeline hands packets back.
+    EXPECT_GE(engine.stats().video_capture_pumped_frames, 3u);
+
+    engine.close();
+}
+
+// ===========================================================================
+// 3. The pump can be switched off: then nothing is encoded without
 //    send_video().
 // ===========================================================================
 TEST(EngineCapturePump, DisabledPumpDoesNotEncode) {
@@ -474,7 +526,7 @@ TEST(EngineCapturePump, DisabledPumpDoesNotEncode) {
 }
 
 // ===========================================================================
-// 3. The bounded queue keeps the memory bounded: the device drops, it
+// 4. The bounded queue keeps the memory bounded: the device drops, it
 //    does not accumulate.
 // ===========================================================================
 TEST(EngineCapturePump, OverloadKeepsMemoryBounded) {
@@ -514,7 +566,7 @@ TEST(EngineCapturePump, OverloadKeepsMemoryBounded) {
 }
 
 // ===========================================================================
-// 4. The manual path still works: send_video() and the pump coexist.
+// 5. The manual path still works: send_video() and the pump coexist.
 // ===========================================================================
 TEST(EngineCapturePump, ManualPathStillWorks) {
     PumpCaptureState state;

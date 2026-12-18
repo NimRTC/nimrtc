@@ -343,18 +343,49 @@ public:
         // Patch the mdat size from the payload that actually reached the
         // disk -- also after a write error, so the box tree stays
         // consistent and the surviving samples remain readable.
+        //
+        // A failed sample write leaves the stream's failbit set, and *every*
+        // later operation on a failed stream is a silent no-op -- including
+        // the seekp/writes below.  Without this clear() a full disk would
+        // produce a file with no index at all, which is exactly the outcome
+        // this class promises not to have.  The sample-write error is kept
+        // aside so it is still the one reported when finalising succeeds.
+        const plugins::Status sample_error = error_;
+        file_.clear();
+        error_ = plugins::kOk;  // write_raw() refuses while an error is frozen
+        // The mdat size is the payload that was actually recorded, and the
+        // index is written exactly where that payload ends.  A failed write
+        // may have put bytes on the disk that the accounting never saw, but
+        // writing the index at the accounted position overwrites them, so
+        // the box tree is consistent by construction: mdat ends where moov
+        // begins.  (Reading the stream's end position instead would trust a
+        // number the failed stream cannot report reliably.)
+        //
+        // Every seekp() below flushes first: seeking discards the stream's
+        // pending output buffer, so without the flush the header patch (or
+        // the index) would be silently dropped -- the exact failure this
+        // method is meant to survive.
         const std::uint64_t mdat_size = 16 + mdat_payload_;
+        file_.flush();
         file_.seekp(static_cast<std::streamoff>(mdat_header_pos_));
         write_u32(1);
         write_fourcc("mdat");
         write_u64(mdat_size);
-        file_.seekp(0, std::ios::end);
-        if (file_) {
-            write_raw(moov_box());
-        }
         file_.flush();
+        file_.seekp(static_cast<std::streamoff>(mdat_payload_offset_ + mdat_payload_));
+        write_raw(moov_box());
+        file_.flush();
+        const bool finalised = static_cast<bool>(file_);
         file_.close();
-        return error_;
+        error_ = sample_error;  // last_error() stays the first real failure
+        if (!finalised) {
+            // The index itself could not be written: the file is not a
+            // playable recording, whatever happened to the samples.  This
+            // is reported with its own code so a caller can tell it apart
+            // from "some samples were lost" (kErrHardwareError).
+            return plugins::kErrInternal;
+        }
+        return sample_error != plugins::kOk ? sample_error : error_;
     }
 
     [[nodiscard]] bool is_open() const noexcept { return file_.is_open(); }

@@ -43,6 +43,8 @@
 #include <nimrtc/plugins/video_codec.hpp>
 #include <nimrtc/video_frame/frame.hpp>
 
+#include "hw_backend_base.hpp"
+
 namespace nimrtc {
 namespace h264 {
 namespace qsv_backend {
@@ -566,10 +568,22 @@ public:
         // per-call `want_idr` flag.
         const std::uint8_t* payload = bs_.Data + bs_.DataOffset;
         const std::size_t payload_len = static_cast<std::size_t>(bs_.DataLength);
-        const bool payload_is_idr = contains_nal_type(payload, payload_len, 5u);
+
+        std::vector<std::uint8_t> slice;
+        bool saw_param_sets = false;
+        bool payload_is_idr = false;
+        if (has_start_code(payload, payload_len)) {
+            // Already Annex B: a driver doing the conversion for us.
+            slice.assign(payload, payload + payload_len);
+            payload_is_idr = contains_nal_type(payload, payload_len, 5u);
+        } else {
+            hw_backend::length_prefixed_to_annex_b(payload, payload_len, slice,
+                                                  saw_param_sets, payload_is_idr);
+        }
+        (void)saw_param_sets;
 
         std::vector<std::uint8_t> au;
-        au.reserve(payload_len + sps_.size() + pps_.size() + 16);
+        au.reserve(slice.size() + sps_.size() + pps_.size() + 16);
 
         auto append = [&au](const std::uint8_t* p, std::size_t n) {
             static const std::uint8_t sc[4] = {0, 0, 0, 1};
@@ -587,7 +601,7 @@ public:
             append(sps_.data(), sps_.size());
             append(pps_.data(), pps_.size());
         }
-        append(payload, payload_len);
+        append(slice.data(), slice.size());
 
         if (au.empty()) {
             frame_idx_++;

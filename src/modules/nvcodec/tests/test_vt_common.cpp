@@ -125,6 +125,51 @@ TEST(VtCommon, AlreadyAnnexBIsPassedThroughUnchanged) {
     }
 }
 
+// The shape of a real NVENC AV1 access unit (RTX 4060 Ti, driver 610.88):
+// a temporal delimiter, the sequence header, the frame header and a tile
+// group, all in low-overhead form.  This is exactly what the driver emits
+// when *not* asked for Annex-B, and what NVDEC accepts.
+TEST(VtCommon, MultiObuLowOverheadAccessUnitConvertsAndRoundTrips) {
+    const std::vector<std::uint8_t> seq{0x00, 0x00, 0x00, 0x04, 0x3C, 0xFF, 0xBC, 0x02};
+    const std::vector<std::uint8_t> frame(40, 0x5A);
+    const std::vector<std::uint8_t> tile(120, 0xA5);
+    const std::vector<std::uint8_t> empty;
+
+    // (header, payload) in decode order: temporal delimiter, sequence
+    // header, frame header, tile group.
+    const std::pair<std::uint8_t, const std::vector<std::uint8_t>*> obus[] = {
+        {std::uint8_t{0x10}, &empty}, {std::uint8_t{0x0A}, &seq},
+        {std::uint8_t{0x32}, &frame}, {std::uint8_t{0x32}, &tile},
+    };
+
+    std::vector<std::uint8_t> low;
+    for (const auto& obu : obus) {
+        const auto bytes = make_low_overhead_obu(obu.first, *obu.second);
+        low.insert(low.end(), bytes.begin(), bytes.end());
+    }
+
+    std::vector<std::uint8_t> annex_b;
+    ASSERT_TRUE(vt::av1_low_overhead_to_annex_b(low.data(), low.size(), annex_b));
+
+    // One start code per OBU, and every size bit cleared.
+    std::size_t start_codes = 0;
+    for (std::size_t i = 0; i + 3 < annex_b.size(); ++i) {
+        if (annex_b[i] == 0 && annex_b[i + 1] == 0 && annex_b[i + 2] == 0 &&
+            annex_b[i + 3] == 1) {
+            ++start_codes;
+            ASSERT_LT(i + 4, annex_b.size());
+            EXPECT_EQ(annex_b[i + 4] & 0x02u, 0u)
+                << "Annex-B requires obu_has_size_field = 0";
+        }
+    }
+    EXPECT_EQ(start_codes, 4u);
+
+    // And back: the low-overhead form is recovered byte for byte.
+    std::vector<std::uint8_t> back;
+    ASSERT_TRUE(vt::av1_annex_b_to_low_overhead(annex_b.data(), annex_b.size(), back));
+    EXPECT_EQ(back, low);
+}
+
 // ---------------------------------------------------------------------------
 // AVCC (length-prefixed) -> Annex-B
 // ---------------------------------------------------------------------------

@@ -116,6 +116,22 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **NVENC AV1: the encoder's Annex-B request is not honoured by the driver,
+  so the AV1 round trip failed on every Ada host.** `NV_ENC_CONFIG_AV1::
+  outputAnnexBFormat` was set to 1 on the assumption that the driver would
+  emit Annex-B OBU framing. Measured on an RTX 4060 Ti / driver 610.88
+  (2026-12-17): with the flag set the emitted bytes could not be parsed as
+  OBUs by ffmpeg or by the CUVID parser, and NVDEC rejected them
+  (`cuvidParseVideoData` → 999); with the flag cleared the driver emits a
+  well-formed low-overhead OBU stream that NVDEC decodes correctly.  The
+  NVENC backend now always requests the native low-overhead output and
+  converts to Annex-B in software, and the NVDEC backend converts Annex-B
+  back to low-overhead for the CUVID AV1 parser (which accepts only that
+  form).  The conversions live in the new shared
+  `src/modules/nvcodec/src/av1_obu_framing.hpp`, which the VideoToolbox
+  path now uses too instead of its own copy.  `HwRoundTrip.
+  NvencNvdecRoundTripAv1` passes on the Ada host; evidence in
+  `docs/evidence/hardware-windows-2026-12-17.md`.
 - **VA-API H.265: a recovered session now starts with a forced IDR.**
   `recover_session()` rebuilds the VA context with an empty DPB but did not
   set `force_idr_next_`, so the next frame could be a P frame referencing the

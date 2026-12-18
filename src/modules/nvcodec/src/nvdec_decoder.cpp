@@ -119,6 +119,7 @@
 #include <nimrtc/video_frame/frame.hpp>
 
 #include "hevc_pts.hpp"
+#include "av1_obu_framing.hpp"
 
 namespace nimrtc::nvcodec::nvdec_backend {
 namespace {
@@ -404,10 +405,29 @@ public:
             if (in.has_sps && in.has_pps) pending_pts_ = in;
         }
 
+        // The CUVID AV1 parser takes the AV1 spec's low-overhead OBU form
+        // (each OBU with `obu_has_size_field = 1`), while the tree carries
+        // AV1 in Annex-B framing.  Measured on an RTX 4060 Ti / driver
+        // 610.88 (2026-12-17): handing it Annex-B makes cuvidParseVideoData
+        // fail with 999, and the converted low-overhead stream decodes
+        // correctly.  The conversion is a no-op for a stream that is not
+        // Annex-B (e.g. one already in low-overhead form).
+        std::vector<std::uint8_t> av1_low_overhead;
+        const std::uint8_t* bitstream = encoded.payload.data();
+        std::size_t bitstream_size   = encoded.payload.size();
+        if (codec_ == NvCodec::kAv1) {
+            if (av1_detail::annex_b_to_low_overhead(encoded.payload.data(),
+                                                    encoded.payload.size(),
+                                                    av1_low_overhead)) {
+                bitstream      = av1_low_overhead.data();
+                bitstream_size = av1_low_overhead.size();
+            }
+        }
+
         CUVIDSOURCEDATAPACKET pkt{};
         pkt.flags        = CUVID_PKT_ENDOFPICTURE;
-        pkt.payload_size = static_cast<tcu_ulong>(encoded.payload.size());
-        pkt.payload      = encoded.payload.data();
+        pkt.payload_size = static_cast<tcu_ulong>(bitstream_size);
+        pkt.payload      = bitstream;
 
         auto& lib = NvDecLib::instance();
         CudaContext::instance().push();

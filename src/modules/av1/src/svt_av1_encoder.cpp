@@ -28,8 +28,8 @@
  * concatenated, each with `obu_has_size_field = 1` (a LEB128 length
  * after the header).  NimRTC's AV1 RTP payload format carries AV1 in
  * **Annex-B** framing (`00 00 00 01` before each OBU — see
- * `video_payload::av1::parse_annex_b_obus`), which is what the NVENC
- * AV1 path produces via `outputAnnexBFormat = 1`.
+ * `video_payload::av1::parse_annex_b_obus`), which is the framing every
+ * hardware AV1 backend in this tree normalises to.
  *
  * So the conversion happens here, on the encode path: the low-overhead
  * OBUs are rewritten into Annex-B before the bitstream leaves this file.

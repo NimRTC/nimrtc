@@ -36,6 +36,8 @@
 #include <nimrtc/nvcodec/vt_backends.hpp>
 #include <nimrtc/plugins/video_codec.hpp>
 
+#include "av1_obu_framing.hpp"
+
 #if defined(__APPLE__)
   #include <CoreMedia/CoreMedia.h>
   #include <CoreVideo/CoreVideo.h>
@@ -336,7 +338,7 @@ inline std::string decoder_unavailable_reason(Codec codec) noexcept {
  *  The header is one byte, plus one more when `obu_extension_flag` is
  *  set (AV1 spec §5.3.1). */
 inline std::size_t av1_obu_header_size(std::uint8_t header_byte) noexcept {
-    return (header_byte & 0x04u) ? 2u : 1u;
+    return av1_detail::obu_header_size(header_byte);
 }
 
 /** Read a LEB128 value from @p data at @p pos.
@@ -352,26 +354,13 @@ inline bool av1_read_leb128(const std::uint8_t* data,
                             std::size_t size,
                             std::size_t& pos,
                             std::size_t& value) noexcept {
-    value = 0;
-    for (int i = 0; i < 8; ++i) {
-        if (pos >= size) return false;
-        const std::uint8_t byte = data[pos++];
-        value |= static_cast<std::size_t>(byte & 0x7Fu) << (i * 7);
-        if ((byte & 0x80u) == 0) return true;
-    }
-    return false;
+    return av1_detail::read_leb128(data, size, pos, value);
 }
 /** Write a LEB128 encoding of @p value into @p out (which must hold at
  *  least 10 bytes).  @return the number of bytes written. */
 inline std::size_t av1_write_leb128(std::size_t value,
                                     std::uint8_t* out) noexcept {
-    std::size_t n = 0;
-    while (value >= 0x80u) {
-        out[n++] = static_cast<std::uint8_t>(value) | 0x80u;
-        value >>= 7;
-    }
-    out[n++] = static_cast<std::uint8_t>(value);
-    return n;
+    return av1_detail::write_leb128(value, out);
 }
 
 /** Convert VideoToolbox's low-overhead AV1 bitstream into Annex-B.
@@ -392,49 +381,7 @@ inline std::size_t av1_write_leb128(std::size_t value,
 inline bool av1_low_overhead_to_annex_b(const std::uint8_t* data,
                                          std::size_t size,
                                          std::vector<std::uint8_t>& out) noexcept {
-    out.clear();
-    if (!data || size == 0) return false;
-
-    // Already Annex-B?  Then there is nothing to do.
-    if (size >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1) {
-        out.assign(data, data + size);
-        return true;
-    }
-
-    constexpr std::uint8_t kStartCode[4] = {0x00, 0x00, 0x00, 0x01};
-
-    std::size_t pos = 0;
-    while (pos < size) {
-        const std::uint8_t header = data[pos];
-        const std::size_t header_size = av1_obu_header_size(header);
-        if (pos + header_size > size) return false;
-
-        // The size field must be present — without it the OBU's length
-        // is not knowable, so the stream cannot be split.
-        if ((header & 0x02u) == 0) return false;
-
-        // The extension byte (AV1 spec §5.3.1) follows the header when
-        // `obu_extension_flag` is set.
-        std::uint8_t extension = 0;
-        if (header_size == 2) extension = data[pos + 1];
-
-        std::size_t payload_size = 0;
-        std::size_t size_pos = pos + header_size;
-        if (!av1_read_leb128(data, size, size_pos, payload_size)) return false;
-
-        // `size_pos` now points at the OBU's payload.
-        const std::size_t payload_pos = size_pos;
-        if (payload_pos + payload_size > size) return false;
-
-        // Annex-B: start code, then the header with the size bit cleared.
-        out.insert(out.end(), kStartCode, kStartCode + 4);
-        out.push_back(static_cast<std::uint8_t>(header & ~0x02u));
-        if (header_size == 2) out.push_back(extension);
-        out.insert(out.end(), data + payload_pos,
-                   data + payload_pos + payload_size);
-        pos = payload_pos + payload_size;
-    }
-    return !out.empty();
+    return av1_detail::low_overhead_to_annex_b(data, size, out);
 }
 
 /** Convert an Annex-B AV1 bitstream into VideoToolbox's low-overhead form.
@@ -450,63 +397,7 @@ inline bool av1_low_overhead_to_annex_b(const std::uint8_t* data,
 inline bool av1_annex_b_to_low_overhead(const std::uint8_t* data,
                                          std::size_t size,
                                          std::vector<std::uint8_t>& out) noexcept {
-    out.clear();
-    if (!data || size < 4) return false;
-    if (!(data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1)) return false;
-
-    std::size_t pos = 0;
-    while (pos < size) {
-        // Locate the start code.
-        std::size_t start = 0;
-        std::size_t sc_len = 0;
-        if (pos + 3 < size && data[pos] == 0 && data[pos + 1] == 0 &&
-            data[pos + 2] == 0 && data[pos + 3] == 1) {
-            sc_len = 4;
-            start = pos + 4;
-        } else if (pos + 2 < size && data[pos] == 0 && data[pos + 1] == 0 &&
-                   data[pos + 2] == 1) {
-            sc_len = 3;
-            start = pos + 3;
-        } else {
-            return false;
-        }
-
-        // Find the next start code (or the end of the buffer).
-        std::size_t end = start;
-        bool found = false;
-        while (end < size) {
-            if (end + 2 < size && data[end] == 0 && data[end + 1] == 0 &&
-                (data[end + 2] == 1 ||
-                 (end + 3 < size && data[end + 2] == 0 && data[end + 3] == 1))) {
-                found = true;
-                break;
-            }
-            ++end;
-        }
-        if (!found) end = size;
-
-        const std::size_t obu_size = end - start;
-        if (obu_size == 0) return false;
-
-        const std::uint8_t header = data[start];
-        const std::size_t header_size = av1_obu_header_size(header);
-        if (obu_size < header_size) return false;
-
-        // Low-overhead form: the size bit is set and the LEB128 size
-        // follows the header.
-        out.push_back(static_cast<std::uint8_t>(header | 0x02u));
-        if (header_size == 2) out.push_back(data[start + 1]);
-
-        std::uint8_t leb[10] = {};
-        const std::size_t payload_size = obu_size - header_size;
-        const std::size_t leb_len = av1_write_leb128(payload_size, leb);
-        out.insert(out.end(), leb, leb + leb_len);
-        out.insert(out.end(), data + start + header_size, data + start + obu_size);
-
-        pos = end;
-        (void)sc_len;
-    }
-    return !out.empty();
+    return av1_detail::annex_b_to_low_overhead(data, size, out);
 }
 
 // ---------------------------------------------------------------------------

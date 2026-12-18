@@ -82,6 +82,7 @@
 // what summarises them into `HevcPtsSummary` for `last_hevc_pts()`.
 #include "hevc_pts.hpp"
 #include "hevc_profile.hpp"
+#include "av1_obu_framing.hpp"
 
 #if defined(_WIN32)
   #ifndef WIN32_LEAN_AND_MEAN
@@ -635,10 +636,18 @@ NV_ENC_CONFIG build_encode_config(NvCodec codec,
             NV_ENC_CONFIG_AV1& av1 = cfg.encodeCodecConfig.av1Config;
             av1.level              = NV_ENC_LEVEL_AUTOSELECT;
             av1.idrPeriod          = cfg.gopLength;
-            // The AV1 bitstream is emitted in Annex-B form so the
-            // RTP packetizer can split it on OBU boundaries like it
-            // does for H.264 / H.265.
-            av1.outputAnnexBFormat = 1;
+            // Ask for the encoder's *native* low-overhead output, and do the
+            // Annex-B conversion ourselves (see av1_obu_framing.hpp).
+            //
+            // The driver accepts outputAnnexBFormat = 1 but does not honour
+            // it: measured on an RTX 4060 Ti / driver 610.88 (2026-12-17),
+            // the bytes it emitted with the flag set could not be parsed as
+            // OBUs by either ffmpeg or the CUVID AV1 parser, and NVDEC
+            // rejected them outright (cuvidParseVideoData -> 999).  With the
+            // flag cleared the driver emits a well-formed low-overhead OBU
+            // stream, which NVDEC decodes correctly.  Converting in software
+            // is therefore both portable and the only path that works.
+            av1.outputAnnexBFormat = 0;
             av1.repeatSeqHdr       = 1;   // write the sequence header with every key frame
             av1.chromaFormatIDC    = 1;   // 4:2:0
             av1.outputBitDepth     = NV_ENC_BIT_DEPTH_8;
@@ -1035,11 +1044,37 @@ public:
             hevc_last_pts_ = pts;
         }
 
-        // NVENC already outputs Annex B (00 00 00 01 start codes) for
-        // H.264 / H.265, and Annex-B OBU framing for AV1 (the
-        // `outputAnnexBFormat` flag is set in the AV1 config).
+        // NVENC outputs Annex B (00 00 00 01 start codes) for H.264 /
+        // H.265 natively.  For AV1 it emits the low-overhead OBU form, and
+        // the Annex-B conversion is done here (av1_obu_framing.hpp explains
+        // why the driver's own Annex-B output cannot be used).
+        std::size_t payload_size = n_copy;
+        if (codec_ == NvCodec::kAv1) {
+            if (!av1_detail::low_overhead_to_annex_b(output, n_copy, av1_scratch_)) {
+                stats_.encode_errors++;
+                NIMRTC_LOG_ERROR("nvenc: the AV1 bitstream is neither Annex-B nor "
+                                 "a well-formed low-overhead OBU stream");
+                return plugins::kErrCorrupt;
+            }
+            // Annex-B is not necessarily smaller than the low-overhead form
+            // it came from: a small OBU trades a 1-byte LEB128 size for a
+            // 4-byte start code.  So the converted stream can need up to a
+            // few bytes per OBU more than the original, and the capacity
+            // must be checked rather than assumed.  The bytes are written
+            // back into `output` because that is the caller-owned output
+            // buffer the seam documents.
+            payload_size = av1_scratch_.size();
+            if (payload_size > output_capacity) {
+                stats_.encode_errors++;
+                NIMRTC_LOG_ERROR("nvenc: the Annex-B AV1 bitstream ("
+                                 << payload_size << " B) does not fit the output "
+                                 "buffer (" << output_capacity << " B)");
+                return plugins::kErrBufferTooSmall;
+            }
+            std::memcpy(output, av1_scratch_.data(), payload_size);
+        }
         encoded_out.codec          = desc_.kind;
-        encoded_out.payload        = core::ByteSpan{output, n_copy};
+        encoded_out.payload        = core::ByteSpan{output, payload_size};
         encoded_out.payload_type   = cfg_.payload_type != 0 ? cfg_.payload_type
                                                           : desc_.default_payload_type;
         encoded_out.is_keyframe   = is_keyframe;
@@ -1370,8 +1405,22 @@ public:
             hevc_last_pts_ = pts;
         }
 
+        // Same framing normalisation as the CPU path: NVENC's AV1 output is
+        // low-overhead OBU, and the tree carries Annex-B.  This path has no
+        // caller-supplied output buffer (the payload points into
+        // `av1_scratch_`), so no capacity check is needed here.
+        core::ByteSpan payload{output, n_copy};
+        if (codec_ == NvCodec::kAv1) {
+            if (!av1_detail::low_overhead_to_annex_b(output, n_copy, av1_scratch_)) {
+                stats_.encode_errors++;
+                NIMRTC_LOG_ERROR("nvenc: the AV1 bitstream is neither Annex-B nor "
+                                 "a well-formed low-overhead OBU stream");
+                return plugins::kErrCorrupt;
+            }
+            payload = core::ByteSpan{av1_scratch_.data(), av1_scratch_.size()};
+        }
         encoded_out.codec        = desc_.kind;
-        encoded_out.payload      = core::ByteSpan{output, n_copy};
+        encoded_out.payload      = payload;
         encoded_out.payload_type = cfg_.payload_type != 0 ? cfg_.payload_type
                                                    : desc_.default_payload_type;
         encoded_out.is_keyframe   = is_keyframe;
@@ -1707,6 +1756,13 @@ private:
      *  the *next* zero-copy encode — which is the same lifetime the
      *  CPU path's `impl_->scratch.video_enc_buf` has. */
     std::vector<std::uint8_t> out_scratch_;
+    /** Annex-B scratch for the AV1 output framing conversion.
+     *
+     *  NVENC emits AV1 as low-overhead OBU and the tree carries Annex-B
+     *  (see av1_obu_framing.hpp), so the encoder converts before handing the
+     *  frame out.  The payload in `encoded_out` points into this member for
+     *  AV1 frames, so it stays valid until the next encode call. */
+    std::vector<std::uint8_t> av1_scratch_;
     plugins::VideoCodecStats stats_{};
 };
 

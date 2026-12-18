@@ -1,4 +1,4 @@
-﻿# =============================================================================
+# =============================================================================
 # NimRTC continuous integration
 #
 # Matrix (1.0.0):
@@ -2469,6 +2469,70 @@ jobs:
             }
           done
           cmake --build build/leaf --target nimrtc_video_capture nimrtc_video_sink nimrtc_rd_input_inject -j 2
+
+      # Hardware codec backends (QSV) are OPTIONAL leaf adapters too, and
+      # the same silent-skip rule applied to them: with NIMRTC_PLUGINS_QSV
+      # off (the default) the SDK-specific sources are never compiled on
+      # any platform, so they can drift away from the codec seam for
+      # months without a single red check.
+      #
+      # The step installs the SDK, configures with the option ON and then
+      # *requires* the configure log to report it as found -- a backend
+      # that is silently skipped is exactly the failure mode this gate
+      # exists to close, so "not found" after a successful install is an
+      # error, not a pass.  Only when the package cannot be installed at
+      # all does the gate report and skip, because "the SDK is not on this
+      # runner image" is not a code defect.
+      #
+      # VA-API is deliberately not gated here yet: `vaapi_encoder.cpp`
+      # does not compile on `main` (it still targets the superseded
+      # `VideoCodecResult` seam), so enabling it would make this step red
+      # for a reason unrelated to the change under test.  It joins this
+      # step together with the VA-API port.
+      #
+      # The QSV half also builds `test_qsv_live`.  Compiling the backend
+      # source is not enough: the live test is the only consumer of the
+      # *public seam* (`IVideoEncoder` / `IVideoDecoder`) that the QSV
+      # adapter implements, so it is what catches an override that no
+      # longer matches the interface -- a drift the source alone survives.
+      # The test SKIPs without an Intel iGPU (a hosted runner has none),
+      # so this proves compile + link + registry, not silicon; the
+      # hardware assertion belongs to `hardware.yml`.
+      - name: HW backend compile gate (QSV)
+        run: |
+          set -u
+          sudo apt-get install -y libvpl-dev libvpl2 || {
+            echo "::warning::libvpl-dev unavailable; the QSV gate is skipped"
+            exit 0
+          }
+          log=build/hw-configure.log
+          cmake -S . -B build/hw -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DNIMRTC_BUILD_TESTS=OFF \
+            -DNIMRTC_BUILD_EXAMPLES=OFF \
+            -DNIMRTC_VENDORED_WEBRTC_APM=OFF \
+            -DNIMRTC_INSTALL=OFF \
+            -DNIMRTC_PLUGINS_QSV=ON > "$log" 2>&1 || { tail -50 "$log"; exit 1; }
+          grep -E '^--   Intel QSV' "$log" || true
+          if ! grep -q 'Intel QSV (libvpl): found' "$log"; then
+            echo "::error::libvpl-dev is installed but QSV was not detected -- the backend would silently rot"
+            exit 1
+          fi
+          cmake --build build/hw --target nimrtc_h264 -j 2
+
+          # The QSV live test, in its own short-lived tree: the gate above
+          # is configured with tests OFF on purpose (it builds a whole
+          # module), and only this one target is needed here.
+          qlog=build/qsv-test-configure.log
+          cmake -S . -B build/qsv-test -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DNIMRTC_BUILD_TESTS=ON \
+            -DNIMRTC_BUILD_EXAMPLES=OFF \
+            -DNIMRTC_VENDORED_WEBRTC_APM=OFF \
+            -DNIMRTC_INSTALL=OFF \
+            -DNIMRTC_PLUGINS_QSV=ON > "$qlog" 2>&1 || { tail -50 "$qlog"; exit 1; }
+          cmake --build build/qsv-test --target test_qsv_live -j 2
+          ctest --test-dir build/qsv-test -R QsvLive --output-on-failure
 
       - name: Upload build directory on failure
         if: failure()

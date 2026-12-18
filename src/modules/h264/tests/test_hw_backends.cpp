@@ -419,6 +419,101 @@ TEST(HelperNV12, BasicConversion) {
 }
 
 // ---------------------------------------------------------------------------
+// Helper functions — length-prefixed → Annex B conversion
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/** Build a length-prefixed access unit out of NAL units.
+ *  @p first_byte of each entry is the NAL header, so the type bits are
+ *  exactly what the helper inspects. */
+std::vector<std::uint8_t> make_length_prefixed(
+    std::initializer_list<std::vector<std::uint8_t>> nalus) {
+    std::vector<std::uint8_t> out;
+    for (const auto& nalu : nalus) {
+        const auto len = static_cast<std::uint32_t>(nalu.size());
+        // The helper reads the prefix little-endian, which is what oneVPL
+        // writes -- not the big-endian order of the RTP payload format.
+        out.push_back(static_cast<std::uint8_t>(len & 0xFF));
+        out.push_back(static_cast<std::uint8_t>((len >> 8) & 0xFF));
+        out.push_back(static_cast<std::uint8_t>((len >> 16) & 0xFF));
+        out.push_back(static_cast<std::uint8_t>((len >> 24) & 0xFF));
+        out.insert(out.end(), nalu.begin(), nalu.end());
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST(HelperAnnexB, ConvertsEveryNaluAndReportsParameterSets) {
+    const std::vector<std::uint8_t> sps = {0x67, 0x42, 0x00, 0x1F};
+    const std::vector<std::uint8_t> pps = {0x68, 0xCE, 0x3C, 0x80};
+    const std::vector<std::uint8_t> idr = {0x65, 0x88, 0x84, 0x00};
+    const auto in = make_length_prefixed({sps, pps, idr});
+
+    std::vector<std::uint8_t> out;
+    bool saw_param_sets = false;
+    bool saw_idr        = false;
+    h264::hw_backend::length_prefixed_to_annex_b(in.data(), in.size(), out,
+                                               saw_param_sets, saw_idr);
+
+    EXPECT_TRUE(saw_param_sets);
+    EXPECT_TRUE(saw_idr);
+    // Every 4-byte length prefix becomes a 4-byte start code, so the size is
+    // unchanged; only the prefix bytes differ.
+    EXPECT_EQ(out.size(), in.size());
+    const std::vector<std::uint8_t> expected = {
+        0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1F,
+        0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80,
+        0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00};
+    EXPECT_EQ(out, expected);
+}
+
+TEST(HelperAnnexB, NonIdrSliceReportsNoIdr) {
+    // Type 1 (non-IDR slice) + type 6 (SEI): no parameter sets, no IDR.
+    const auto in = make_length_prefixed({{0x41, 0x9A, 0x00},
+                                         {0x06, 0x05, 0x01}});
+
+    std::vector<std::uint8_t> out;
+    bool saw_param_sets = true;
+    bool saw_idr        = true;
+    h264::hw_backend::length_prefixed_to_annex_b(in.data(), in.size(), out,
+                                               saw_param_sets, saw_idr);
+
+    EXPECT_FALSE(saw_param_sets);
+    EXPECT_FALSE(saw_idr);
+    EXPECT_EQ(out.size(), in.size());
+}
+
+TEST(HelperAnnexB, TruncatedPrefixStopsTheScan) {
+    // A prefix claiming 16 bytes when only 2 follow: the tail cannot be
+    // located, so it is dropped instead of being mis-parsed as a NALU.
+    std::vector<std::uint8_t> in = {16, 0, 0, 0, 0x65, 0x88};
+
+    std::vector<std::uint8_t> out;
+    bool saw_param_sets = false;
+    bool saw_idr        = false;
+    h264::hw_backend::length_prefixed_to_annex_b(in.data(), in.size(), out,
+                                               saw_param_sets, saw_idr);
+
+    EXPECT_TRUE(out.empty());
+    EXPECT_FALSE(saw_idr);
+}
+
+TEST(HelperAnnexB, ZeroLengthPrefixStopsTheScan) {
+    std::vector<std::uint8_t> in = {0, 0, 0, 0, 0x65, 0x88};
+
+    std::vector<std::uint8_t> out;
+    bool saw_param_sets = false;
+    bool saw_idr        = true;
+    h264::hw_backend::length_prefixed_to_annex_b(in.data(), in.size(), out,
+                                               saw_param_sets, saw_idr);
+
+    EXPECT_TRUE(out.empty());
+    EXPECT_FALSE(saw_idr);
+}
+
+// ---------------------------------------------------------------------------
 // HW backend factory + available() —verify symbols exist and don't crash
 // when the SDK is absent.  When NIMRTC_PLUGINS_*_ON is NOT defined, the
 // factory returns nullptr and available() returns false.

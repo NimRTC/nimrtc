@@ -161,3 +161,38 @@ if(COMMAND gtest_discover_tests)
         PROPERTIES TIMEOUT 30
         DISCOVERY_TIMEOUT 60)
 endif()
+
+# -----------------------------------------------------------------------------
+# test_qsv_live — the Intel Quick Sync path on real silicon.
+#
+# Only built when NIMRTC_PLUGINS_QSV=ON: the backend row (and the whole
+# qsv_encoder.cpp translation unit) does not exist otherwise.  The tests
+# SKIP on a host without a usable iGPU, so the target stays portable.
+# -----------------------------------------------------------------------------
+if(NIMRTC_PLUGINS_QSV)
+    add_executable(test_qsv_live test_qsv_live.cpp)
+
+    set_target_properties(test_qsv_live PROPERTIES
+        VS_LINK_LIBRARY_DEPENDENCIES TRUE)
+
+    nimrtc_apply_options(test_qsv_live LENIENT)
+
+    target_link_libraries(test_qsv_live PRIVATE
+        nimrtc::h264
+        nimrtc::video_frame
+        nimrtc::video_payload
+        nimrtc::core
+        nimrtc::plugins
+        GTest::gtest_main
+        GTest::gtest)
+
+    add_test(NAME modules_h264_tests_test_qsv_live
+             COMMAND test_qsv_live)
+    set_tests_properties(modules_h264_tests_test_qsv_live PROPERTIES TIMEOUT 120)
+
+    if(COMMAND gtest_discover_tests)
+        gtest_discover_tests(test_qsv_live
+            PROPERTIES TIMEOUT 120
+            DISCOVERY_TIMEOUT 10)
+    endif()
+endif()

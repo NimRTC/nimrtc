@@ -1,26 +1,48 @@
 /**
  * @file qsv_encoder.cpp
- * @brief Intel Quick Sync Video (QSV / libvpl / oneVPL) H.264 encoder + decoder plugin for NimRTC
+ * @brief Intel Quick Sync Video (QSV) H.264 encoder + decoder for NimRTC,
+ *        written against **oneVPL 2.x** (loader API) and the split codec
+ *        seam (`plugins::IVideoEncoder` / `plugins::IVideoDecoder`).
+ *
+ * History: the previous body of this file targeted MediaSDK 1.x
+ * (`MFXInit`, `mfxInfoMFX::Width/Height/TargetBitrate/Profile`,
+ * `MFXVideoENCODE_FrameEncode`) and the *superseded* plugin seam
+ * (`plugins::VideoCodecResult`), so it did not compile once the split
+ * seam landed. This rewrite keeps the exported contract that
+ * `hw_backends.cpp` expects --
+ *
+ *     bool qsv_h264_available() noexcept;
+ *     std::unique_ptr<plugins::IVideoEncoder> make_qsv_h264_encoder(cfg);
+ *     std::unique_ptr<plugins::IVideoDecoder> make_qsv_h264_decoder(cfg);
+ *
+ * -- and uses the oneVPL 2.x loader (`MFXLoad` / `MFXCreateSession`),
+ * system-memory NV12 surfaces, and `MFXVideoENCODE_EncodeFrameAsync`.
+ *
+ * Verified on Intel Iris Xe (TGL, i7-1165G7, driver 30.0.101.1960,
+ * oneVPL 2.7 "mfx-gen"): H.264 encode supported, HEVC supported with
+ * adjustments, AV1 encode unsupported (no AV1 encoder on TGL).
  */
 #include <nimrtc/h264/hw_backends.hpp>
 
 #if defined(NIMRTC_PLUGINS_QSV_ON)
 
-#include <vpl/mfxvideo.h>
-#include <vpl/mfxstructures.h>
 #include <vpl/mfxdispatcher.h>
+#include <vpl/mfxstructures.h>
+#include <vpl/mfxvideo.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
-#include <algorithm>
-#include <limits>
 
 #include <nimrtc/core/log.hpp>
-#include <nimrtc/h264/codec_plugin.hpp>
 #include <nimrtc/plugins/video_codec.hpp>
+#include <nimrtc/video_frame/frame.hpp>
+
 #include "hw_backend_base.hpp"
 
 namespace nimrtc {
@@ -28,691 +50,937 @@ namespace h264 {
 namespace qsv_backend {
 namespace {
 
-// The Annex-B start codes: the 4-byte forms and the 3-byte short form.
-// Only the long form is emitted today; the others document the byte
-// sequences the encoder must recognise when it later parses a
-// bitstream.  Keep them available without tripping
-// -Werror=unused-const-variable on Clang.
-[[maybe_unused]]
-constexpr uint32_t START_CODE[] = {0x01000000, 0x00010000, 0x00000100};
-constexpr uint8_t  START_CODE_LONG[] = {0x00, 0x00, 0x00, 0x01};
-[[maybe_unused]]
-constexpr uint8_t  START_CODE_SHORT[] = {0x00, 0x00, 0x01};
+using plugins::Status;
 
-inline uint32_t get_le32(const uint8_t* data) {
-    return static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
-           (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
+/** How long one driver sync may take before we call it a stall. */
+constexpr mfxU32 kSyncTimeoutMs = 2000;
+
+/** The staging bitstream capacity.  A 1080p IDR at a low bitrate is
+ *  well under 1 MiB; 4 MiB leaves head-room for a forced-IDR burst. */
+constexpr mfxU32 kBitstreamBytes = 4u << 20;
+
+inline mfxU16 align16(std::uint32_t v) noexcept {
+    return static_cast<mfxU16>((v + 15u) & ~15u);
 }
 
-void convert_i420_to_nv12(const uint8_t* i420_y, const uint8_t* i420_u, const uint8_t* i420_v,
-                           int width, int height, uint8_t* nv12_y, uint8_t* nv12_uv) {
-    const int y_size = width * height;
-    const int uv_size = y_size / 4;
-
-    std::memcpy(nv12_y, i420_y, static_cast<size_t>(y_size));
-
-    for (int i = 0; i < uv_size; ++i) {
-        nv12_uv[i * 2] = i420_u[i];
-        nv12_uv[i * 2 + 1] = i420_v[i];
+/** True if the buffer already carries an Annex-B start code. */
+bool has_start_code(const std::uint8_t* p, std::size_t n) noexcept {
+    for (std::size_t i = 0; i + 2 < n; ++i) {
+        if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1) return true;
     }
-}
-
-void convert_length_prefix_to_annex_b(const uint8_t* input, size_t input_len,
-                                      std::vector<uint8_t>& output) {
-    output.clear();
-    size_t offset = 0;
-
-    while (offset + 4 <= input_len) {
-        uint32_t nal_length = get_le32(input + offset);
-        offset += 4;
-
-        if (nal_length == 0 || offset + nal_length > input_len) {
-            break;
-        }
-
-        output.insert(output.end(), START_CODE_LONG, START_CODE_LONG + 4);
-        output.insert(output.end(), input + offset, input + offset + nal_length);
-        offset += nal_length;
-    }
-}
-
-mfxU16 get_pic_struct_from_frame(const plugins::VideoFrame& frame) {
-    if (frame.is_keyframe()) {
-        return MFX_PICSTRUCT_UNKNOWN;
-    }
-    return MFX_PICSTRUCT_UNKNOWN;
-}
-
-} // namespace
-
-class QsvEncoder : public plugins::IVideoCodec {
-public:
-    explicit QsvEncoder(const plugins::VideoCodecConfig& cfg)
-        : cfg_(cfg)
-        , session_(nullptr)
-        , opened_(false)
-        , frame_num_(0) {
-        NIMRTC_LOG_INFO("QsvEncoder: created with config width=" << cfg_.width
-                   << " height=" << cfg_.height << " bitrate=" << cfg_.bitrate_bps);
-    }
-
-    ~QsvEncoder() override {
-        close();
-    }
-
-    plugins::VideoCodecResult open() override {
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        if (opened_) {
-            NIMRTC_LOG_WARN("QsvEncoder: already opened");
-            return plugins::VideoCodecResult::kVideoCodecNoError;
-        }
-
-        mfxVersion ver = {1, 11};
-        mfxStatus st = MFXInit(MFX_IMPL_TYPE_HARDWARE, &ver, &session_);
-        if (st != MFX_ERR_NONE) {
-            st = MFXInit(MFX_IMPL_TYPE_ANY, &ver, &session_);
-        }
-        if (st != MFX_ERR_NONE) {
-            NIMRTC_LOG_ERROR("QsvEncoder: MFXInit failed, status=" << st);
-            session_ = nullptr;
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        std::memset(&params_, 0, sizeof(params_));
-        params_.IOPattern = MFX_IOPATTERN_IN_SYSTEM_MEMORY;
-
-        params_.mfx.CodecId = MFX_CODEC_AVC;
-        params_.mfx.TargetUsage = MFX_TARGETUSAGE_BALANCED;
-
-        params_.mfx.RateControlMethod = MFX_RATECONTROL_CBR;
-        params_.mfx.TargetBitrate = static_cast<mfxU32>(cfg_.bitrate_bps);
-
-        params_.mfx.FrameInfo.FrameRateExtN = cfg_.framerate > 0 ? cfg_.framerate : 30;
-        params_.mfx.FrameInfo.FrameRateExtD = 1;
-
-        params_.mfx.GopPicSize = cfg_.keyframe_interval > 0 ? cfg_.keyframe_interval : 300;
-        params_.mfx.GopRefDist = 1;
-        params_.mfx.NumSlice = 1;
-
-        params_.mfx.Profile = MFX_PROFILE_AVC_BASELINE;
-        params_.mfx.Level = MFX_LEVEL_UNKNOWN;
-
-        params_.mfx.Width = cfg_.width;
-        params_.mfx.Height = cfg_.height;
-        params_.mfx.FrameInfo.CropW = cfg_.width;
-        params_.mfx.FrameInfo.CropH = cfg_.height;
-        params_.mfx.FrameInfo.FourCC = MFX_FOURCC_NV12;
-        params_.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
-
-        params_.mfx.BufferSizeInKB = 2000;
-
-        mfxVideoParam in_params = params_;
-        mfxVideoParam out_params = {};
-
-        st = MFXVideoENCODE_Query(session_, &in_params, &out_params);
-        if (st != MFX_ERR_NONE && st != MFX_WRN_INCOMPATIBLE_VIDEO_PARAM) {
-            NIMRTC_LOG_WARN("QsvEncoder: MFXVideoENCODE_Query returned " << st
-                       << ", trying anyway");
-        }
-        if (st == MFX_ERR_NONE || st == MFX_WRN_INCOMPATIBLE_VIDEO_PARAM) {
-            params_ = out_params;
-        }
-
-        st = MFXVideoENCODE_Init(session_, &params_);
-        if (st != MFX_ERR_NONE) {
-            NIMRTC_LOG_ERROR("QsvEncoder: MFXVideoENCODE_Init failed, status=" << st);
-            MFXClose(session_);
-            session_ = nullptr;
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        mfxFrameAllocRequest alloc_request = {};
-        st = MFXVideoENCODE_QueryIOSurf(session_, &params_, &alloc_request);
-        if (st != MFX_ERR_NONE) {
-            NIMRTC_LOG_WARN("QsvEncoder: MFXVideoENCODE_QueryIOSurf failed: " << st);
-            num_surfaces_ = 4;
-        } else {
-            num_surfaces_ = static_cast<int>(alloc_request.NumFrameSuggested);
-            if (num_surfaces_ < 4) {
-                num_surfaces_ = 4;
-            }
-        }
-
-        NIMRTC_LOG_INFO("QsvEncoder: allocated " << num_surfaces_ << " surfaces");
-
-        input_surfaces_.resize(num_surfaces_ + 2);
-        for (int i = 0; i < static_cast<int>(input_surfaces_.size()); ++i) {
-            std::memset(&input_surfaces_[i], 0, sizeof(mfxFrameSurface1));
-            input_surfaces_[i].Info = params_.mfx.FrameInfo;
-            input_surfaces_[i].Data.MemId = nullptr;
-        }
-
-        mfxU16 width16 = static_cast<mfxU16>((cfg_.width + 15) & ~15);
-        mfxU16 height16 = static_cast<mfxU16>((cfg_.height + 15) & ~15);
-        nv12_buffer_.resize(static_cast<size_t>(width16) * height16 * 3 / 2);
-
-        for (int i = 0; i < static_cast<int>(input_surfaces_.size()); ++i) {
-            input_surfaces_[i].Data.Y = nv12_buffer_.data();
-            input_surfaces_[i].Data.U = nv12_buffer_.data() + width16 * height16;
-            input_surfaces_[i].Data.V = input_surfaces_[i].Data.U + 1;
-            input_surfaces_[i].Data.PitchY = width16;
-            input_surfaces_[i].Data.PitchUV = width16;
-            input_surfaces_[i].Data.MemId = reinterpret_cast<mfxHDL>(
-                const_cast<mfxFrameSurface1*>(&input_surfaces_[i]));
-        }
-
-        mfxVideoParam enc_params_check = {};
-        st = MFXVideoENCODE_GetVideoParam(session_, &enc_params_check);
-        if (st == MFX_ERR_NONE) {
-            NIMRTC_LOG_INFO("QsvEncoder: actual FrameRate="
-                       << enc_params_check.mfx.FrameInfo.FrameRateExtN << "/"
-                       << enc_params_check.mfx.FrameInfo.FrameRateExtD
-                       << " Width=" << enc_params_check.mfx.Width
-                       << " Height=" << enc_params_check.mfx.Height);
-        }
-
-        opened_ = true;
-        NIMRTC_LOG_INFO("QsvEncoder: opened successfully");
-        return plugins::VideoCodecResult::kVideoCodecNoError;
-    }
-
-    plugins::VideoCodecResult encode(const plugins::VideoFrame& in_frame,
-                                     std::vector<uint8_t>& out_encoded) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        if (!opened_) {
-            NIMRTC_LOG_ERROR("QsvEncoder: not opened");
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        mfxFrameSurface1* surface = nullptr;
-        for (auto& surf : input_surfaces_) {
-            mfxSyncPoint sync = nullptr;
-            if (surf.Data.Locked == 0) {
-                surface = &surf;
-                break;
-            }
-        }
-
-        if (!surface) {
-            NIMRTC_LOG_WARN("QsvEncoder: no free surface, dropping frame");
-            stats_.num_dropped_frames++;
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        const uint8_t* frame_data = in_frame.cpu_buffer();
-        if (!frame_data) {
-            NIMRTC_LOG_ERROR("QsvEncoder: no CPU buffer in frame");
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        int width = cfg_.width;
-        int height = cfg_.height;
-
-        const uint8_t* y_plane = frame_data;
-        const uint8_t* u_plane = y_plane + width * height;
-        const uint8_t* v_plane = u_plane + (width * height / 4);
-
-        mfxU16 width16 = static_cast<mfxU16>((width + 15) & ~15);
-        mfxU16 height16 = static_cast<mfxU16>((height + 15) & ~15);
-        uint8_t* surf_y = surface->Data.Y;
-        uint8_t* surf_uv = surface->Data.U;
-
-        for (int row = 0; row < height; ++row) {
-            std::memcpy(surf_y + row * width16, y_plane + row * width, static_cast<size_t>(width));
-        }
-
-        for (int row = 0; row < height / 2; ++row) {
-            for (int col = 0; col < width / 2; ++col) {
-                surf_uv[row * width16 + col * 2] = u_plane[row * (width / 2) + col];
-                surf_uv[row * width16 + col * 2 + 1] = v_plane[row * (width / 2) + col];
-            }
-        }
-
-        surface->Data.TimeStamp = in_frame.timestamp_ns() / 100;
-        surface->Data.FrameType = in_frame.is_keyframe() ? MFX_FRAMETYPE_I | MFX_FRAMETYPE_IDR
-                                                         : MFX_FRAMETYPE_P;
-
-        mfxEncodeCtrl enc_ctrl = {};
-        enc_ctrl.FrameType = surface->Data.FrameType;
-
-        mfxBitstream bitstream = {};
-        std::vector<uint8_t> temp_bitstream(1024 * 1024);
-        bitstream.MaxLength = static_cast<mfxU32>(temp_bitstream.size());
-        bitstream.Data = temp_bitstream.data();
-        bitstream.DataLength = 0;
-        bitstream.DataOffset = 0;
-
-        mfxSyncPoint sync_point = nullptr;
-        mfxStatus st = MFX_ERR_NONE;
-
-        for (int retry = 0; retry < 10; ++retry) {
-            st = MFXVideoENCODE_FrameEncode(session_, &enc_ctrl, surface, &sync_point,
-                                            &bitstream, MFX_POLL_BLOCKING);
-
-            if (st == MFX_WRN_DEVICE_BUSY) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                continue;
-            }
-            break;
-        }
-
-        if (st != MFX_ERR_NONE && st != MFX_ERR_MORE_DATA && st != MFX_WRN_VIDEO_PARAM_CHANGED) {
-            NIMRTC_LOG_ERROR("QsvEncoder: MFXVideoENCODE_FrameEncode failed, status=" << st);
-            stats_.num_encode_errors++;
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        if (bitstream.DataLength > 4) {
-            std::vector<uint8_t> annex_b;
-            convert_length_prefix_to_annex_b(bitstream.Data, bitstream.DataLength, annex_b);
-
-            if (!annex_b.empty()) {
-                out_encoded.insert(out_encoded.end(), annex_b.begin(), annex_b.end());
-                frame_num_++;
-                stats_.num_encoded_frames++;
-                stats_.total_bytes_encoded += out_encoded.size();
-                NIMRTC_LOG_DEBUG("QsvEncoder: encoded frame " << frame_num_
-                             << " size=" << out_encoded.size()
-                             << " is_keyframe=" << in_frame.is_keyframe());
-                return plugins::VideoCodecResult::kVideoCodecNoError;
-            }
-        }
-
-        return plugins::VideoCodecResult::kVideoCodecNoError;
-    }
-
-    plugins::VideoCodecResult close() override {
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        if (!opened_) {
-            return plugins::VideoCodecResult::kVideoCodecNoError;
-        }
-
-        if (session_) {
-            MFXVideoENCODE_Close(session_);
-            MFXClose(session_);
-            session_ = nullptr;
-        }
-
-        input_surfaces_.clear();
-        opened_ = false;
-        NIMRTC_LOG_INFO("QsvEncoder: closed");
-        return plugins::VideoCodecResult::kVideoCodecNoError;
-    }
-
-    plugins::VideoCodecStats get_stats() const override {
-        return stats_;
-    }
-
-    void reset_stats() override {
-        stats_ = plugins::VideoCodecStats{};
-    }
-
-    std::string get_implementation_name() const override {
-        return "QsvEncoder";
-    }
-
-private:
-    plugins::VideoCodecConfig cfg_;
-    mfxSession session_;
-    mfxVideoParam params_;
-    std::vector<mfxFrameSurface1> input_surfaces_;
-    std::vector<uint8_t> nv12_buffer_;
-    std::mutex mutex_;
-    plugins::VideoCodecStats stats_;
-    bool opened_;
-    int frame_num_;
-    int num_surfaces_;
-};
-
-class QsvDecoder : public plugins::IVideoCodec {
-public:
-    explicit QsvDecoder(const plugins::VideoCodecConfig& cfg)
-        : cfg_(cfg)
-        , session_(nullptr)
-        , opened_(false) {
-        NIMRTC_LOG_INFO("QsvDecoder: created with config width=" << cfg_.width
-                   << " height=" << cfg_.height);
-    }
-
-    ~QsvDecoder() override {
-        close();
-    }
-
-    plugins::VideoCodecResult open() override {
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        if (opened_) {
-            NIMRTC_LOG_WARN("QsvDecoder: already opened");
-            return plugins::VideoCodecResult::kVideoCodecNoError;
-        }
-
-        mfxVersion ver = {1, 11};
-        mfxStatus st = MFXInit(MFX_IMPL_TYPE_HARDWARE, &ver, &session_);
-        if (st != MFX_ERR_NONE) {
-            st = MFXInit(MFX_IMPL_TYPE_ANY, &ver, &session_);
-        }
-        if (st != MFX_ERR_NONE) {
-            NIMRTC_LOG_ERROR("QsvDecoder: MFXInit failed, status=" << st);
-            session_ = nullptr;
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        std::memset(&params_, 0, sizeof(params_));
-        params_.IOPattern = MFX_IOPATTERN_IN_SYSTEM_MEMORY;
-
-        params_.mfx.CodecId = MFX_CODEC_AVC;
-        params_.mfx.Width = cfg_.width > 0 ? cfg_.width : 1920;
-        params_.mfx.Height = cfg_.height > 0 ? cfg_.height : 1080;
-
-        params_.mfx.FrameInfo.FourCC = MFX_FOURCC_NV12;
-        params_.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
-
-        mfxVideoParam in_params = params_;
-        mfxVideoParam out_params = {};
-
-        st = MFXVideoDECODE_Query(session_, &in_params, &out_params);
-        if (st != MFX_ERR_NONE && st != MFX_WRN_INCOMPATIBLE_VIDEO_PARAM) {
-            NIMRTC_LOG_WARN("QsvDecoder: MFXVideoDECODE_Query returned " << st);
-        }
-        if (st == MFX_ERR_NONE || st == MFX_WRN_INCOMPATIBLE_VIDEO_PARAM) {
-            params_ = out_params;
-        }
-
-        st = MFXVideoDECODE_Init(session_, &params_);
-        if (st != MFX_ERR_NONE) {
-            NIMRTC_LOG_ERROR("QsvDecoder: MFXVideoDECODE_Init failed, status=" << st);
-            MFXClose(session_);
-            session_ = nullptr;
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        mfxFrameAllocRequest alloc_request = {};
-        st = MFXVideoDECODE_QueryIOSurf(session_, &params_, &alloc_request);
-        if (st != MFX_ERR_NONE) {
-            NIMRTC_LOG_WARN("QsvDecoder: MFXVideoDECODE_QueryIOSurf failed: " << st);
-            num_surfaces_ = 4;
-        } else {
-            num_surfaces_ = static_cast<int>(alloc_request.NumFrameSuggested);
-            if (num_surfaces_ < 4) {
-                num_surfaces_ = 4;
-            }
-        }
-
-        output_surfaces_.resize(num_surfaces_ + 2);
-        for (auto& surf : output_surfaces_) {
-            std::memset(&surf, 0, sizeof(mfxFrameSurface1));
-            surf.Info = params_.mfx.FrameInfo;
-        }
-
-        mfxU16 width16 = static_cast<mfxU16>((params_.mfx.Width + 15) & ~15);
-        mfxU16 height16 = static_cast<mfxU16>((params_.mfx.Height + 15) & ~15);
-        decoded_buffer_.resize(static_cast<size_t>(width16) * height16 * 3 / 2);
-
-        for (size_t i = 0; i < output_surfaces_.size(); ++i) {
-            output_surfaces_[i].Data.Y = decoded_buffer_.data();
-            output_surfaces_[i].Data.U = decoded_buffer_.data() + width16 * height16;
-            output_surfaces_[i].Data.V = output_surfaces_[i].Data.U + 1;
-            output_surfaces_[i].Data.PitchY = width16;
-            output_surfaces_[i].Data.PitchUV = width16;
-        }
-
-        pending_bs_.MaxLength = 1024 * 1024;
-        pending_bs_.Data = new uint8_t[pending_bs_.MaxLength];
-        pending_bs_->DataLength = 0;
-
-        opened_ = true;
-        NIMRTC_LOG_INFO("QsvDecoder: opened successfully with " << num_surfaces_ << " surfaces");
-        return plugins::VideoCodecResult::kVideoCodecNoError;
-    }
-
-    plugins::VideoCodecResult decode(const std::vector<uint8_t>& in_encoded,
-                                     plugins::VideoFrame& out_frame) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        if (!opened_) {
-            NIMRTC_LOG_ERROR("QsvDecoder: not opened");
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        if (in_encoded.empty()) {
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        mfxBitstream bitstream = {};
-        std::vector<uint8_t> temp_bs(in_encoded.begin(), in_encoded.end());
-        bitstream.Data = temp_bs.data();
-        bitstream.DataLength = static_cast<mfxU32>(temp_bs.size());
-        bitstream.DataOffset = 0;
-        bitstream.MaxLength = bitstream.DataLength;
-
-        mfxFrameSurface1* decoded_surface = nullptr;
-        mfxStatus st = MFX_ERR_NONE;
-
-        for (int retry = 0; retry < 10; ++retry) {
-            st = MFXVideoDECODE_DecodeFrame(session_, &bitstream, nullptr, &decoded_surface);
-
-            if (st == MFX_WRN_DEVICE_BUSY) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                continue;
-            }
-            if (st == MFX_WRN_VIDEO_PARAM_CHANGED || st == MFX_ERR_MORE_SURFACE) {
-                continue;
-            }
-            break;
-        }
-
-        if (st != MFX_ERR_NONE && st != MFX_WRN_VIDEO_PARAM_CHANGED &&
-            st != MFX_ERR_MORE_SURFACE && st != MFX_ERR_MORE_DATA) {
-            NIMRTC_LOG_ERROR("QsvDecoder: MFXVideoDECODE_DecodeFrame failed, status=" << st);
-            stats_.num_decode_errors++;
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        if (!decoded_surface) {
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        if (bitstream.DataLength == 0 && bitstream.MaxLength == 0) {
-            stats_.num_decoded_frames++;
-            return plugins::VideoCodecResult::kVideoCodecNoError;
-        }
-
-        mfxFrameSurface1* work_surface = decoded_surface;
-
-        mfxU16 width = work_surface->Info.CropW;
-        mfxU16 height = work_surface->Info.CropH;
-        mfxU16 pitch_y = work_surface->Data.PitchY;
-
-        size_t frame_size = static_cast<size_t>(width) * height * 3 / 2;
-        std::vector<uint8_t> i420_frame(frame_size);
-
-        uint8_t* y_out = i420_frame.data();
-        uint8_t* u_out = y_out + width * height;
-        uint8_t* v_out = u_out + (width * height / 4);
-
-        uint8_t* src_y = work_surface->Data.Y;
-        uint8_t* src_uv = work_surface->Data.U;
-
-        for (mfxU16 row = 0; row < height; ++row) {
-            std::memcpy(y_out + row * width, src_y + row * pitch_y, width);
-        }
-
-        mfxU16 pitch_uv = work_surface->Data.PitchUV;
-        for (mfxU16 row = 0; row < height / 2; ++row) {
-            for (mfxU16 col = 0; col < width / 2; ++col) {
-                u_out[row * (width / 2) + col] = src_uv[row * pitch_uv + col * 2];
-                v_out[row * (width / 2) + col] = src_uv[row * pitch_uv + col * 2 + 1];
-            }
-        }
-
-        if (!out_frame.set_buffer(i420_frame.data(), i420_frame.size(), true)) {
-            NIMRTC_LOG_ERROR("QsvDecoder: failed to set frame buffer");
-            return plugins::VideoCodecResult::kVideoCodecError;
-        }
-
-        out_frame.set_timestamp_ns(work_surface->Data.TimeStamp * 100);
-        out_frame.set_width(width);
-        out_frame.set_height(height);
-        out_frame.set_format(plugins::VideoFrameFormat::kVideoFrameFormatI420);
-
-        bool is_keyframe = false;
-        mfxU16 frame_type = work_surface->Info.FrameType;
-        if (frame_type & (MFX_FRAMETYPE_I | MFX_FRAMETYPE_IDR)) {
-            is_keyframe = true;
-        }
-        out_frame.set_is_keyframe(is_keyframe);
-
-        stats_.num_decoded_frames++;
-        stats_.total_bytes_decoded += in_encoded.size();
-
-        NIMRTC_LOG_DEBUG("QsvDecoder: decoded frame size=" << in_encoded.size()
-                      << " is_keyframe=" << is_keyframe);
-
-        return plugins::VideoCodecResult::kVideoCodecNoError;
-    }
-
-    plugins::VideoCodecResult close() override {
-        std::lock_guard<std::mutex> lock(mutex_);
-
-        if (!opened_) {
-            return plugins::VideoCodecResult::kVideoCodecNoError;
-        }
-
-        if (session_) {
-            MFXVideoDECODE_Close(session_);
-            MFXClose(session_);
-            session_ = nullptr;
-        }
-
-        output_surfaces_.clear();
-        decoded_buffer_.clear();
-        if (pending_bs_.Data) {
-            delete[] pending_bs_.Data;
-            pending_bs_.Data = nullptr;
-        }
-
-        opened_ = false;
-        NIMRTC_LOG_INFO("QsvDecoder: closed");
-        return plugins::VideoCodecResult::kVideoCodecNoError;
-    }
-
-    plugins::VideoCodecStats get_stats() const override {
-        return stats_;
-    }
-
-    void reset_stats() override {
-        stats_ = plugins::VideoCodecStats{};
-    }
-
-    std::string get_implementation_name() const override {
-        return "QsvDecoder";
-    }
-
-private:
-    plugins::VideoCodecConfig cfg_;
-    mfxSession session_;
-    mfxVideoParam params_;
-    std::vector<mfxFrameSurface1> output_surfaces_;
-    std::vector<uint8_t> decoded_buffer_;
-    mfxBitstream pending_bs_{};
-    std::mutex mutex_;
-    plugins::VideoCodecStats stats_;
-    bool opened_;
-    int num_surfaces_;
-};
-
-bool qsv_h264_available() noexcept {
-    mfxSession test_session = nullptr;
-    mfxVersion ver = {1, 11};
-
-    mfxStatus st = MFXInit(MFX_IMPL_TYPE_HARDWARE, &ver, &test_session);
-    if (st != MFX_ERR_NONE) {
-        st = MFXInit(MFX_IMPL_TYPE_ANY, &ver, &test_session);
-    }
-
-    if (st != MFX_ERR_NONE) {
-        NIMRTC_LOG_INFO("QSV H.264: not available (MFXInit failed: " << st << ")");
-        return false;
-    }
-
-    mfxVideoParam params = {};
-    params.mfx.CodecId = MFX_CODEC_AVC;
-    params.mfx.TargetUsage = MFX_TARGETUSAGE_BALANCED;
-    params.mfx.Width = 640;
-    params.mfx.Height = 480;
-    params.mfx.FrameInfo.FourCC = MFX_FOURCC_NV12;
-    params.mfx.FrameInfo.CropW = 640;
-    params.mfx.FrameInfo.CropH = 480;
-    params.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
-    params.mfx.RateControlMethod = MFX_RATECONTROL_CBR;
-    params.mfx.TargetBitrate = 500000;
-    params.mfx.FrameInfo.FrameRateExtN = 30;
-    params.mfx.FrameInfo.FrameRateExtD = 1;
-    params.mfx.GopPicSize = 30;
-    params.mfx.GopRefDist = 1;
-    params.mfx.Profile = MFX_PROFILE_AVC_BASELINE;
-    params.IOPattern = MFX_IOPATTERN_IN_SYSTEM_MEMORY;
-
-    mfxVideoParam out_params = {};
-    st = MFXVideoENCODE_Query(test_session, &params, &out_params);
-
-    MFXClose(test_session);
-
-    if (st == MFX_ERR_NONE || st == MFX_WRN_INCOMPATIBLE_VIDEO_PARAM) {
-        NIMRTC_LOG_INFO("QSV H.264: available");
-        return true;
-    }
-
-    NIMRTC_LOG_INFO("QSV H.264: not available (MFXVideoENCODE_Query failed: " << st << ")");
     return false;
 }
 
-std::unique_ptr<plugins::IVideoEncoder> make_qsv_h264_encoder(const plugins::VideoCodecConfig& cfg) {
-    return std::make_unique<QsvEncoder>(cfg);
+/** True if an Annex-B buffer contains a NAL unit of the given type. */
+bool contains_nal_type(const std::uint8_t* p, std::size_t n,
+                       std::uint8_t type) noexcept {
+    for (std::size_t i = 0; i + 3 < n; ++i) {
+        if (p[i] != 0 || p[i + 1] != 0) continue;
+        std::size_t hdr = 0;
+        if (p[i + 2] == 1) {
+            hdr = i + 3;
+        } else if (p[i + 2] == 0 && i + 4 < n && p[i + 3] == 1) {
+            hdr = i + 4;
+        } else {
+            continue;
+        }
+        if (hdr < n && (p[hdr] & 0x1Fu) == type) return true;
+    }
+    return false;
 }
 
-std::unique_ptr<plugins::IVideoDecoder> make_qsv_h264_decoder(const plugins::VideoCodecConfig& cfg) {
-    return std::make_unique<QsvDecoder>(cfg);
+/**
+ * @brief One oneVPL session, owned by RAII.
+ *
+ * `MFXLoad` enumerates the implementations the loader can reach (on
+ * Windows: the driver's `mfx-gen`, plus any legacy `mfxhw64` entries).
+ * We prefer a 2.x implementation because the modern loader API
+ * (`MFXCreateSession`) is what this file speaks; a 1.x entry is kept
+ * only as a fallback.
+ */
+class VplSession {
+public:
+    VplSession() = default;
+    ~VplSession() { close(); }
+    VplSession(const VplSession&) = delete;
+    VplSession& operator=(const VplSession&) = delete;
+
+    bool open() noexcept {
+        loader_ = MFXLoad();
+        if (!loader_) {
+            NIMRTC_LOG_INFO("qsv: MFXLoad failed (no oneVPL loader reachable)");
+            return false;
+        }
+
+        if (mfxConfig cfg = MFXCreateConfig(loader_)) {
+            mfxVariant v{};
+            v.Type = MFX_VARIANT_TYPE_U32;
+            v.Data.U32 = MFX_IMPL_TYPE_HARDWARE;
+            (void)MFXSetConfigFilterProperty(
+                cfg, reinterpret_cast<const mfxU8*>("mfxImplDescription.Impl"), v);
+        }
+
+        mfxSession fallback = nullptr;
+        mfxVersion fallback_ver{};
+        for (mfxU32 i = 0; i < 8; ++i) {
+            mfxSession s = nullptr;
+            if (MFXCreateSession(loader_, i, &s) != MFX_ERR_NONE || !s) break;
+            mfxVersion ver{};
+            MFXQueryVersion(s, &ver);
+            if (ver.Major >= 2) {
+                session_ = s;
+                ver_ = ver;
+                return true;
+            }
+            if (!fallback) {
+                fallback = s;
+                fallback_ver = ver;
+            } else {
+                MFXClose(s);
+            }
+        }
+        if (fallback) {
+            session_ = fallback;
+            ver_ = fallback_ver;
+            NIMRTC_LOG_INFO("qsv: using legacy 1.x implementation (api "
+                            << ver_.Major << "." << ver_.Minor << ")");
+            return true;
+        }
+        NIMRTC_LOG_INFO("qsv: no hardware session could be created");
+        return false;
+    }
+
+    void close() noexcept {
+        if (session_) {
+            MFXClose(session_);
+            session_ = nullptr;
+        }
+        if (loader_) {
+            MFXUnload(loader_);
+            loader_ = nullptr;
+        }
+    }
+
+    mfxSession get() const noexcept { return session_; }
+    const mfxVersion& version() const noexcept { return ver_; }
+
+private:
+    mfxLoader  loader_  = nullptr;
+    mfxSession session_ = nullptr;
+    mfxVersion ver_{};
+};
+
+/** The encoder's driver-side frame pool, plus the staging pixels. */
+struct SurfacePool {
+    std::vector<mfxFrameSurface1> surfaces;
+    std::vector<std::vector<std::uint8_t>> pixels;
+
+    void allocate(mfxU32 count, const mfxFrameInfo& info, mfxU16 pitch) noexcept {
+        surfaces.resize(count);
+        pixels.resize(count);
+        const std::size_t bytes =
+            static_cast<std::size_t>(pitch) * info.Height * 3u / 2u;
+        for (std::size_t i = 0; i < count; ++i) {
+            std::memset(&surfaces[i], 0, sizeof(mfxFrameSurface1));
+            pixels[i].assign(bytes, 0);
+            surfaces[i].Info = info;
+            surfaces[i].Data.Y = pixels[i].data();
+            surfaces[i].Data.U = pixels[i].data() + static_cast<std::size_t>(pitch) * info.Height;
+            surfaces[i].Data.V = surfaces[i].Data.U + 1;
+            surfaces[i].Data.Pitch = pitch;
+            surfaces[i].Data.MemId = nullptr;  // system memory: no MemId
+        }
+    }
+
+    mfxFrameSurface1* find_free() noexcept {
+        for (auto& s : surfaces) {
+            if (s.Data.Locked == 0) return &s;
+        }
+        return nullptr;
+    }
+
+    /**
+     * @brief Round-robin variant of find_free().
+     *
+     * `MFX_ERR_MORE_SURFACE` means "hand me a *different* buffer"; always
+     * returning the first free one makes the call spin forever, because the
+     * driver never accepts the same surface twice in a row.
+     */
+    mfxFrameSurface1* find_free_rotating(std::size_t& cursor) noexcept {
+        const std::size_t n = surfaces.size();
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::size_t idx = (cursor + k) % n;
+            if (surfaces[idx].Data.Locked == 0) {
+                cursor = idx + 1;
+                return &surfaces[idx];
+            }
+        }
+        return nullptr;
+    }
+
+    void clear() noexcept {
+        surfaces.clear();
+        pixels.clear();
+    }
+};
+
+/** De-interleave an NV12 staging rectangle into the I420 planes of a
+ *  freshly allocated `VideoFrameBuffer`. */
+void nv12_to_i420(const std::uint8_t* y_src, const std::uint8_t* uv_src,
+                  std::uint32_t pitch, std::uint32_t w, std::uint32_t h,
+                  video_frame::VideoFrameBuffer& dst,
+                  std::uint32_t sy, std::uint32_t su) noexcept {
+    std::uint8_t* y_dst = dst.plane(0);
+    std::uint8_t* u_dst = dst.plane(1);
+    std::uint8_t* v_dst = dst.plane(2);
+    if (!y_dst || !u_dst || !v_dst) return;
+
+    for (std::uint32_t row = 0; row < h; ++row) {
+        std::memcpy(y_dst + static_cast<std::size_t>(row) * sy,
+                    y_src + static_cast<std::size_t>(row) * pitch, w);
+    }
+    const std::uint32_t cw = w / 2;
+    for (std::uint32_t row = 0; row < h / 2; ++row) {
+        const std::uint8_t* src = uv_src + static_cast<std::size_t>(row) * pitch;
+        std::uint8_t* u = u_dst + static_cast<std::size_t>(row) * su;
+        std::uint8_t* v = v_dst + static_cast<std::size_t>(row) * su;
+        for (std::uint32_t col = 0; col < cw; ++col) {
+            u[col] = src[col * 2 + 0];
+            v[col] = src[col * 2 + 1];
+        }
+    }
 }
 
-} // namespace qsv_backend
+/** Stage one I420 `VideoFrame` into an NV12 driver surface, stride-aware. */
+bool stage_i420_to_nv12(const plugins::VideoFrame& raw, mfxFrameSurface1& surf,
+                        mfxU16 pitch, mfxU16 w, mfxU16 h) noexcept {
+    auto vbuf = raw.cpu_buffer();
+    if (!vbuf) return false;
+    if (vbuf->format() != plugins::VideoPixelFormat::kI420) return false;
+
+    const std::uint8_t* y_in = vbuf->plane(0);
+    const std::uint8_t* u_in = vbuf->plane(1);
+    const std::uint8_t* v_in = vbuf->plane(2);
+    if (!y_in || !u_in || !v_in) return false;
+
+    const auto& layout = vbuf->layout();
+    const std::uint32_t sy = layout.strides[0];
+    const std::uint32_t su = layout.strides[1];
+
+    std::uint8_t* y_dst = surf.Data.Y;
+    std::uint8_t* uv_dst = surf.Data.U;
+
+    for (std::uint16_t row = 0; row < h; ++row) {
+        std::memcpy(y_dst + static_cast<std::size_t>(row) * pitch,
+                    y_in + static_cast<std::size_t>(row) * sy, w);
+    }
+    for (std::uint16_t row = 0; row < h / 2; ++row) {
+        std::uint8_t* uv_row = uv_dst + static_cast<std::size_t>(row) * pitch;
+        const std::uint8_t* u_row = u_in + static_cast<std::size_t>(row) * su;
+        const std::uint8_t* v_row = v_in + static_cast<std::size_t>(row) * su;
+        for (std::uint16_t col = 0; col < w / 2; ++col) {
+            uv_row[col * 2 + 0] = u_row[col];
+            uv_row[col * 2 + 1] = v_row[col];
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Test the hardware: is there a QSV H.264 *encoder* on this host?
+// ---------------------------------------------------------------------------
+
+static bool qsv_probe_encode() noexcept {
+    VplSession s;
+    if (!s.open()) return false;
+
+    mfxVideoParam par{};
+    par.IOPattern                  = MFX_IOPATTERN_IN_SYSTEM_MEMORY;
+    par.mfx.CodecId                = MFX_CODEC_AVC;
+    par.mfx.TargetUsage            = MFX_TARGETUSAGE_BALANCED;
+    par.mfx.RateControlMethod      = MFX_RATECONTROL_CBR;
+    par.mfx.TargetKbps             = 1000;
+    par.mfx.GopPicSize             = 30;
+    par.mfx.GopRefDist             = 1;
+    par.mfx.NumRefFrame            = 1;
+    par.mfx.FrameInfo.FourCC       = MFX_FOURCC_NV12;
+    par.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
+    par.mfx.FrameInfo.PicStruct    = MFX_PICSTRUCT_PROGRESSIVE;
+    par.mfx.FrameInfo.Width        = 640;
+    par.mfx.FrameInfo.Height       = 480;
+    par.mfx.FrameInfo.CropW        = 640;
+    par.mfx.FrameInfo.CropH        = 480;
+    par.mfx.FrameInfo.FrameRateExtN = 30;
+    par.mfx.FrameInfo.FrameRateExtD = 1;
+
+    mfxStatus st = MFXVideoENCODE_Query(s.get(), &par, &par);
+    return st == MFX_ERR_NONE || st == MFX_WRN_INCOMPATIBLE_VIDEO_PARAM;
+}
+
+// ---------------------------------------------------------------------------
+// Encoder
+// ---------------------------------------------------------------------------
+
+class QsvEncoder final : public plugins::IVideoEncoder {
+public:
+    explicit QsvEncoder(plugins::VideoCodecConfig cfg) : cfg_(cfg) {}
+    ~QsvEncoder() override { close(); }
+
+    const char* name() const noexcept override { return "NimRTC-QSV-H264"; }
+
+    Status open() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (opened_) return plugins::kOk;
+
+        const std::uint32_t w = cfg_.width > 0 ? cfg_.width : 1280u;
+        const std::uint32_t h = cfg_.height > 0 ? cfg_.height : 720u;
+        if ((w & 1u) || (h & 1u)) {
+            NIMRTC_LOG_ERROR("qsv: odd frame size " << w << "x" << h);
+            return plugins::kErrInvalidParam;
+        }
+        if (!session_.open()) {
+            return plugins::kErrUnsupported;
+        }
+        NIMRTC_LOG_INFO("qsv: session api "
+                        << session_.version().Major << "."
+                        << session_.version().Minor
+                        << " for " << w << "x" << h);
+
+        mfxVideoParam par{};
+        par.IOPattern                  = MFX_IOPATTERN_IN_SYSTEM_MEMORY;
+        par.mfx.CodecId                = MFX_CODEC_AVC;
+        par.mfx.TargetUsage            = MFX_TARGETUSAGE_BALANCED;
+        par.mfx.RateControlMethod      = MFX_RATECONTROL_CBR;
+        par.mfx.TargetKbps             = static_cast<mfxU32>(
+            cfg_.bitrate_bps ? cfg_.bitrate_bps / 1000u : 2000u);
+        par.mfx.GopPicSize             = static_cast<mfxU16>(
+            cfg_.keyframe_interval ? cfg_.keyframe_interval : 60u);
+        par.mfx.GopRefDist             = 1;
+        par.mfx.NumRefFrame            = 1;
+        par.mfx.CodecProfile           = MFX_PROFILE_AVC_MAIN;
+        par.mfx.FrameInfo.FourCC       = MFX_FOURCC_NV12;
+        par.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
+        par.mfx.FrameInfo.PicStruct    = MFX_PICSTRUCT_PROGRESSIVE;
+        par.mfx.FrameInfo.Width        = align16(w);
+        par.mfx.FrameInfo.Height       = align16(h);
+        par.mfx.FrameInfo.CropW        = static_cast<mfxU16>(w);
+        par.mfx.FrameInfo.CropH        = static_cast<mfxU16>(h);
+        par.mfx.FrameInfo.FrameRateExtN = static_cast<mfxU32>(
+            cfg_.fps ? cfg_.fps : 30u);
+        par.mfx.FrameInfo.FrameRateExtD = 1;
+
+        mfxStatus st = MFXVideoENCODE_Query(session_.get(), &par, &par);
+        if (st != MFX_ERR_NONE && st != MFX_WRN_INCOMPATIBLE_VIDEO_PARAM) {
+            NIMRTC_LOG_WARN("qsv: encode query returned " << st);
+        }
+        st = MFXVideoENCODE_Init(session_.get(), &par);
+        if (st != MFX_ERR_NONE) {
+            NIMRTC_LOG_ERROR("qsv: MFXVideoENCODE_Init failed (status=" << st << ")");
+            session_.close();
+            return plugins::kErrHardwareError;
+        }
+        params_ = par;
+
+        // ---- surface pool -------------------------------------------------
+        mfxFrameAllocRequest req{};
+        st = MFXVideoENCODE_QueryIOSurf(session_.get(), &params_, &req);
+        mfxU32 count = 6;
+        if (st == MFX_ERR_NONE && req.NumFrameSuggested > 0) {
+            count = std::max<mfxU32>(req.NumFrameSuggested + 2u, 6u);
+        }
+        pitch_ = align16(std::max<mfxU32>(w, params_.mfx.FrameInfo.Width));
+        pool_.allocate(count, params_.mfx.FrameInfo, pitch_);
+
+        // ---- SPS / PPS: QSV emits *no* parameter sets inline ---------------
+        //
+        // The AVC encoder writes the slice payload only; the parameter
+        // sets have to be fetched once from the session and prepended to
+        // every IDR.  Without this the stream is undecodable by a peer
+        // that joined mid-session.
+        mfxExtCodingOptionSPSPPS spspps{};
+        spspps.Header.BufferId    = MFX_EXTBUFF_CODING_OPTION_SPSPPS;
+        spspps.Header.BufferSz    = static_cast<mfxU32>(sizeof(spspps));
+        std::vector<std::uint8_t> sps_buf(256), pps_buf(256);
+        spspps.SPSBuffer    = sps_buf.data();
+        spspps.SPSBufSize   = static_cast<mfxU16>(sps_buf.size());
+        spspps.PPSBuffer    = pps_buf.data();
+        spspps.PPSBufSize   = static_cast<mfxU16>(pps_buf.size());
+
+        mfxExtBuffer* ext[] = {&spspps.Header};
+        mfxVideoParam gp = params_;
+        gp.ExtParam    = ext;
+        gp.NumExtParam = 1;
+        st = MFXVideoENCODE_GetVideoParam(session_.get(), &gp);
+        if (st == MFX_ERR_NONE) {
+            sps_.assign(sps_buf.data(), sps_buf.data() + spspps.SPSBufSize);
+            pps_.assign(pps_buf.data(), pps_buf.data() + spspps.PPSBufSize);
+            NIMRTC_LOG_INFO("qsv: fetched SPS (" << sps_.size()
+                            << " B) / PPS (" << pps_.size() << " B)");
+        } else {
+            NIMRTC_LOG_WARN("qsv: GetVideoParam (SPS/PPS) returned " << st);
+        }
+
+        bs_buf_.assign(kBitstreamBytes, 0);
+        std::memset(&bs_, 0, sizeof(bs_));
+        bs_.Data       = bs_buf_.data();
+        bs_.MaxLength  = static_cast<mfxU32>(bs_buf_.size());
+
+        opened_    = true;
+        frame_idx_ = 0;
+        stats_     = {};
+        return plugins::kOk;
+    }
+
+    void close() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!opened_) return;
+        (void)MFXVideoENCODE_Close(session_.get());
+        session_.close();
+        pool_.clear();
+        sps_.clear();
+        pps_.clear();
+        opened_ = false;
+    }
+
+    plugins::VideoCodecKind kind() const noexcept override {
+        return plugins::VideoCodecKind::kH264;
+    }
+    std::string_view codec_name() const noexcept override { return "h264"; }
+    std::string_view backend_id() const noexcept override { return "qsv"; }
+    bool is_hardware_accelerated() const noexcept override { return true; }
+
+    Status encode(const plugins::VideoFrame& raw, std::uint8_t* output,
+                  std::size_t output_capacity,
+                  plugins::EncodedVideoFrame& encoded_out) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!opened_) return plugins::kErrClosed;
+        if (!output || output_capacity == 0) return plugins::kErrInvalidParam;
+
+        mfxU16 w = params_.mfx.FrameInfo.CropW;
+        mfxU16 h = params_.mfx.FrameInfo.CropH;
+        if (raw.width() > w || raw.height() > h) {
+            stats_.encode_errors++;
+            NIMRTC_LOG_ERROR("qsv: frame " << raw.width() << "x" << raw.height()
+                            << " larger than session " << w << "x" << h);
+            return plugins::kErrInvalidParam;
+        }
+
+        mfxFrameSurface1* surf = pool_.find_free();
+        if (!surf) {
+            stats_.frames_skipped++;
+            return plugins::kErrNotReady;
+        }
+        if (!stage_i420_to_nv12(raw, *surf, pitch_, w, h)) {
+            stats_.encode_errors++;
+            NIMRTC_LOG_ERROR("qsv: unsupported input frame (I420 required)");
+            return plugins::kErrInvalidParam;
+        }
+
+        const bool want_idr = force_keyframe_next_ || frame_idx_ == 0;
+        surf->Data.TimeStamp = static_cast<mfxU64>(raw.info.capture_ts_us);
+
+        // oneVPL carries the per-picture type on the *control* buffer
+        // (`mfxEncodeCtrl::FrameType`), not on the surface.  Only an explicit
+        // IDR request is forwarded; for regular pictures the control buffer is
+        // left out entirely so the driver picks the GOP-consistent type --
+        // forcing MFX_FRAMETYPE_P here makes the AVC encoder reject the call
+        // with MFX_ERR_INVALID_VIDEO_PARAM (-15).
+        mfxEncodeCtrl ctrl{};
+        mfxEncodeCtrl* ctrl_ptr = nullptr;
+        if (want_idr) {
+            ctrl.FrameType = static_cast<mfxU16>(MFX_FRAMETYPE_I |
+                                                  MFX_FRAMETYPE_IDR |
+                                                  MFX_FRAMETYPE_REF);
+            ctrl_ptr = &ctrl;
+        }
+
+        bs_.DataOffset = 0;
+        bs_.DataLength = 0;
+
+        const auto t0 = std::chrono::steady_clock::now();
+        mfxSyncPoint sync = nullptr;
+        mfxStatus st = MFX_ERR_NONE;
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            st = MFXVideoENCODE_EncodeFrameAsync(session_.get(), ctrl_ptr, surf,
+                                                 &bs_, &sync);
+            if (st == MFX_WRN_DEVICE_BUSY) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            if (st == MFX_ERR_MORE_SURFACE) {
+                surf = pool_.find_free();
+                if (!surf) break;
+                continue;
+            }
+            break;
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        const std::uint64_t latency_us =
+            static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0)
+                    .count());
+
+        if (st == MFX_ERR_MORE_DATA) {
+            // The encoder has the picture in its pipeline but has not
+            // produced a packet yet: normal flow control, not a failure
+            // (this is exactly what `kErrTryAgain` exists for).
+            // The picture (with any IDR request attached) is already in
+            // the pipeline, so the flag has done its job.
+            frame_idx_++;
+            force_keyframe_next_ = false;
+            return plugins::kErrNotReady;
+        }
+        if (st < MFX_ERR_NONE) {
+            stats_.encode_errors++;
+            NIMRTC_LOG_ERROR("qsv: EncodeFrameAsync failed (status=" << st
+                            << ") frame=" << frame_idx_
+                            << " surf=" << surf->Info.Width << "x"
+                            << surf->Info.Height << " crop="
+                            << surf->Info.CropW << "x" << surf->Info.CropH
+                            << " pitch=" << surf->Data.Pitch
+                            << " fourcc=" << surf->Info.FourCC
+                            << " locked=" << surf->Data.Locked
+                            << " ctrlt=" << ctrl.FrameType
+                            << " ipattern=" << params_.IOPattern);
+            return plugins::kErrHardwareError;
+        }
+        if (!sync) {
+            frame_idx_++;
+            return plugins::kErrNotReady;
+        }
+
+        mfxStatus ss = MFXVideoCORE_SyncOperation(session_.get(), sync,
+                                                  kSyncTimeoutMs);
+        if (ss < MFX_ERR_NONE) {
+            stats_.encode_errors++;
+            NIMRTC_LOG_ERROR("qsv: SyncOperation failed (status=" << ss << ")");
+            return plugins::kErrHardwareError;
+        }
+
+        // ---- assemble Annex B: [SPS][PPS][slice] on an IDR ----------------
+        //
+        // The bitstream returned by a given call may belong to an *earlier*
+        // submitted picture (oneVPL pipelines by one frame with
+        // `GopRefDist=1`), so the packet type must be derived from the
+        // payload itself -- a NAL unit of type 5 -- rather than from the
+        // per-call `want_idr` flag.
+        const std::uint8_t* payload = bs_.Data + bs_.DataOffset;
+        const std::size_t payload_len = static_cast<std::size_t>(bs_.DataLength);
+
+        std::vector<std::uint8_t> slice;
+        bool saw_param_sets = false;
+        bool payload_is_idr = false;
+        if (has_start_code(payload, payload_len)) {
+            // Already Annex B: a driver doing the conversion for us.
+            slice.assign(payload, payload + payload_len);
+            payload_is_idr = contains_nal_type(payload, payload_len, 5u);
+        } else {
+            hw_backend::length_prefixed_to_annex_b(payload, payload_len, slice,
+                                                  saw_param_sets, payload_is_idr);
+        }
+        (void)saw_param_sets;
+
+        std::vector<std::uint8_t> au;
+        au.reserve(slice.size() + sps_.size() + pps_.size() + 16);
+
+        auto append = [&au](const std::uint8_t* p, std::size_t n) {
+            static const std::uint8_t sc[4] = {0, 0, 0, 1};
+            if (!p || n == 0) return;
+            if (!has_start_code(p, n)) {
+                au.insert(au.end(), sc, sc + 4);
+            }
+            au.insert(au.end(), p, p + n);
+        };
+
+        const bool is_key = payload_is_idr;
+        if (payload_is_idr) {
+            // QSV never inlines parameter sets; every IDR must carry them so
+            // a peer joining mid-session can configure its decoder.
+            append(sps_.data(), sps_.size());
+            append(pps_.data(), pps_.size());
+        }
+        append(slice.data(), slice.size());
+
+        if (au.empty()) {
+            frame_idx_++;
+            stats_.frames_skipped++;
+            return plugins::kOk;
+        }
+        if (au.size() > output_capacity) {
+            NIMRTC_LOG_WARN("qsv: access unit " << au.size()
+                            << " B exceeds output buffer " << output_capacity
+                            << " B -- truncating");
+        }
+        const std::size_t n = std::min(au.size(), output_capacity);
+        std::memcpy(output, au.data(), n);
+
+        encoded_out.codec        = video_frame::CodecKind::kH264;
+        encoded_out.nalu_format  = plugins::NaluFormat::kAnnexBStartCode;
+        encoded_out.payload      = core::ByteSpan{output, n};
+        encoded_out.is_keyframe  = is_key;
+        encoded_out.payload_type = cfg_.payload_type;
+        encoded_out.info.capture_ts_us =
+            bs_.TimeStamp ? static_cast<std::int64_t>(bs_.TimeStamp)
+                          : raw.info.capture_ts_us;
+        encoded_out.info.frame_seq     = raw.info.frame_seq;
+        encoded_out.info.rtp_timestamp = raw.info.rtp_timestamp;
+
+        stats_.frames_encoded++;
+        stats_.bytes_encoded += n;
+        stats_.frames_encoded_staged++;
+        stats_.bytes_copied += static_cast<std::uint64_t>(w) * h * 3u / 2u;
+        if (is_key) stats_.keyframes_encoded++;
+        stats_.encode_latency_us_total += latency_us;
+        if (latency_us > stats_.encode_latency_us_max) {
+            stats_.encode_latency_us_max = latency_us;
+        }
+
+        frame_idx_++;
+        force_keyframe_next_ = false;
+        return plugins::kOk;
+    }
+
+    Status force_keyframe() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        force_keyframe_next_ = true;
+        return plugins::kOk;
+    }
+
+    plugins::VideoCodecStats stats() const noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return stats_;
+    }
+
+private:
+    plugins::VideoCodecConfig cfg_;
+    VplSession                session_;
+    mfxVideoParam             params_{};
+    SurfacePool               pool_;
+    mfxU16                    pitch_ = 0;
+    std::vector<std::uint8_t> bs_buf_;
+    mfxBitstream              bs_{};
+    std::vector<std::uint8_t> sps_;
+    std::vector<std::uint8_t> pps_;
+    mutable std::mutex        mutex_;
+    plugins::VideoCodecStats  stats_{};
+    bool                      opened_ = false;
+    bool                      force_keyframe_next_ = false;
+    std::uint64_t             frame_idx_ = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Decoder
+// ---------------------------------------------------------------------------
+
+class QsvDecoder final : public plugins::IVideoDecoder {
+public:
+    explicit QsvDecoder(plugins::VideoCodecConfig cfg) : cfg_(cfg) {}
+    ~QsvDecoder() override { close(); }
+
+    const char* name() const noexcept override { return "NimRTC-QSV-H264-Dec"; }
+
+    Status open() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (opened_) return plugins::kOk;
+        if (!session_.open()) return plugins::kErrUnsupported;
+
+        mfxVideoParam par{};
+        par.IOPattern                  = MFX_IOPATTERN_OUT_SYSTEM_MEMORY;
+        par.mfx.CodecId                = MFX_CODEC_AVC;
+        // mfx-gen refuses to initialise an AVC decoder without a resolution,
+        // so the frame size is seeded from the stream config, but the pixel
+        // layout is left to the SPS: pre-setting FourCC here makes the driver
+        // answer the first DecodeFrameAsync with
+        // MFX_WRN_VIDEO_PARAM_CHANGED (status 3) instead of a frame.
+        par.mfx.FrameInfo.Width        = align16(cfg_.width ? cfg_.width : 1280u);
+        par.mfx.FrameInfo.Height       = align16(cfg_.height ? cfg_.height : 720u);
+        // mfx-gen rejects an AVC decoder initialise without an output FourCC
+        // (Query answers MFX_ERR_UNSUPPORTED), so NV12 / 4:2:0 has to be given
+        // up front.
+        par.mfx.FrameInfo.FourCC       = MFX_FOURCC_NV12;
+        par.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
+        par.mfx.FrameInfo.PicStruct    = MFX_PICSTRUCT_PROGRESSIVE;
+        par.mfx.FrameInfo.FrameRateExtN = static_cast<mfxU32>(cfg_.fps ? cfg_.fps : 30u);
+        par.mfx.FrameInfo.FrameRateExtD = 1;
+
+        mfxStatus st = MFXVideoDECODE_Query(session_.get(), &par, &par);
+        if (st != MFX_ERR_NONE && st != MFX_WRN_INCOMPATIBLE_VIDEO_PARAM) {
+            NIMRTC_LOG_WARN("qsv: decode query returned " << st);
+        }
+        st = MFXVideoDECODE_Init(session_.get(), &par);
+        if (st != MFX_ERR_NONE) {
+            NIMRTC_LOG_ERROR("qsv: MFXVideoDECODE_Init failed (status=" << st << ")");
+            session_.close();
+            return plugins::kErrHardwareError;
+        }
+
+        // The decoder allocates nothing itself (system-memory I/O), so the
+        // pool is sized from what QueryIOSurf asks for and laid out from the
+        // working parameters the decoder reports back.
+        mfxFrameAllocRequest req{};
+        st = MFXVideoDECODE_QueryIOSurf(session_.get(), &par, &req);
+        mfxU32 count = 8;
+        mfxFrameInfo pool_info = par.mfx.FrameInfo;
+        if (st == MFX_ERR_NONE) {
+            if (req.NumFrameSuggested > 0) {
+                count = std::max<mfxU32>(req.NumFrameSuggested + 2u, 8u);
+            }
+            if (req.Info.Width != 0 && req.Info.Height != 0) {
+                pool_info = req.Info;
+            }
+        }
+        if (pool_info.Width == 0 || pool_info.Height == 0) {
+            pool_info.Width  = align16(cfg_.width ? cfg_.width : 1280u);
+            pool_info.Height = align16(cfg_.height ? cfg_.height : 720u);
+        }
+        pool_info.FourCC       = MFX_FOURCC_NV12;
+        pool_info.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
+        pool_info.PicStruct    = MFX_PICSTRUCT_PROGRESSIVE;
+        pitch_ = align16(pool_info.Width);
+        pool_.allocate(count, pool_info, pitch_);
+        params_ = par;
+
+        opened_ = true;
+        stats_  = {};
+        return plugins::kOk;
+    }
+
+    void close() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!opened_) return;
+        (void)MFXVideoDECODE_Close(session_.get());
+        session_.close();
+        pool_.clear();
+        opened_ = false;
+    }
+
+    plugins::VideoCodecKind kind() const noexcept override {
+        return plugins::VideoCodecKind::kH264;
+    }
+    std::string_view codec_name() const noexcept override { return "h264"; }
+    std::string_view backend_id() const noexcept override { return "qsv"; }
+    bool is_hardware_accelerated() const noexcept override { return true; }
+
+    Status decode(const plugins::EncodedVideoFrame& encoded,
+                  plugins::VideoFrame& raw_out,
+                  std::uint8_t* const* output_buffers) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!opened_) return plugins::kErrClosed;
+        if (encoded.payload.empty()) return plugins::kErrInvalidParam;
+
+        // The driver consumes the bitstream in place and advances
+        // DataOffset; a private copy keeps the caller's memory untouched.
+        std::vector<std::uint8_t> bs_copy(encoded.payload.data(),
+                                          encoded.payload.data() +
+                                          encoded.payload.size());
+        mfxBitstream bs{};
+        bs.Data       = bs_copy.data();
+        bs.DataLength = static_cast<mfxU32>(bs_copy.size());
+        bs.MaxLength  = bs.DataLength;
+        bs.DataOffset = 0;
+
+        mfxFrameSurface1* work = nullptr;
+        mfxFrameSurface1* out  = nullptr;
+        mfxSyncPoint sync = nullptr;
+        mfxStatus st = MFX_ERR_NONE;
+        // The decoder buffers a picture and only emits it once it sees the
+        // *next* submission, so a single access unit needs one draining pass
+        // with a null bitstream (`DecodeFrameAsync(..., nullptr, ...)`).
+        bool draining = false;
+
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            work = work ? work : pool_.find_free_rotating(cursor_);
+            if (!work) break;
+            st = MFXVideoDECODE_DecodeFrameAsync(
+                session_.get(), draining ? nullptr : &bs, work, &out, &sync);
+            if (st == MFX_WRN_DEVICE_BUSY) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                work = nullptr;
+                continue;
+            }
+            if (st == MFX_ERR_MORE_SURFACE) {
+                // The driver wants a *different* buffer; the one we passed is
+                // rejected, so rotate instead of handing back the same surface.
+                work = nullptr;
+                continue;
+            }
+            if (st == MFX_ERR_MORE_DATA) {
+                if (draining) break;   // pipeline empty: nothing left to emit
+                draining = true;       // flush the picture just submitted
+                work = nullptr;
+                continue;
+            }
+            if (st == MFX_WRN_VIDEO_PARAM_CHANGED) {
+                // Benign: mfx-gen reports it right after parsing the SPS/PPS of
+                // a new access unit and returns the decoded picture on the very
+                // next call.  Re-initialising here (what the docs suggest for
+                // mid-stream switches) tears the pipeline down and makes every
+                // subsequent call return the same warning -- verified with
+                // E:\qsv-probe\probe_dec.exe on this host.
+                work = nullptr;
+                continue;
+            }
+            if (st > 0 && !out) {
+                // Warning without an output frame (e.g. MFX_WRN_VIDEO_PARAM_CHANGED
+                // on the first access unit): keep pumping and drain instead of
+                // bailing out.
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                draining = true;
+                work = nullptr;
+                continue;
+            }
+            break;
+        }
+
+        if (st < MFX_ERR_NONE && st != MFX_ERR_MORE_DATA) {
+            stats_.decode_errors++;
+            NIMRTC_LOG_ERROR("qsv: DecodeFrameAsync failed (status=" << st << ")");
+            return plugins::kErrHardwareError;
+        }
+        if (!sync || !out) {
+            // Prefix of the stream (needs more data) -- not an error for
+            // a caller feeding access units.
+            stats_.decode_errors++;
+            return plugins::kErrCorrupt;
+        }
+
+        mfxStatus ss = MFXVideoCORE_SyncOperation(session_.get(), sync,
+                                                  kSyncTimeoutMs);
+        if (ss < MFX_ERR_NONE) {
+            stats_.decode_errors++;
+            return plugins::kErrHardwareError;
+        }
+
+        const std::uint32_t w = out->Info.CropW ? out->Info.CropW : out->Info.Width;
+        const std::uint32_t h = out->Info.CropH ? out->Info.CropH : out->Info.Height;
+        if (w == 0 || h == 0) {
+            stats_.decode_errors++;
+            return plugins::kErrCorrupt;
+        }
+
+        // ---- publish the pixels -------------------------------------------
+        const auto layout = video_frame::compute_layout(
+            plugins::VideoPixelFormat::kI420, w, h);
+
+        std::shared_ptr<video_frame::VideoFrameBuffer> buf;
+        std::uint8_t* y_dst = nullptr;
+        std::uint8_t* u_dst = nullptr;
+        std::uint8_t* v_dst = nullptr;
+        const bool caller_supplied = output_buffers != nullptr;
+        if (caller_supplied) {
+            y_dst = output_buffers[0];
+            u_dst = output_buffers[1];
+            v_dst = output_buffers[2];
+        } else {
+            buf = std::make_shared<video_frame::VideoFrameBuffer>(layout);
+            if (!buf || !buf->data()) {
+                stats_.decode_errors++;
+                return plugins::kErrInternal;
+            }
+            y_dst = buf->plane(0);
+            u_dst = buf->plane(1);
+            v_dst = buf->plane(2);
+        }
+        if (!y_dst || !u_dst || !v_dst) {
+            stats_.decode_errors++;
+            return plugins::kErrInternal;
+        }
+
+        const std::uint32_t sy = layout.strides[0];
+        const std::uint32_t su = layout.strides[1];
+        const std::uint8_t* src_y  = out->Data.Y;
+        const std::uint8_t* src_uv = out->Data.U;
+        const std::uint32_t pitch_y  = out->Data.Pitch;
+        const std::uint32_t pitch_uv = out->Data.Pitch;
+
+        if (buf) {
+            // Decoder-owned pixels: de-interleave straight into the buffer.
+            nv12_to_i420(src_y, src_uv, pitch_y, w, h, *buf, sy, su);
+        } else {
+            // Caller-owned planes: honours the caller's strides.
+            for (std::uint32_t row = 0; row < h; ++row) {
+                std::memcpy(y_dst + static_cast<std::size_t>(row) * sy,
+                            src_y + static_cast<std::size_t>(row) * pitch_y, w);
+            }
+            for (std::uint32_t row = 0; row < h / 2; ++row) {
+                const std::uint8_t* s = src_uv + static_cast<std::size_t>(row) * pitch_uv;
+                std::uint8_t* u = u_dst + static_cast<std::size_t>(row) * su;
+                std::uint8_t* v = v_dst + static_cast<std::size_t>(row) * su;
+                for (std::uint32_t col = 0; col < w / 2; ++col) {
+                    u[col] = s[col * 2 + 0];
+                    v[col] = s[col * 2 + 1];
+                }
+            }
+        }
+
+        raw_out.info.capture_ts_us = encoded.info.capture_ts_us;
+        raw_out.info.frame_seq     = encoded.info.frame_seq;
+        raw_out.info.rtp_timestamp = encoded.info.rtp_timestamp;
+        if (buf) raw_out.buffer = std::move(buf);
+
+        out->Data.Locked = 0;
+        stats_.frames_decoded++;
+        stats_.bytes_decoded += encoded.payload.size();
+        return plugins::kOk;
+    }
+
+    plugins::VideoCodecStats stats() const noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return stats_;
+    }
+
+private:
+    plugins::VideoCodecConfig cfg_;
+    VplSession                session_;
+    mfxVideoParam             params_{};
+    SurfacePool               pool_;
+    mfxU16                    pitch_ = 0;
+    std::size_t               cursor_ = 0;   ///< round-robin surface cursor
+    mutable std::mutex        mutex_;
+    plugins::VideoCodecStats  stats_{};
+    bool                      opened_ = false;
+};
+
+// ---------------------------------------------------------------------------
+// The exported contract (hw_backends.cpp)
+// ---------------------------------------------------------------------------
+
+}  // namespace qsv_backend
 
 bool qsv_h264_available() noexcept {
-    return qsv_backend::qsv_h264_available();
+    static const bool available = qsv_backend::qsv_probe_encode();
+    return available;
 }
 
-std::unique_ptr<plugins::IVideoEncoder> make_qsv_h264_encoder(const plugins::VideoCodecConfig& cfg) {
-    return qsv_backend::make_qsv_h264_encoder(cfg);
+std::unique_ptr<plugins::IVideoEncoder> make_qsv_h264_encoder(
+    plugins::VideoCodecConfig cfg) {
+    return std::make_unique<qsv_backend::QsvEncoder>(std::move(cfg));
 }
 
-std::unique_ptr<plugins::IVideoDecoder> make_qsv_h264_decoder(const plugins::VideoCodecConfig& cfg) {
-    return qsv_backend::make_qsv_h264_decoder(cfg);
+std::unique_ptr<plugins::IVideoDecoder> make_qsv_h264_decoder(
+    plugins::VideoCodecConfig cfg) {
+    return std::make_unique<qsv_backend::QsvDecoder>(std::move(cfg));
 }
 
-} // namespace h264
-} // namespace nimrtc
+}  // namespace h264
+}  // namespace nimrtc
 
-#else
+#else  // !NIMRTC_PLUGINS_QSV_ON
 
 namespace nimrtc {
 namespace h264 {
 
-bool qsv_h264_available() noexcept {
-    return false;
-}
+bool qsv_h264_available() noexcept { return false; }
 
-std::unique_ptr<plugins::IVideoEncoder> make_qsv_h264_encoder(const plugins::VideoCodecConfig&) {
-    return nullptr;
-}
+std::unique_ptr<plugins::IVideoEncoder> make_qsv_h264_encoder(
+    plugins::VideoCodecConfig) { return nullptr; }
 
-std::unique_ptr<plugins::IVideoDecoder> make_qsv_h264_decoder(const plugins::VideoCodecConfig&) {
-    return nullptr;
-}
+std::unique_ptr<plugins::IVideoDecoder> make_qsv_h264_decoder(
+    plugins::VideoCodecConfig) { return nullptr; }
 
-} // namespace h264
-} // namespace nimrtc
+}  // namespace h264
+}  // namespace nimrtc
 
-#endif // NIMRTC_PLUGINS_QSV_ON
+#endif  // NIMRTC_PLUGINS_QSV_ON

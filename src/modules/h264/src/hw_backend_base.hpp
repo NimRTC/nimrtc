@@ -221,6 +221,71 @@ inline void nv12_to_i420(const std::uint8_t* nv12,
 }
 
 // ---------------------------------------------------------------------------
+// Length-prefixed -> Annex B conversion
+//
+// oneVPL hands back NAL units with a 4-byte length prefix; the wire format
+// wants Annex B start codes.  Every hardware backend that stages a oneVPL
+// (or equivalent) bitstream needs this, so it lives here rather than in one
+// backend's translation unit -- and it is pure, which makes it testable
+// without a GPU.
+// ---------------------------------------------------------------------------
+
+/** Read the 4-byte NAL length prefix oneVPL emits.
+ *
+ *  @note The byte order is the one the driver actually produces, which is
+ *  little-endian; it is *not* the big-endian order the RTP payload format
+ *  uses for its own length fields, so do not reuse this for RTP. */
+inline std::uint32_t read_le32(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) |
+           (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+/** Convert length-prefixed H.264 NAL units to Annex B.
+ *
+ *  @param in   length-prefixed access unit
+ *  @param n    its size in bytes
+ *  @param out  receives the Annex B stream (cleared first)
+ *  @param saw_param_sets  set when the unit carried an SPS or PPS
+ *  @param saw_idr         set when the unit carried an IDR slice
+ *
+ *  The two output flags are what makes a truthful `is_keyframe` verdict
+ *  possible: the driver's FrameType is a hint, the NAL types are the
+ *  bitstream itself.  A truncated or zero-length prefix stops the scan --
+ *  the bytes after it cannot be located, so they are dropped rather than
+ *  mis-parsed as a NAL unit.
+ */
+inline void length_prefixed_to_annex_b(const std::uint8_t* in, std::size_t n,
+                                       std::vector<std::uint8_t>& out,
+                                       bool& saw_param_sets,
+                                       bool& saw_idr) {
+    constexpr std::uint8_t kStartCode[4] = {0x00, 0x00, 0x00, 0x01};
+    constexpr std::uint8_t kNalSps = 7;
+    constexpr std::uint8_t kNalPps = 8;
+    constexpr std::uint8_t kNalIdr = 5;
+
+    out.clear();
+    saw_param_sets = false;
+    saw_idr        = false;
+
+    std::size_t offset = 0;
+    while (offset + 4 <= n) {
+        const std::uint32_t nal_len = read_le32(in + offset);
+        offset += 4;
+        if (nal_len == 0 || offset + nal_len > n) break;
+
+        const std::uint8_t nal_type = static_cast<std::uint8_t>(in[offset] & 0x1F);
+        if (nal_type == kNalSps || nal_type == kNalPps) saw_param_sets = true;
+        if (nal_type == kNalIdr) saw_idr = true;
+
+        out.insert(out.end(), kStartCode, kStartCode + 4);
+        out.insert(out.end(), in + offset, in + offset + nal_len);
+        offset += nal_len;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Common parameters —passed from IVideoCodec::config() into the backend's
 // session-open code. Kept as a POD so the SDK wrappers can stash it
 // without virtuals.

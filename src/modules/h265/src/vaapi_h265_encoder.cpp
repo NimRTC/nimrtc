@@ -84,30 +84,12 @@ int open_drm_node() noexcept {
     return fd;
 }
 
-/** A two-byte HEVC NAL unit header (forbidden=0, type, layer 0, tid 1). */
-void write_nal_header(std::vector<std::uint8_t>& out, std::uint8_t type) {
-    out.push_back(static_cast<std::uint8_t>((type & 0x3F) << 1));
-    out.push_back(0x01);
-}
-
 /** Append @p n bytes of @p data as one Annex B NAL unit. */
 void append_nal(std::vector<std::uint8_t>& out, const std::uint8_t* data,
                 std::size_t n) {
     static const std::uint8_t sc[4] = {0, 0, 0, 1};
     out.insert(out.end(), sc, sc + 4);
     out.insert(out.end(), data, data + n);
-}
-
-/** The type of the first NAL unit in @p p (Annex B), or 0xFF when the
- *  stream does not start with a start code. */
-std::uint8_t first_nal_type(const std::uint8_t* p, std::size_t n) noexcept {
-    if (n >= 5 && p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 1) {
-        return static_cast<std::uint8_t>((p[4] >> 1) & 0x3F);
-    }
-    if (n >= 4 && p[0] == 0 && p[1] == 0 && p[2] == 1) {
-        return static_cast<std::uint8_t>((p[3] >> 1) & 0x3F);
-    }
-    return 0xFF;
 }
 
 } // namespace

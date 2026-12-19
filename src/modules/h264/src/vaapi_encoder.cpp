@@ -63,7 +63,7 @@ struct VADynLib {
     void* handle = nullptr;
 
     // Function pointers
-    VAStatus (*vaGetDisplayDRM)(int) = nullptr;
+    VADisplay (*vaGetDisplayDRM)(int) = nullptr;
     VAStatus (*vaInitialize)(VADisplay, int*, int*) = nullptr;
     VAStatus (*vaTerminate)(VADisplay) = nullptr;
     VAStatus (*vaQueryConfigProfiles)(VADisplay, VAProfile*, int*) = nullptr;
@@ -71,13 +71,14 @@ struct VADynLib {
                                VAConfigAttrib*, int, VAConfigID*) = nullptr;
     VAStatus (*vaDestroyConfig)(VADisplay, VAConfigID) = nullptr;
     VAStatus (*vaCreateSurfaces)(VADisplay, unsigned int, unsigned int,
-                                 VAFormat, int, VASurfaceID*) = nullptr;
+                                 unsigned int, VASurfaceID*, unsigned int,
+                                 VASurfaceAttrib*, unsigned int) = nullptr;
     VAStatus (*vaDestroySurfaces)(VADisplay, VASurfaceID*, int) = nullptr;
     VAStatus (*vaCreateContext)(VADisplay, VAConfigID, int, int,
                                 int, VASurfaceID*, int, VAContextID*) = nullptr;
     VAStatus (*vaDestroyContext)(VADisplay, VAContextID) = nullptr;
     VAStatus (*vaBeginPicture)(VADisplay, VAContextID, VASurfaceID) = nullptr;
-    VAStatus (*vaRenderPicture)(VADisplay, VAContextID, VABuffer*, int) = nullptr;
+    VAStatus (*vaRenderPicture)(VADisplay, VAContextID, VABufferID*, int) = nullptr;
     VAStatus (*vaEndPicture)(VADisplay, VAContextID) = nullptr;
     VAStatus (*vaSyncSurface)(VADisplay, VASurfaceID) = nullptr;
     VAStatus (*vaMapBuffer)(VADisplay, VABufferID, void**) = nullptr;
@@ -171,6 +172,9 @@ public:
 
     plugins::VideoCodecStats stats() const noexcept;
 
+    /** Release every VA resource (the destructor and close() share it). */
+    void release();
+
 private:
     bool create_encode_surfaces(unsigned int width, unsigned int height,
                                 std::string& err);
@@ -185,13 +189,13 @@ private:
     VADisplay display_ = nullptr;
     int drm_fd_ = -1;
     VAConfigID config_id_ = VA_INVALID_ID;
-    VAContextID context_id_ = VA_INVALID_CONTEXT;
+    VAContextID context_id_ = VA_INVALID_ID;
     VASurfaceID input_surface_ = VA_INVALID_SURFACE;
     VASurfaceID coded_surface_ = VA_INVALID_SURFACE;
-    VABufferID seq_param_buf_ = VA_INVALID_BUFFER;
-    VABufferID pic_param_buf_ = VA_INVALID_BUFFER;
-    VABufferID slice_param_buf_ = VA_INVALID_BUFFER;
-    VABufferID coded_buf_ = VA_INVALID_BUFFER;
+    VABufferID seq_param_buf_ = VA_INVALID_ID;
+    VABufferID pic_param_buf_ = VA_INVALID_ID;
+    VABufferID slice_param_buf_ = VA_INVALID_ID;
+    VABufferID coded_buf_ = VA_INVALID_ID;
 
     // Cached parameter data for IDR frames
     std::vector<std::uint8_t> sps_;
@@ -208,23 +212,30 @@ private:
 // ---------------------------------------------------------------------------
 
 VaapiEncoder::~VaapiEncoder() {
+    release();
+}
+
+// Release every VA resource and return to the default state.  The
+// destructor and close() share it: assigning a fresh `VaapiEncoder{}` is
+// not possible -- the class holds a std::mutex, so it is not assignable.
+void VaapiEncoder::release() {
     std::lock_guard<std::mutex> lock(mutex_);
     if(!display_) return;
 
-    if(coded_buf_ != VA_INVALID_BUFFER) {
+    if(coded_buf_ != VA_INVALID_ID) {
         va_.vaDestroyBuffer(display_, coded_buf_);
     }
-    if(slice_param_buf_ != VA_INVALID_BUFFER) {
+    if(slice_param_buf_ != VA_INVALID_ID) {
         va_.vaDestroyBuffer(display_, slice_param_buf_);
     }
-    if(pic_param_buf_ != VA_INVALID_BUFFER) {
+    if(pic_param_buf_ != VA_INVALID_ID) {
         va_.vaDestroyBuffer(display_, pic_param_buf_);
     }
-    if(seq_param_buf_ != VA_INVALID_BUFFER) {
+    if(seq_param_buf_ != VA_INVALID_ID) {
         va_.vaDestroyBuffer(display_, seq_param_buf_);
     }
 
-    if(context_id_ != VA_INVALID_CONTEXT) {
+    if(context_id_ != VA_INVALID_ID) {
         va_.vaDestroyContext(display_, context_id_);
     }
     if(config_id_ != VA_INVALID_ID) {
@@ -243,6 +254,16 @@ VaapiEncoder::~VaapiEncoder() {
         close(drm_fd_);
     }
     display_ = nullptr;
+    drm_fd_ = -1;
+    config_id_ = VA_INVALID_ID;
+    context_id_ = VA_INVALID_ID;
+    input_surface_ = VA_INVALID_SURFACE;
+    coded_surface_ = VA_INVALID_SURFACE;
+    seq_param_buf_ = VA_INVALID_ID;
+    pic_param_buf_ = VA_INVALID_ID;
+    slice_param_buf_ = VA_INVALID_ID;
+    coded_buf_ = VA_INVALID_ID;
+    opened_ = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -267,9 +288,9 @@ bool VaapiEncoder::open(const hw_backend::SessionParams& params,
     }
 
     // Open DRM render node
-    drm_fd_ = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+    drm_fd_ = ::open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
     if(drm_fd_ < 0) {
-        drm_fd_ = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+        drm_fd_ = ::open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
     }
     if(drm_fd_ < 0) {
         err = "open(/dev/dri/renderD128) failed: " + std::string(strerror(errno));
@@ -296,7 +317,7 @@ bool VaapiEncoder::open(const hw_backend::SessionParams& params,
         return false;
     }
 
-    NIMRTC_LOG_INFO("vaapi: VA-API version {}.{} initialized", major, minor);
+    NIMRTC_LOG_INFO("vaapi: VA-API version " << major << "." << minor << " initialized");
 
     // Check H.264 profile support
     VAProfile profiles[16];
@@ -326,7 +347,7 @@ bool VaapiEncoder::open(const hw_backend::SessionParams& params,
         return false;
     }
 
-    NIMRTC_LOG_INFO("vaapi: using profile {}", selected_profile);
+    NIMRTC_LOG_INFO("vaapi: using profile " << selected_profile);
 
     // Create config
     s = va_.vaCreateConfig(display_, VAEntrypointEncSlice, selected_profile,
@@ -399,7 +420,8 @@ bool VaapiEncoder::open(const hw_backend::SessionParams& params,
     }
 
     opened_ = true;
-    NIMRTC_LOG_INFO("vaapi encoder: opened {}x{} @ {} fps", params_.width, params_.height, params_.fps);
+    NIMRTC_LOG_INFO("vaapi encoder: opened " << params_.width << "x" << params_.height
+                                             << " @ " << params_.fps << " fps");
     (void)cfg;
     return true;
 }
@@ -412,7 +434,7 @@ bool VaapiEncoder::create_encode_surfaces(unsigned int width, unsigned int heigh
                                           std::string& err) {
     VASurfaceID surfaces[2] = {VA_INVALID_SURFACE, VA_INVALID_SURFACE};
     VAStatus s = va_.vaCreateSurfaces(display_, VA_RT_FORMAT_YUV420,
-                                       width, height, surfaces, 2, nullptr);
+                                       width, height, surfaces, 2, nullptr, 0);
     if(s != VA_STATUS_SUCCESS) {
         err = "vaCreateSurfaces failed: " + std::string(va_.vaErrorStr(s));
         return false;
@@ -429,7 +451,7 @@ bool VaapiEncoder::create_encode_surfaces(unsigned int width, unsigned int heigh
 bool VaapiEncoder::fill_sps(unsigned int width, unsigned int height,
                              unsigned int fps, std::string& err) {
     VAEncSequenceParameterBufferH264* sps = nullptr;
-    VAStatus s = va_.vaMapBuffer(display_, seq_param_buf_, (void**)&sps);
+    VAStatus s = va_.vaMapBuffer(display_, seq_param_buf_, reinterpret_cast<void**>(&sps));
     if(s != VA_STATUS_SUCCESS || !sps) {
         err = "vaMapBuffer(seq) failed: " + std::string(va_.vaErrorStr(s));
         return false;
@@ -437,57 +459,48 @@ bool VaapiEncoder::fill_sps(unsigned int width, unsigned int height,
 
     std::memset(sps, 0, sizeof(*sps));
 
-    // Profile
-    sps->profile_idc = 66;  // Baseline profile
-
     // Level
     sps->level_idc = 31;    // Level 3.1
 
     // SPS ID
     sps->seq_parameter_set_id = 0;
 
-    // Chroma format (4:2:0)
-    sps->chroma_format_idc = 1;
-
-    // Picture dimensions
-    sps->pic_width_in_mbs_minus1 = (width + 15) / 16 - 1;
-    sps->pic_height_in_map_units_minus1 = (height + 15) / 16 - 1;
+    // Chroma format (4:2:0) and picture dimensions
+    sps->seq_fields.bits.chroma_format_idc = 1;
+    sps->picture_width_in_mbs = (width + 15) / 16;
+    sps->picture_height_in_mbs = (height + 15) / 16;
 
     // Frame mbs only
-    sps->frame_mbs_only_flag = 1;
-    sps->mb_adaptive_frame_field_flag = 0;
+    sps->seq_fields.bits.frame_mbs_only_flag = 1;
+    sps->seq_fields.bits.mb_adaptive_frame_field_flag = 0;
+
+    // POC / frame_num bookkeeping the driver reads back from the SPS.
+    sps->seq_fields.bits.log2_max_frame_num_minus4 = 4;
+    sps->seq_fields.bits.pic_order_cnt_type = 0;
+    sps->seq_fields.bits.log2_max_pic_order_cnt_lsb_minus4 = 4;
+    sps->max_num_ref_frames = 1;
 
     // Direct 8x8 inference
-    sps->direct_8x8_inference_flag = 0;
+    sps->seq_fields.bits.direct_8x8_inference_flag = 0;
 
     // No cropping
     sps->frame_cropping_flag = 0;
 
     // VUI parameters
     sps->vui_parameters_present_flag = 1;
-    sps->vui_seq_parameters.aspect_ratio_info_present_flag = 0;
-    sps->vui_seq_parameters.motion_vectors_over_pic_boundaries_flag = 1;
-    sps->vui_seq_parameters.log2_max_frame_num_minus4 = 4;
-    sps->vui_seq_parameters.pic_order_cnt_type = 0;
-    sps->vui_seq_parameters.log2_max_pic_order_cnt_lsb_minus4 = 4;
-    sps->vui_seq_parameters.num_reorder_frames = 0;
-    sps->vui_seq_parameters.max_num_ref_frames = 1;
+    sps->vui_fields.bits.aspect_ratio_info_present_flag = 0;
+    sps->vui_fields.bits.motion_vectors_over_pic_boundaries_flag = 1;
 
     // Timing info
-    sps->vui_seq_parameters.timing_info_present_flag = 1;
-    sps->vui_seq_parameters.num_units_in_tick = 1;
-    sps->vui_seq_parameters.time_scale = fps * 2;
-    sps->vui_seq_parameters.fixed_frame_rate_flag = 1;
+    sps->vui_fields.bits.timing_info_present_flag = 1;
+    sps->num_units_in_tick = 1;
+    sps->time_scale = fps * 2;
+    sps->vui_fields.bits.fixed_frame_rate_flag = 1;
 
     // Bitstream restrictions
-    sps->vui_seq_parameters.bitstream_restriction_flag = 1;
-    sps->vui_seq_parameters.motion_vectors_over_pic_boundaries_flag = 1;
-    sps->vui_seq_parameters.max_bytes_per_pic_denom = 0;
-    sps->vui_seq_parameters.max_bits_per_mb_denom = 0;
-    sps->vui_seq_parameters.log2_max_mv_length_horizontal = 9;
-    sps->vui_seq_parameters.log2_max_mv_length_vertical = 9;
-    sps->vui_seq_parameters.num_reorder_frames = 0;
-    sps->vui_seq_parameters.max_num_ref_frames = 1;
+    sps->vui_fields.bits.bitstream_restriction_flag = 1;
+    sps->vui_fields.bits.log2_max_mv_length_horizontal = 9;
+    sps->vui_fields.bits.log2_max_mv_length_vertical = 9;
 
     va_.vaUnmapBuffer(display_, seq_param_buf_);
     return true;
@@ -499,7 +512,7 @@ bool VaapiEncoder::fill_sps(unsigned int width, unsigned int height,
 
 bool VaapiEncoder::fill_pps(std::string& err) {
     VAEncPictureParameterBufferH264* pps = nullptr;
-    VAStatus s = va_.vaMapBuffer(display_, pic_param_buf_, (void**)&pps);
+    VAStatus s = va_.vaMapBuffer(display_, pic_param_buf_, reinterpret_cast<void**>(&pps));
     if(s != VA_STATUS_SUCCESS || !pps) {
         err = "vaMapBuffer(pic) failed: " + std::string(va_.vaErrorStr(s));
         return false;
@@ -514,30 +527,23 @@ bool VaapiEncoder::fill_pps(std::string& err) {
     pps->seq_parameter_set_id = 0;
 
     // Entropy coding mode (CABAC for Main, CAVLC for Baseline)
-    pps->entropy_coding_mode_flag = 0;
+    pps->pic_fields.bits.entropy_coding_mode_flag = 0;
 
     // Bottom field pic order in frame = 0
-    pps->bottom_field_pic_order_in_frame_present_flag = 0;
-
-    // Slice groups
-    pps->num_slice_groups_minus1 = 0;
+    pps->pic_fields.bits.pic_order_present_flag = 0;
 
     // Reference frames
-    pps->num_ref_idx_l0_default_active_minus1 = 0;
-    pps->num_ref_idx_l1_default_active_minus1 = 0;
+    pps->num_ref_idx_l0_active_minus1 = 0;
+    pps->num_ref_idx_l1_active_minus1 = 0;
 
     // Weighted prediction
-    pps->weighted_pred_flag = 0;
-    pps->weighted_bipred_idc = 0;
+    pps->pic_fields.bits.weighted_pred_flag = 0;
+    pps->pic_fields.bits.weighted_bipred_idc = 0;
 
     // Deblocking
-    pps->deblocking_filter_control_present_flag = 0;
-    pps->constrained_intra_pred_flag = 0;
-    pps->redundant_pic_cnt_present_flag = 0;
-
-    // Reference frame list
-    pps->reference_pic_list_reordering_flag_l0 = 0;
-    pps->reference_pic_list_reordering_flag_l1 = 0;
+    pps->pic_fields.bits.deblocking_filter_control_present_flag = 0;
+    pps->pic_fields.bits.constrained_intra_pred_flag = 0;
+    pps->pic_fields.bits.redundant_pic_cnt_present_flag = 0;
 
     va_.vaUnmapBuffer(display_, pic_param_buf_);
     return true;
@@ -549,7 +555,7 @@ bool VaapiEncoder::fill_pps(std::string& err) {
 
 bool VaapiEncoder::fill_slice_params(bool is_idr, std::string& err) {
     VAEncSliceParameterBufferH264* slice = nullptr;
-    VAStatus s = va_.vaMapBuffer(display_, slice_param_buf_, (void**)&slice);
+    VAStatus s = va_.vaMapBuffer(display_, slice_param_buf_, reinterpret_cast<void**>(&slice));
     if(s != VA_STATUS_SUCCESS || !slice) {
         err = "vaMapBuffer(slice) failed: " + std::string(va_.vaErrorStr(s));
         return false;
@@ -561,24 +567,15 @@ bool VaapiEncoder::fill_slice_params(bool is_idr, std::string& err) {
     unsigned int mb_height = (params_.height + 15) / 16;
 
     // Slice position (single slice covering whole frame)
-    slice->macroblock_info_update_flag = 0;
-    slice->slice_data_state = VA_SLICE_DATA_STATE_ALL;
-    slice->slice_data_bit_offset = 0;  // Will be calculated by driver
-    slice->first_mb_in_slice = 0;
-    slice->num_macroblocks_in_slice = mb_width * mb_height;
+    slice->macroblock_address = 0;
+    slice->num_macroblocks = mb_width * mb_height;
+    slice->macroblock_info = VA_INVALID_ID;
     slice->slice_type = is_idr ? 2 : 0;  // 2=I, 0=P
-
-    // NAL unit header
-    slice->nal_unit_type = is_idr ? 5 : 1;
+    slice->pic_parameter_set_id = 0;
 
     // Reference frames
     slice->idr_pic_id = 0;
     slice->pic_order_cnt_lsb = 0;
-    slice->dec_ref_pic_marking_bit_offset = 0;
-    slice->sp_for_switch_flag = 0;
-
-    // Frame number
-    slice->frame_num = 0;
 
     // QP
     slice->slice_qp_delta = 0;
@@ -591,9 +588,6 @@ bool VaapiEncoder::fill_slice_params(bool is_idr, std::string& err) {
     // Reference picture list
     slice->num_ref_idx_l0_active_minus1 = 0;
     slice->num_ref_idx_l1_active_minus1 = 0;
-
-    // Long-term reference
-    slice->long_term_reference_flag = 0;
 
     va_.vaUnmapBuffer(display_, slice_param_buf_);
     return true;
@@ -618,23 +612,36 @@ bool VaapiEncoder::upload_i420_to_surface(const plugins::VideoFrame& raw,
         return false;
     }
 
-    auto* cpu = raw.cpu_buffer();
+    auto cpu = raw.cpu_buffer();
     if(!cpu) {
         err = "no CPU buffer available";
         va_.vaDestroyImage(display_, image.image_id);
         return false;
     }
 
+    // VAImage carries no plane pointers: the image data lives in a VA buffer
+    // that has to be mapped, and `offsets[]` locates each plane inside it.
+    void* image_data = nullptr;
+    s = va_.vaMapBuffer(display_, image.buf, &image_data);
+    if(s != VA_STATUS_SUCCESS || !image_data) {
+        err = "vaMapBuffer(image) failed: " + std::string(va_.vaErrorStr(s));
+        va_.vaDestroyImage(display_, image.image_id);
+        return false;
+    }
+
+    auto* base = static_cast<std::uint8_t*>(image_data);
+    std::uint8_t* y_dst = base + image.offsets[0];
+    std::uint8_t* uv_dst = base + image.offsets[1];
+
     const std::uint8_t* y_src = cpu->plane(0);
     const std::uint8_t* u_src = cpu->plane(1);
     const std::uint8_t* v_src = cpu->plane(2);
 
-    unsigned int y_size = image.pitches[0] * image.height;
     unsigned int uv_height = image.height / 2;
 
     // Copy Y plane
     for(unsigned int row = 0; row < image.height; ++row) {
-        std::memcpy((uint8_t*)image.planes[0] + row * image.pitches[0],
+        std::memcpy(y_dst + row * image.pitches[0],
                     y_src + row * raw.width(),
                     raw.width());
     }
@@ -643,11 +650,12 @@ bool VaapiEncoder::upload_i420_to_surface(const plugins::VideoFrame& raw,
     unsigned int uv_width = raw.width() / 2;
     for(unsigned int row = 0; row < uv_height; ++row) {
         for(unsigned int col = 0; col < uv_width; ++col) {
-            ((uint8_t*)image.planes[1] + row * image.pitches[1])[col * 2] = u_src[row * uv_width + col];
-            ((uint8_t*)image.planes[1] + row * image.pitches[1])[col * 2 + 1] = v_src[row * uv_width + col];
+            (uv_dst + row * image.pitches[1])[col * 2] = u_src[row * uv_width + col];
+            (uv_dst + row * image.pitches[1])[col * 2 + 1] = v_src[row * uv_width + col];
         }
     }
 
+    va_.vaUnmapBuffer(display_, image.buf);
     va_.vaDestroyImage(display_, image.image_id);
     return true;
 }
@@ -694,29 +702,28 @@ bool VaapiEncoder::encode(const plugins::VideoFrame& raw,
 
     // Fill parameter buffers
     VAEncSequenceParameterBufferH264* sps = nullptr;
-    VAStatus s = va_.vaMapBuffer(display_, seq_param_buf_, (void**)&sps);
+    VAStatus s = va_.vaMapBuffer(display_, seq_param_buf_, reinterpret_cast<void**>(&sps));
     if(s != VA_STATUS_SUCCESS || !sps) {
         err = "vaMapBuffer(seq) failed";
         ++stats_.encode_errors;
         return false;
     }
-    sps->frame_num = stats_.frames_encoded & 0xFFFF;
     va_.vaUnmapBuffer(display_, seq_param_buf_);
 
     VAEncPictureParameterBufferH264* pps = nullptr;
-    s = va_.vaMapBuffer(display_, pic_param_buf_, (void**)&pps);
+    s = va_.vaMapBuffer(display_, pic_param_buf_, reinterpret_cast<void**>(&pps));
     if(s != VA_STATUS_SUCCESS || !pps) {
         err = "vaMapBuffer(pic) failed";
         ++stats_.encode_errors;
         return false;
     }
     pps->CurrPic.picture_id = input_surface_;
-    pps->reference_pictures[0].picture_id = VA_INVALID_SURFACE;
-    pps->reference_pictures[1].picture_id = VA_INVALID_SURFACE;
+    pps->ReferenceFrames[0].picture_id = VA_INVALID_SURFACE;
+    pps->ReferenceFrames[1].picture_id = VA_INVALID_SURFACE;
     pps->coded_buf = coded_buf_;
     pps->frame_num = stats_.frames_encoded & 0xFFFF;
     if(is_idr) {
-        pps->idr_pic_id = stats_.frames_encoded & 0xFFFF;
+        pps->pic_fields.bits.idr_pic_flag = 1;
     }
     va_.vaUnmapBuffer(display_, pic_param_buf_);
 
@@ -734,11 +741,11 @@ bool VaapiEncoder::encode(const plugins::VideoFrame& raw,
     }
 
     // Render parameter buffers
-    VABuffer buffers[4] = {
-        {seq_param_buf_, 0, 0},
-        {pic_param_buf_, 0, 0},
-        {slice_param_buf_, 0, 0},
-        {coded_buf_, 0, 0}
+    VABufferID buffers[4] = {
+        seq_param_buf_,
+        pic_param_buf_,
+        slice_param_buf_,
+        coded_buf_
     };
 
     s = va_.vaRenderPicture(display_, context_id_, buffers, 4);
@@ -766,8 +773,9 @@ bool VaapiEncoder::encode(const plugins::VideoFrame& raw,
 
     // Map and read the coded buffer
     VACodedBufferSegment* coded_seg = nullptr;
-    s = va_.vaMapBuffer(display_, coded_buf_, (void**)&coded_seg);
-    if(s != VA_STATUS_SUCCESS || !coded_seg) {
+    void* coded_map = nullptr;
+    s = va_.vaMapBuffer(display_, coded_buf_, &coded_map);
+    coded_seg = static_cast<VACodedBufferSegment*>(coded_map);    if(s != VA_STATUS_SUCCESS || !coded_seg) {
         err = "vaMapBuffer(coded) failed: " + std::string(va_.vaErrorStr(s));
         ++stats_.encode_errors;
         return false;
@@ -775,7 +783,8 @@ bool VaapiEncoder::encode(const plugins::VideoFrame& raw,
 
     // Copy coded data to output
     std::size_t total_size = 0;
-    for(VACodedBufferSegment* seg = coded_seg; seg; seg = seg->next) {
+    for(VACodedBufferSegment* seg = coded_seg; seg;
+        seg = static_cast<VACodedBufferSegment*>(seg->next)) {
         if(seg->buf && seg->size > 0) {
             if(total_size + seg->size > capacity) {
                 err = "output buffer too small";
@@ -881,6 +890,9 @@ public:
         return stats_;
     }
 
+    /** Release every VA resource (the destructor and close() share it). */
+    void release();
+
 private:
     bool create_decoder_surfaces(unsigned int width, unsigned int height,
                                   std::string& err);
@@ -889,9 +901,9 @@ private:
     VADisplay display_ = nullptr;
     int drm_fd_ = -1;
     VAConfigID config_id_ = VA_INVALID_ID;
-    VAContextID context_id_ = VA_INVALID_CONTEXT;
+    VAContextID context_id_ = VA_INVALID_ID;
     VASurfaceID output_surface_ = VA_INVALID_SURFACE;
-    VABufferID bitstream_buf_ = VA_INVALID_BUFFER;
+    VABufferID bitstream_buf_ = VA_INVALID_ID;
 
     unsigned int width_ = 0;
     unsigned int height_ = 0;
@@ -901,16 +913,23 @@ private:
 };
 
 VaapiDecoder::~VaapiDecoder() {
+    release();
+}
+
+// Release every VA resource and return to the default state.  The
+// destructor and close() share it: assigning a fresh `VaapiDecoder{}` is
+// not possible -- the class holds a std::mutex, so it is not assignable.
+void VaapiDecoder::release() {
     std::lock_guard<std::mutex> lock(mutex_);
     if(!display_) return;
 
-    if(bitstream_buf_ != VA_INVALID_BUFFER) {
+    if(bitstream_buf_ != VA_INVALID_ID) {
         va_.vaDestroyBuffer(display_, bitstream_buf_);
     }
     if(output_surface_ != VA_INVALID_SURFACE) {
         va_.vaDestroySurfaces(display_, &output_surface_, 1);
     }
-    if(context_id_ != VA_INVALID_CONTEXT) {
+    if(context_id_ != VA_INVALID_ID) {
         va_.vaDestroyContext(display_, context_id_);
     }
     if(config_id_ != VA_INVALID_ID) {
@@ -923,6 +942,12 @@ VaapiDecoder::~VaapiDecoder() {
         close(drm_fd_);
     }
     display_ = nullptr;
+    drm_fd_ = -1;
+    config_id_ = VA_INVALID_ID;
+    context_id_ = VA_INVALID_ID;
+    output_surface_ = VA_INVALID_SURFACE;
+    bitstream_buf_ = VA_INVALID_ID;
+    opened_ = false;
 }
 
 bool VaapiDecoder::open(const plugins::VideoCodecConfig& cfg, std::string& err) {
@@ -942,9 +967,9 @@ bool VaapiDecoder::open(const plugins::VideoCodecConfig& cfg, std::string& err) 
     }
 
     // Open DRM render node
-    drm_fd_ = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+    drm_fd_ = ::open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
     if(drm_fd_ < 0) {
-        drm_fd_ = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+        drm_fd_ = ::open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
     }
     if(drm_fd_ < 0) {
         err = "open(/dev/dri/renderD128) failed: " + std::string(strerror(errno));
@@ -969,7 +994,7 @@ bool VaapiDecoder::open(const plugins::VideoCodecConfig& cfg, std::string& err) 
         return false;
     }
 
-    NIMRTC_LOG_INFO("vaapi decoder: VA-API version {}.{} initialized", major, minor);
+    NIMRTC_LOG_INFO("vaapi decoder: VA-API version " << major << "." << minor << " initialized");
 
     // Query H.264 profile support
     VAProfile profiles[16];
@@ -1000,7 +1025,7 @@ bool VaapiDecoder::open(const plugins::VideoCodecConfig& cfg, std::string& err) 
     }
 
     // Create decoder config
-    s = va_.vaCreateConfig(display_, VAEntrypointDecSlice, selected_profile,
+    s = va_.vaCreateConfig(display_, VAEntrypointVLD, selected_profile,
                            nullptr, 0, &config_id_);
     if(s != VA_STATUS_SUCCESS) {
         err = "vaCreateConfig failed: " + std::string(va_.vaErrorStr(s));
@@ -1021,7 +1046,7 @@ bool VaapiDecoder::open(const plugins::VideoCodecConfig& cfg, std::string& err) 
     }
 
     opened_ = true;
-    NIMRTC_LOG_INFO("vaapi decoder: opened {}x{}", width_, height_);
+    NIMRTC_LOG_INFO("vaapi decoder: opened " << width_ << "x" << height_);
     (void)cfg;
     return true;
 }
@@ -1029,7 +1054,7 @@ bool VaapiDecoder::open(const plugins::VideoCodecConfig& cfg, std::string& err) 
 bool VaapiDecoder::create_decoder_surfaces(unsigned int width, unsigned int height,
                                            std::string& err) {
     VAStatus s = va_.vaCreateSurfaces(display_, VA_RT_FORMAT_YUV420,
-                                       width, height, &output_surface_, 1, nullptr);
+                                       width, height, &output_surface_, 1, nullptr, 0);
     if(s != VA_STATUS_SUCCESS) {
         err = "vaCreateSurfaces failed: " + std::string(va_.vaErrorStr(s));
         return false;
@@ -1057,16 +1082,16 @@ bool VaapiDecoder::decode(const plugins::EncodedVideoFrame& encoded,
     }
 
     // Create or reuse bitstream buffer
-    if(bitstream_buf_ != VA_INVALID_BUFFER) {
+    if(bitstream_buf_ != VA_INVALID_ID) {
         va_.vaDestroyBuffer(display_, bitstream_buf_);
-        bitstream_buf_ = VA_INVALID_BUFFER;
+        bitstream_buf_ = VA_INVALID_ID;
     }
 
     VABufferID bitstream_buf;
     VAStatus s = va_.vaCreateBuffer(display_, context_id_,
                                      VAEncSliceParameterBufferType,  // Misnomer: also used for bitstream
                                      static_cast<unsigned int>(bitstream_size),
-                                     1, (void*)encoded.payload.data(), &bitstream_buf);
+                                     1, const_cast<void*>(static_cast<const void*>(encoded.payload.data())), &bitstream_buf);
     if(s != VA_STATUS_SUCCESS) {
         err = "vaCreateBuffer(bitstream) failed: " + std::string(va_.vaErrorStr(s));
         ++stats_.decode_errors;
@@ -1083,7 +1108,7 @@ bool VaapiDecoder::decode(const plugins::EncodedVideoFrame& encoded,
     }
 
     // Submit bitstream
-    VABuffer buf_info = {bitstream_buf_, 0, 0};
+    VABufferID buf_info = bitstream_buf_;
     s = va_.vaRenderPicture(display_, context_id_, &buf_info, 1);
     if(s != VA_STATUS_SUCCESS) {
         err = "vaRenderPicture failed: " + std::string(va_.vaErrorStr(s));
@@ -1123,15 +1148,42 @@ bool VaapiDecoder::decode(const plugins::EncodedVideoFrame& encoded,
         return false;
     }
 
-    // Copy to output I420 buffers
-    uint8_t* y_dst = output_buffers[0];
-    uint8_t* u_dst = output_buffers[1];
-    uint8_t* v_dst = output_buffers[2];
+    // VAImage carries no plane pointers: the image data lives in a VA buffer
+    // that has to be mapped, and `offsets[]` locates each plane inside it.
+    void* image_data = nullptr;
+    s = va_.vaMapBuffer(display_, image.buf, &image_data);
+    if(s != VA_STATUS_SUCCESS || !image_data) {
+        err = "vaMapBuffer(image) failed: " + std::string(va_.vaErrorStr(s));
+        va_.vaDestroyImage(display_, image.image_id);
+        ++stats_.decode_errors;
+        return false;
+    }
+    const auto* image_base = static_cast<const std::uint8_t*>(image_data);
+    const std::uint8_t* src_y  = image_base + image.offsets[0];
+    const std::uint8_t* src_uv = image_base + image.offsets[1];
+
+    // The caller may have supplied the plane buffers -- honour them, since
+    // the engine pools that memory and wants *its* storage filled.  With
+    // output_buffers == nullptr the decoder allocates (the documented
+    // contract), and the frame it produces carries the allocation.
+    auto frame_buf = std::make_shared<video_frame::VideoFrameBuffer>(
+        video_frame::compute_layout(video_frame::PixelFormat::kI420,
+                                    image.width, image.height));
+    uint8_t* y_dst = output_buffers ? output_buffers[0] : frame_buf->plane(0);
+    uint8_t* u_dst = output_buffers ? output_buffers[1] : frame_buf->plane(1);
+    uint8_t* v_dst = output_buffers ? output_buffers[2] : frame_buf->plane(2);
+    if(y_dst == nullptr || u_dst == nullptr || v_dst == nullptr) {
+        err = "no output planes";
+        va_.vaUnmapBuffer(display_, image.buf);
+        va_.vaDestroyImage(display_, image.image_id);
+        ++stats_.decode_errors;
+        return false;
+    }
 
     // Copy Y plane
     for(unsigned int row = 0; row < image.height; ++row) {
         std::memcpy(y_dst + row * width_,
-                    (uint8_t*)image.planes[0] + row * image.pitches[0],
+                    src_y + row * image.pitches[0],
                     width_);
     }
 
@@ -1139,20 +1191,24 @@ bool VaapiDecoder::decode(const plugins::EncodedVideoFrame& encoded,
     unsigned int uv_height = image.height / 2;
     for(unsigned int row = 0; row < uv_height; ++row) {
         for(unsigned int col = 0; col < width_ / 2; ++col) {
-            uint8_t uv_val = ((uint8_t*)image.planes[1])[row * image.pitches[1] + col * 2];
-            uint8_t vv_val = ((uint8_t*)image.planes[1])[row * image.pitches[1] + col * 2 + 1];
+            uint8_t uv_val = src_uv[row * image.pitches[1] + col * 2];
+            uint8_t vv_val = src_uv[row * image.pitches[1] + col * 2 + 1];
             u_dst[row * (width_ / 2) + col] = uv_val;
             v_dst[row * (width_ / 2) + col] = vv_val;
         }
     }
 
+    va_.vaUnmapBuffer(display_, image.buf);
     va_.vaDestroyImage(display_, image.image_id);
+
+    raw_out.buffer             = std::move(frame_buf);
+    raw_out.info.capture_ts_us = encoded.info.capture_ts_us;
+    raw_out.info.frame_seq     = encoded.info.frame_seq;
+    raw_out.info.rtp_timestamp = encoded.info.rtp_timestamp;
+    raw_out.info.color         = encoded.info.color;
 
     ++stats_.frames_decoded;
     stats_.bytes_decoded += bitstream_size;
-
-    raw_out.set_width(width_);
-    raw_out.set_height(height_);
 
     return true;
 }
@@ -1165,6 +1221,9 @@ class VaapiEncoderCodec : public plugins::IVideoEncoder {
 public:
     explicit VaapiEncoderCodec(plugins::VideoCodecConfig cfg)
         : cfg_(std::move(cfg)) {}
+    const char* name() const noexcept override {
+        return "nimrtc::h264::vaapi_backend::VaapiEncoderCodec (VA-API)";
+    }
     plugins::VideoCodecKind kind() const noexcept override {
         return plugins::VideoCodecKind::kH264;
     }
@@ -1180,7 +1239,7 @@ public:
 
         std::string err;
         if(!encoder_.open(p, cfg_, err)) {
-            NIMRTC_LOG_ERROR("vaapi encoder: open failed: {}", err);
+            NIMRTC_LOG_ERROR("vaapi encoder: open failed: " << err);
             return plugins::kErrHardwareError;
         }
         opened_ = true;
@@ -1188,7 +1247,7 @@ public:
     }
 
     void close() noexcept override {
-        encoder_ = VaapiEncoder{};
+        encoder_.release();
         opened_ = false;
     }
 
@@ -1198,7 +1257,7 @@ public:
         bool is_keyframe = false;
         std::string err;
         if(!encoder_.encode(raw, output, capacity, encoded_out, is_keyframe, err)) {
-            NIMRTC_LOG_ERROR("vaapi encoder: encode failed: {}", err);
+            NIMRTC_LOG_ERROR("vaapi encoder: encode failed: " << err);
             return plugins::kErrHardwareError;
         }
         return plugins::kOk;
@@ -1226,6 +1285,9 @@ class VaapiDecoderCodec : public plugins::IVideoDecoder {
 public:
     explicit VaapiDecoderCodec(plugins::VideoCodecConfig cfg)
         : cfg_(std::move(cfg)) {}
+    const char* name() const noexcept override {
+        return "nimrtc::h264::vaapi_backend::VaapiDecoderCodec (VA-API)";
+    }
     plugins::VideoCodecKind kind() const noexcept override {
         return plugins::VideoCodecKind::kH264;
     }
@@ -1234,7 +1296,7 @@ public:
     plugins::Status open() noexcept override {
         std::string err;
         if(!decoder_.open(cfg_, err)) {
-            NIMRTC_LOG_ERROR("vaapi decoder: open failed: {}", err);
+            NIMRTC_LOG_ERROR("vaapi decoder: open failed: " << err);
             return plugins::kErrHardwareError;
         }
         opened_ = true;
@@ -1242,7 +1304,7 @@ public:
     }
 
     void close() noexcept override {
-        decoder_ = VaapiDecoder{};
+        decoder_.release();
         opened_ = false;
     }
     plugins::Status decode(const plugins::EncodedVideoFrame& encoded,
@@ -1250,7 +1312,7 @@ public:
                           std::uint8_t* const* output_buffers) noexcept override {
         std::string err;
         if(!decoder_.decode(encoded, raw_out, output_buffers, err)) {
-            NIMRTC_LOG_ERROR("vaapi decoder: decode failed: {}", err);
+            NIMRTC_LOG_ERROR("vaapi decoder: decode failed: " << err);
             return plugins::kErrHardwareError;
         }
         return plugins::kOk;
@@ -1301,7 +1363,7 @@ bool vaapi_h264_available() noexcept {
             return false;
         }
 
-        auto vaGetDisplayDRM = reinterpret_cast<VAStatus (*)(int)>(
+        auto vaGetDisplayDRM = reinterpret_cast<VADisplay (*)(int)>(
             dlsym(handle, "vaGetDisplayDRM"));
         auto vaInitialize = reinterpret_cast<VAStatus (*)(VADisplay, int*, int*)>(
             dlsym(handle, "vaInitialize"));

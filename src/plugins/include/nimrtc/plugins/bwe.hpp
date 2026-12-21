@@ -103,6 +103,25 @@ struct NIMRTC_API_STABLE BweConfig {
      *  `"goog-cc-startup"` plugin id (or by setting this on a
      *  `GoogCcBwe` directly). */
     double startup_probe_factor = 1.0;
+
+    // ---------------------------------------------------------------------
+    // v1.5 (p3-googcc-trendline) — additive field.  The default keeps the
+    // new behaviour, so a host that never touches it gets the trendline.
+    // ---------------------------------------------------------------------
+
+    /** Use the pre-v1.5 inter-arrival-spacing trend instead of the
+     *  trendline regression for the delay signal.
+     *
+     *  Both are legitimate readings of the same arrival series and they
+     *  disagree exactly where it matters (a reordered burst, a bursty
+     *  sender), so the old one is kept selectable rather than deleted:
+     *  it is what an A/B or a regression bisect needs.  The default is
+     *  the trendline -- the adaptive threshold and the persistence rule
+     *  are what make one estimator serve a 200 kbps control stream and a
+     *  4 Mbps video stream.
+     *
+     *  Selectable through the `"goog-cc-legacy-trend"` plugin id. */
+    bool legacy_arrival_trend = false;
 };
 
 // ---------------------------------------------------------------------------

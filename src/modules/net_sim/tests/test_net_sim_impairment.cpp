@@ -252,4 +252,120 @@ TEST(NetSimImpairment, TheRateLimitDoesNotCarryTheDelayOverAnIdlePeriod) {
     EXPECT_EQ(second.delay_us, 9600);
 }
 
+// ---------------------------------------------------------------------------
+// Bursty loss (the Gilbert-Elliott two-state model)
+// ---------------------------------------------------------------------------
+
+TEST(NetSimImpairment, AZeroBurstIsTheUniformLossItAlwaysWas) {
+    // The default path must not change: burst_pct == 0 is the same
+    // single uniform draw as before, so two shapers with the same seed
+    // agree decision for decision -- and so does a shaper configured
+    // with an explicit 0 against one left at the default.
+    ImpairmentConfig implicit_cfg;
+    implicit_cfg.loss_pct = 30.0;
+    implicit_cfg.seed     = 987654;
+
+    ImpairmentConfig explicit_cfg = implicit_cfg;
+    explicit_cfg.burst_pct = 0.0;
+
+    ImpairmentShaper implicit_shaper(implicit_cfg);
+    ImpairmentShaper explicit_shaper(explicit_cfg);
+    for (int i = 0; i < 2000; ++i) {
+        const std::int64_t now = static_cast<std::int64_t>(i) * 1000;
+        EXPECT_EQ(implicit_shaper.shape(1000, now).dropped,
+                  explicit_shaper.shape(1000, now).dropped);
+    }
+}
+
+TEST(NetSimImpairment, BurstyLossKeepsTheAdvertisedRate) {
+    // `burst_pct` changes the *shape* of the loss, never its long-run
+    // rate: the transition probabilities are derived from `loss_pct`,
+    // so a 30 % bursty profile still drops about 30 % of the packets.
+    // Without this the 30 % baseline would measure a different link
+    // than the one it claims.
+    ImpairmentConfig cfg;
+    cfg.loss_pct  = 30.0;
+    cfg.burst_pct = 80.0;
+    cfg.seed      = 246810;
+
+    ImpairmentShaper shaper(cfg);
+    std::uint64_t dropped = 0;
+    constexpr int kPackets = 50000;
+    for (int i = 0; i < kPackets; ++i) {
+        if (shaper.shape(1000, static_cast<std::int64_t>(i) * 1000).dropped) {
+            ++dropped;
+        }
+    }
+    const double ratio = static_cast<double>(dropped) / kPackets;
+    // The binomial sd at n=50000, p=0.3 is ~0.2 %, but the chain is
+    // autocorrelated, so the window is wider than the independent one:
+    // +/- 3 % is the spec's own tolerance for the 30 % tier.
+    EXPECT_NEAR(ratio, 0.30, 0.03)
+        << "a bursty profile must keep the advertised loss rate";
+}
+
+TEST(NetSimImpairment, BurstyLossArrivesInRuns) {
+    // The point of the two-state model: the same rate, delivered in
+    // runs.  The mean run length is 100 / (100 - burst_pct) packets, so
+    // a 90 % burst averages ten.  Measured as the mean length of a
+    // consecutive dropped run (the last one is dropped: it may be
+    // truncated by the end of the window).
+    ImpairmentConfig cfg;
+    cfg.loss_pct  = 30.0;
+    cfg.burst_pct = 90.0;
+    cfg.seed      = 13579;
+
+    ImpairmentShaper shaper(cfg);
+    constexpr int kPackets = 100000;
+    std::uint64_t runs = 0;
+    std::uint64_t run_length = 0;
+    std::uint64_t dropped = 0;
+    for (int i = 0; i < kPackets; ++i) {
+        if (shaper.shape(1000, static_cast<std::int64_t>(i) * 1000).dropped) {
+            ++run_length;
+            ++dropped;
+        } else if (run_length > 0) {
+            ++runs;
+            run_length = 0;
+        }
+    }
+    ASSERT_GT(runs, 0u);
+    const double mean_run = static_cast<double>(dropped) / runs;
+    // The burst of a 30 % loss in a ten-packet bad state is a bit
+    // shorter than ten (the state can leave early), but it is many
+    // times the independent-loss mean of 1 / 0.3 = 3.3.
+    EXPECT_GT(mean_run, 6.0)
+        << "a 90 % burst must produce long runs, not independent loss";
+}
+
+TEST(NetSimImpairment, BurstyLossIsDeterministic) {
+    // The 30 % baseline is only comparable between runs if the bursty
+    // model is seeded like the rest of the shaper.
+    ImpairmentConfig cfg;
+    cfg.loss_pct  = 30.0;
+    cfg.burst_pct = 75.0;
+    cfg.seed      = 424242;
+
+    ImpairmentShaper a(cfg);
+    ImpairmentShaper b(cfg);
+    for (int i = 0; i < 5000; ++i) {
+        const std::int64_t now = static_cast<std::int64_t>(i) * 1000;
+        EXPECT_EQ(a.shape(1000, now).dropped, b.shape(1000, now).dropped);
+    }
+}
+
+TEST(NetSimImpairment, BurstWithoutLossDropsNothing) {
+    // A burst shape on a lossless link is still a lossless link: the
+    // model is derived from the loss rate, and zero loss has no bad
+    // state to enter.
+    ImpairmentConfig cfg;
+    cfg.loss_pct  = 0.0;
+    cfg.burst_pct = 80.0;
+
+    ImpairmentShaper shaper(cfg);
+    for (int i = 0; i < 1000; ++i) {
+        EXPECT_FALSE(shaper.shape(1000, static_cast<std::int64_t>(i) * 1000).dropped);
+    }
+}
+
 } // anonymous namespace

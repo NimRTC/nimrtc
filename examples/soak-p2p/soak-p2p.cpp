@@ -88,6 +88,7 @@ namespace {
 using clk = std::chrono::steady_clock;
 using nimrtc::engine::EngineConfig;
 using nimrtc::engine::NimRTCEngine;
+namespace np = nimrtc::plugins;
 using nimrtc::net_sim::ImpairmentConfig;
 using nimrtc::net_sim::NatRelay;
 
@@ -113,6 +114,7 @@ struct Params {
     double jitter_ms = 0.0;
     double reorder_pct = 0.0;
     std::uint32_t rate_bps = 0;   // 0 = unlimited
+    double burst_pct = 0.0;      // 0 = independent loss (the default)
     std::uint64_t seed = 1;
 
     std::string json_path;
@@ -123,7 +125,7 @@ void usage() {
     std::fprintf(stderr,
                  "usage: soak-p2p [--seconds N] [--loss PCT] [--delay-ms MS]\n"
                  "                [--jitter-ms MS] [--reorder PCT] [--rate-kbps KBPS]\n"
-                 "                [--seed N] [--json PATH] [--verbose]\n");
+                 "                [--burst PCT] [--seed N] [--json PATH] [--verbose]\n");
 }
 
 bool parse_args(int argc, char** argv, Params* out) {
@@ -144,6 +146,8 @@ bool parse_args(int argc, char** argv, Params* out) {
             if (!next(&out->jitter_ms)) return false;
         } else if (flag == "--reorder") {
             if (!next(&out->reorder_pct)) return false;
+        } else if (flag == "--burst") {
+            if (!next(&out->burst_pct)) return false;
         } else if (flag == "--rate-kbps") {
             double kbps = 0.0;
             if (!next(&kbps)) return false;
@@ -248,6 +252,7 @@ struct Measurement {
     double delay_ms = 0.0;
     double jitter_ms = 0.0;
     double reorder_pct = 0.0;
+    double burst_pct = 0.0;
     std::uint64_t rate_bps = 0;
     std::uint64_t seed = 0;
 
@@ -275,6 +280,28 @@ struct Measurement {
 
     // Memory bound proxies (Q2).
     std::uint64_t audio_samples_pending = 0;
+
+    // ---- The control plane (the 30 % baseline's liveness criterion) ----
+    //
+    // The control channel rides the same impaired relay path as the media,
+    // so its counters are the measurement of "the control plane survived":
+    // a message is only counted as received when the far engine actually
+    // reassembled and delivered it.
+    std::uint64_t control_sent = 0;
+    std::uint64_t control_received = 0;
+    std::uint64_t control_dropped = 0;
+    std::uint64_t heartbeats_sent = 0;
+    std::uint64_t heartbeats_received = 0;
+    /** The control round trips whose echo came back, and the slowest one. */
+    std::uint64_t control_round_trips = 0;
+    std::uint64_t control_rtt_max_us = 0;
+    /** The last control sequence number the far side echoed. */
+    std::uint64_t control_last_echo = 0;
+    /** The pings the harness sent and the echoes it got back. */
+    std::uint64_t control_pings_sent = 0;
+    std::uint64_t control_echoes_sent = 0;
+    /** The peer's dead-man watchdog trips (it should never trip here). */
+    std::uint64_t deadman_trips = 0;
 
     // ---- The early-exit channel ----------------------------------------
     //
@@ -339,6 +366,7 @@ int run(const Params& p, Measurement* m) {
     m->delay_ms       = p.delay_ms;
     m->jitter_ms      = p.jitter_ms;
     m->reorder_pct    = p.reorder_pct;
+    m->burst_pct      = p.burst_pct;
     m->rate_bps       = p.rate_bps;
     m->seed           = p.seed;
 
@@ -353,6 +381,7 @@ int run(const Params& p, Measurement* m) {
     profile.jitter_ms   = p.jitter_ms;
     profile.reorder_pct = p.reorder_pct;
     profile.rate_bps    = p.rate_bps;
+    profile.burst_pct   = p.burst_pct;
     profile.seed        = p.seed;
     relay_cfg.impairment = profile;
 
@@ -372,6 +401,34 @@ int run(const Params& p, Measurement* m) {
     // the peak, not the final reading.  Declared before `collect` so
     // that the early-exit path can record it too.
     std::uint64_t peak_pending_bytes = 0;
+
+    // ---- The control plane's state --------------------------------------
+    //
+    // A sends a sequence-numbered ping; B echoes it back.  A ping that came
+    // back is a *round trip* -- both directions of the control path carried
+    // a message under the impairment, which is exactly what the 30 %
+    // criterion asks ("at least one control message delivered and
+    // acknowledged").  A ping with no echo is the impairment's doing, and
+    // it is counted as such rather than quietly retried.
+    struct ControlPlane {
+        std::uint64_t pings_sent = 0;
+        std::uint64_t echoes_sent = 0;
+        std::uint64_t echoes_received = 0;
+        std::uint64_t rtt_max_us = 0;
+        std::uint64_t last_echo = 0;
+        std::uint64_t deadman_trips = 0;
+        std::vector<std::int64_t> sent_at_us;   // indexed by sequence
+    } control;
+    const auto control_clock_us = [] {
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+                   clk::now().time_since_epoch())
+            .count();
+    };
+    // A control frame: one tag byte, then the sequence number, big-endian.
+    // The tag keeps a ping distinguishable from an echo (the channel
+    // delivers opaque bytes; the meaning is the harness's).
+    constexpr std::uint8_t kPingTag = 0x01;
+    constexpr std::uint8_t kEchoTag = 0x02;
 
     // ---- Collect the counters -------------------------------------------
     //
@@ -403,6 +460,24 @@ int run(const Params& p, Measurement* m) {
         m->feedback_rx_nack = sa.video_feedback_rx_nack;
         m->feedback_tx_pli  = sb.video_feedback_tx_pli;
         m->feedback_rx_pli  = sa.video_feedback_rx_pli;
+
+        // The control plane.  `sent` / `received` come from the engines'
+        // own counters (what the channel actually put on the wire and
+        // delivered); the round trips are the harness's ping/echo pairs,
+        // which is the only way to know a message was *acknowledged*.
+        const auto ctrl_a = a.control_channel_stats();
+        const auto ctrl_b = b.control_channel_stats();
+        m->control_sent       = ctrl_a.messages_sent;
+        m->control_received   = ctrl_b.messages_received;
+        m->control_dropped    = ctrl_a.messages_dropped + ctrl_b.messages_dropped;
+        m->heartbeats_sent    = ctrl_a.heartbeats_sent;
+        m->heartbeats_received = ctrl_b.heartbeats_received;
+        m->control_round_trips = control.echoes_received;
+        m->control_rtt_max_us  = control.rtt_max_us;
+        m->control_last_echo   = control.last_echo;
+        m->deadman_trips       = control.deadman_trips;
+        m->control_pings_sent  = control.pings_sent;
+        m->control_echoes_sent = control.echoes_sent;
     };
 
     // ---- The two engines ------------------------------------------------
@@ -415,6 +490,20 @@ int run(const Params& p, Measurement* m) {
     cfg.audio_codec.clock_rate   = kClockRate;
     cfg.audio_codec.channels    = 1;
     cfg.audio_codec.payload_type = kOpusPt;
+
+    // The control plane rides the media stack's DTLS app-data seam, so the
+    // control messages cross the same impaired relay as the RTP does.
+    // Without it the engine has no control plane at all and
+    // `send_control_message()` reports kErrNotReady.
+    cfg.control_channel_name = "control-channel";
+    cfg.control_channel_transport =
+        np::ControlChannelTransport::kDtlsAppData;
+    // The dead-man watchdog is what makes a starved control plane *visible*:
+    // it trips when the peer's heartbeats stop arriving.  The timeout is
+    // generous on purpose -- under 30 % loss a multi-second gap is normal
+    // and a tight timeout would trip on every lossy run.
+    cfg.deadman_enabled    = true;
+    cfg.deadman_timeout_ms = 5000;
 
     NimRTCEngine a(cfg);
     if (a.pre_open() != 0 || a.open() != 0) {
@@ -502,6 +591,51 @@ int run(const Params& p, Measurement* m) {
     }
     std::fprintf(stderr, "[soak-p2p] ICE connected through the relay\n");
 
+    // ---- The control plane ----------------------------------------------
+    //
+    // The ping/echo pair is the liveness measurement: A sends a numbered
+    // ping, B echoes it, A matches the echo.  Both engines ride the same
+    // impaired relay, so a completed round trip proves the control path
+    // carried a message in *both* directions while the link was losing
+    // packets.
+    b.set_on_control_message(
+        [&b, &control](std::span<const std::uint8_t> message) {
+            if (message.size() < 5 || message[0] != kPingTag) return;
+            const std::uint32_t seq = (static_cast<std::uint32_t>(message[1]) << 24) |
+                                      (static_cast<std::uint32_t>(message[2]) << 16) |
+                                      (static_cast<std::uint32_t>(message[3]) << 8) |
+                                      static_cast<std::uint32_t>(message[4]);
+            const std::uint8_t echo[5] = {kEchoTag,
+                                         static_cast<std::uint8_t>(seq >> 24),
+                                         static_cast<std::uint8_t>(seq >> 16),
+                                         static_cast<std::uint8_t>(seq >> 8),
+                                         static_cast<std::uint8_t>(seq)};
+            if (b.send_control_message(std::span<const std::uint8_t>(echo, 5)) ==
+                np::kOk) {
+                ++control.echoes_sent;
+            }
+        });
+    a.set_on_control_message(
+        [&control, &control_clock_us](std::span<const std::uint8_t> message) {
+            if (message.size() < 5 || message[0] != kEchoTag) return;
+            const std::uint32_t seq = (static_cast<std::uint32_t>(message[1]) << 24) |
+                                      (static_cast<std::uint32_t>(message[2]) << 16) |
+                                      (static_cast<std::uint32_t>(message[3]) << 8) |
+                                      static_cast<std::uint32_t>(message[4]);
+            ++control.echoes_received;
+            control.last_echo = seq;
+            if (seq < control.sent_at_us.size()) {
+                const std::int64_t rtt = control_clock_us() - control.sent_at_us[seq];
+                if (rtt > 0) {
+                    control.rtt_max_us =
+                        std::max(control.rtt_max_us, static_cast<std::uint64_t>(rtt));
+                }
+            }
+        });
+    b.set_on_deadman([&control](const NimRTCEngine::DeadmanReport&) {
+        ++control.deadman_trips;
+    });
+
     // ---- Stream audio for the requested window -------------------------
     const auto pcm = make_tone(kFrameSamples, 0);
     const auto run_start = clk::now();
@@ -511,6 +645,7 @@ int run(const Params& p, Measurement* m) {
     // Keep the largest `audio_samples_pending` seen: the Q2 bound is about
     // the peak, not the final reading.
     std::uint64_t next_audio_at_us = 0;
+    std::uint64_t next_control_at_us = 0;
 
     // ---- Watch the ICE state for the whole window ------------------------
     //
@@ -543,6 +678,31 @@ int run(const Params& p, Measurement* m) {
         if (static_cast<std::uint64_t>(elapsed_us) >= next_audio_at_us) {
             next_audio_at_us += 20000;   // one 20 ms frame
             (void)a.send_audio(pcm.data(), pcm.size());
+        }
+
+        // One control ping every 100 ms: often enough that a 30 % link
+        // still gets a message through during a short run, rare enough
+        // that the control plane is not itself a load.
+        if (static_cast<std::uint64_t>(elapsed_us) >= next_control_at_us) {
+            next_control_at_us += 100000;
+            const std::uint32_t seq = static_cast<std::uint32_t>(control.pings_sent);
+            const std::uint8_t ping[5] = {kPingTag,
+                                         static_cast<std::uint8_t>(seq >> 24),
+                                         static_cast<std::uint8_t>(seq >> 16),
+                                         static_cast<std::uint8_t>(seq >> 8),
+                                         static_cast<std::uint8_t>(seq)};
+            if (a.send_control_message(std::span<const std::uint8_t>(ping, 5)) ==
+                np::kOk) {
+                if (control.sent_at_us.size() <= seq) {
+                    control.sent_at_us.resize(seq + 1, 0);
+                }
+                control.sent_at_us[seq] = control_clock_us();
+                ++control.pings_sent;
+            }
+            // The liveness heartbeat the dead-man watchdog watches for.
+            // Sending it is what makes a trip mean "the link went
+            // silent", not "the harness never spoke".
+            (void)a.send_control_heartbeat();
         }
 
         peak_pending_bytes =
@@ -700,6 +860,24 @@ Verdict evaluate(const Measurement& m) {
         require(&v, m.relay_dropped > 0, "a 100 % loss profile dropped nothing");
     }
 
+    // 6. The control plane stayed alive.  This is the 30 % baseline's
+    //    point: media that keeps decoding is not enough if the operator's
+    //    clicks are gone.  A ping that came back proves the control path
+    //    carried a message in both directions under the impairment.
+    //
+    //    The dead-man watchdog is *not* a criterion here.  It is doing
+    //    its job when it trips: at 30 % loss a heartbeat gap longer than
+    //    its timeout is expected, and failing the baseline for it would
+    //    measure the watchdog rather than the link.  The trip count is
+    //    reported in the artifact instead.
+    if (m.loss_pct > 0.0) {
+        require(&v, m.control_pings_sent > 0,
+                "the control plane never sent a ping");
+        require(&v, m.control_round_trips > 0,
+                "no control message completed a round trip under the "
+                "impairment — the control plane is not alive");
+    }
+
     return v;
 }
 
@@ -732,8 +910,8 @@ std::string to_json(const Measurement& m, const Verdict& v) {
         "{\n"
         "  \"schema\": \"nimrtc-soak-impaired/1\",\n"
         "  \"params\": {\"seconds\": %.3f, \"loss_pct\": %.3f, \"delay_ms\": %.3f, "
-        "\"jitter_ms\": %.3f, \"reorder_pct\": %.3f, \"rate_bps\": %" PRIu64
-        ", \"seed\": %" PRIu64 "},\n"
+        "\"jitter_ms\": %.3f, \"reorder_pct\": %.3f, \"burst_pct\": %.3f, "
+        "\"rate_bps\": %" PRIu64 ", \"seed\": %" PRIu64 "},\n"
         "  \"relay\": {\"received\": %" PRIu64 ", \"forwarded\": %" PRIu64
         ", \"dropped\": %" PRIu64 ", \"reordered\": %" PRIu64
         ", \"buffered\": %" PRIu64 "},\n"
@@ -741,6 +919,12 @@ std::string to_json(const Measurement& m, const Verdict& v) {
         ", \"concealed\": %" PRIu64 ", \"fec_recovered\": %" PRIu64
         ", \"packets_lost\": %" PRIu64 ", \"decode_errors\": %" PRIu64
         ", \"jb_dropped\": %" PRIu64 "},\n"
+        "  \"control\": {\"messages_sent\": %" PRIu64
+        ", \"messages_received\": %" PRIu64 ", \"messages_dropped\": %" PRIu64
+        ", \"heartbeats_sent\": %" PRIu64 ", \"heartbeats_received\": %" PRIu64
+        ", \"pings_sent\": %" PRIu64 ", \"echoes_sent\": %" PRIu64
+        ", \"round_trips\": %" PRIu64 ", \"rtt_max_us\": %" PRIu64
+        ", \"last_echo\": %" PRIu64 ", \"deadman_trips\": %" PRIu64 "},\n"
         "  \"memory\": {\"peak_pending_audio_bytes\": %" PRIu64 "},\n"
         "  \"feedback\": {\"tx_nack\": %" PRIu64 ", \"rx_nack\": %" PRIu64
         ", \"tx_pli\": %" PRIu64 ", \"rx_pli\": %" PRIu64 "},\n"
@@ -750,13 +934,18 @@ std::string to_json(const Measurement& m, const Verdict& v) {
         "  \"failures\": [%s]\n"
         "}\n",
         m.seconds, m.loss_pct, m.delay_ms, m.jitter_ms, m.reorder_pct,
-        m.rate_bps, m.seed,
+        m.burst_pct, m.rate_bps, m.seed,
         m.relay_received, m.relay_forwarded,
         m.relay_dropped, m.relay_reordered,
         m.relay_buffered, m.audio_packets_sent,
         m.audio_frames_received, m.audio_concealed,
         m.audio_fec_recovered, m.audio_packets_lost,
         m.audio_decode_errors, m.jb_dropped,
+        m.control_sent, m.control_received, m.control_dropped,
+        m.heartbeats_sent, m.heartbeats_received,
+        m.control_pings_sent, m.control_echoes_sent,
+        m.control_round_trips, m.control_rtt_max_us,
+        m.control_last_echo, m.deadman_trips,
         m.audio_samples_pending, m.feedback_tx_nack,
         m.feedback_rx_nack, m.feedback_tx_pli,
         m.feedback_rx_pli, m.failed_early ? "true" : "false",

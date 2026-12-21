@@ -63,7 +63,10 @@ Config to_concrete_config(const plugins::JBConfig& p) noexcept {
     // historical default).  A stream that knows its own clock calls
     // configure() and sets the real rate (spec B-3 / F-6).
     c.clock_rate_hz = p.clock_rate_hz;
-    c.adaptive      = true;
+    // The caller's intent, not a constant: a host that schedules playout
+    // itself needs the fixed window, and hard-coding `true` here made that
+    // impossible through the seam.
+    c.adaptive      = p.adaptive;
     return c;
 }
 

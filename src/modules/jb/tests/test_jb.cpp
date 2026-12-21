@@ -640,4 +640,138 @@ TEST(JbMemoryBound, DroppedPacketsAreNotCountedAsEmitted) {
     EXPECT_EQ(jb.stats().buffered_bytes, 0u);
 }
 
+TEST(JbAdaptive, TargetDelayRisesWithSawtoothArrivals) {
+    // Sender advances 20 ms per packet; the arrival alternates between a
+    // 10 ms and a 30 ms step, so the transit difference oscillates and the
+    // smoothed jitter climbs.  The target delay must follow it upward.
+    Config cfg;
+    cfg.clock_rate_hz = 48000;
+    cfg.initial_delay = Milliseconds{20};
+    cfg.min_delay     = Milliseconds{20};
+    cfg.max_delay     = Milliseconds{400};
+    cfg.adaptive      = true;
+    cfg.max_packets   = 0;
+    cfg.max_bytes     = 0;
+    JitterBuffer jb{cfg};
+
+    TimePoint arrival = SteadyClock::now();
+    std::int64_t media_ticks = 0;
+    Milliseconds previous = jb.stats().current_delay;
+    for (int i = 0; i < 60; ++i) {
+        const auto pv = make_view(static_cast<std::uint16_t>(i),
+                                  static_cast<std::uint32_t>(media_ticks),
+                                  /*pt*/ 96);
+        ASSERT_TRUE(pv.has_value());
+        jb.push(*pv, arrival, std::nullopt);
+        media_ticks += 960;              // 20 ms at 48 kHz
+        arrival += Milliseconds{(i % 2 == 0) ? 10 : 30};
+
+        auto frame = jb.pop(arrival + Milliseconds{450});
+        ASSERT_TRUE(frame.has_value());
+        const auto now = jb.stats().current_delay;
+        EXPECT_GE(now, previous) << "target delay must not fall while the "
+                                    "jitter estimate is still rising";
+        previous = now;
+    }
+    EXPECT_GT(previous, Milliseconds{20});
+}
+
+TEST(JbAdaptive, TargetDelayConvergesOnceJitterIsSteady) {
+    // Same injected jitter every step: once the estimator has settled, the
+    // target delay must stop moving (within one jitter unit).
+    Config cfg;
+    cfg.clock_rate_hz = 48000;
+    cfg.min_delay     = Milliseconds{20};
+    cfg.max_delay     = Milliseconds{400};
+    cfg.adaptive      = true;
+    cfg.max_packets   = 0;
+    cfg.max_bytes     = 0;
+    JitterBuffer jb{cfg};
+
+    TimePoint arrival = SteadyClock::now();
+    std::int64_t media_ticks = 0;
+    Milliseconds last = Milliseconds{0};
+    Milliseconds last_delta = Milliseconds{1000};
+    for (int i = 0; i < 400; ++i) {
+        const auto pv = make_view(static_cast<std::uint16_t>(i),
+                                  static_cast<std::uint32_t>(media_ticks),
+                                  /*pt*/ 96);
+        ASSERT_TRUE(pv.has_value());
+        jb.push(*pv, arrival, std::nullopt);
+        media_ticks += 960;
+        arrival += Milliseconds{(i % 2 == 0) ? 10 : 30};
+
+        auto frame = jb.pop(arrival + Milliseconds{450});
+        ASSERT_TRUE(frame.has_value());
+        const auto now = jb.stats().current_delay;
+        last_delta = Milliseconds{now.count() - last.count()};
+        last = now;
+    }
+    EXPECT_LE(last_delta.count(), 1)
+        << "the target delay must have converged, but it still moved by "
+        << last_delta.count() << " ms on the last packet";
+}
+
+TEST(JbAdaptive, TargetDelayStaysInsideTheConfiguredWindow) {
+    // Extreme jitter with a narrow window: the target is clamped on both
+    // ends and never escapes [min_delay, max_delay].
+    Config cfg;
+    cfg.clock_rate_hz = 48000;
+    cfg.min_delay     = Milliseconds{30};
+    cfg.max_delay     = Milliseconds{80};
+    cfg.adaptive      = true;
+    cfg.max_packets   = 0;
+    cfg.max_bytes     = 0;
+    JitterBuffer jb{cfg};
+
+    TimePoint arrival = SteadyClock::now();
+    std::int64_t media_ticks = 0;
+    for (int i = 0; i < 100; ++i) {
+        const auto pv = make_view(static_cast<std::uint16_t>(i),
+                                  static_cast<std::uint32_t>(media_ticks),
+                                  /*pt*/ 96);
+        ASSERT_TRUE(pv.has_value());
+        jb.push(*pv, arrival, std::nullopt);
+        media_ticks += 960;
+        arrival += Milliseconds{(i % 2 == 0) ? 0 : 200};
+
+        auto frame = jb.pop(arrival + Milliseconds{450});
+        ASSERT_TRUE(frame.has_value());
+        const auto delay = jb.stats().current_delay;
+        EXPECT_GE(delay, cfg.min_delay);
+        EXPECT_LE(delay, cfg.max_delay);
+    }
+    EXPECT_EQ(jb.stats().current_delay, cfg.max_delay)
+        << "200 ms of raw jitter must saturate the 80 ms window";
+}
+
+TEST(JbAdaptive, FixedModePinsTheTargetToTheInitialDelay) {
+    // Adaptive off: the target is the configured initial delay no matter
+    // how jittery the link is.
+    Config cfg;
+    cfg.clock_rate_hz = 48000;
+    cfg.initial_delay = Milliseconds{120};
+    cfg.min_delay     = Milliseconds{20};
+    cfg.max_delay     = Milliseconds{400};
+    cfg.adaptive      = false;
+    cfg.max_packets   = 0;
+    cfg.max_bytes     = 0;
+    JitterBuffer jb{cfg};
+
+    TimePoint arrival = SteadyClock::now();
+    std::int64_t media_ticks = 0;
+    for (int i = 0; i < 60; ++i) {
+        const auto pv = make_view(static_cast<std::uint16_t>(i),
+                                  static_cast<std::uint32_t>(media_ticks),
+                                  /*pt*/ 96);
+        ASSERT_TRUE(pv.has_value());
+        jb.push(*pv, arrival, std::nullopt);
+        media_ticks += 960;
+        arrival += Milliseconds{(i % 2 == 0) ? 10 : 30};
+        auto frame = jb.pop(arrival + Milliseconds{450});
+        ASSERT_TRUE(frame.has_value());
+        EXPECT_EQ(jb.stats().current_delay, cfg.initial_delay);
+    }
+}
+
 }  // namespace

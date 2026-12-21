@@ -8,6 +8,12 @@
  * `"goog-cc"` (v1.1 Q1). The registry's `get_bwe()` picks whichever id
  * the engine / scheduler asks for; the engine default stays `"aimd"`.
  *
+ * Two variants of the Goog-CC estimator share that implementation and are
+ * registered under their own ids, so neither changes `"goog-cc"`:
+ * `"goog-cc-startup"` (the Hystart-lite startup probe) and
+ * `"goog-cc-legacy-trend"` (the pre-v1.5 inter-arrival-spacing delay
+ * criterion, kept for A/B and regression bisects).
+ *
  * Per ADR-001 + the MSVC static-link workaround (see audio3a / ice):
  * explicit-registration entry point `register_default_plugins()` forces
  * the .obj (with its registrar) into the consumer's link.
@@ -62,6 +68,21 @@ public:
     }
 };
 
+// The pre-v1.5 spacing trend (p3-googcc-trendline Design 5): the same
+// estimator reading the arrival series the old way.  Kept registered so an
+// A/B or a regression bisect can select it by id, without touching code.
+class GoogCcLegacyTrendPluginFactory final : public plugins::IBweFactory {
+public:
+    std::string_view id()          const noexcept override { return "goog-cc-legacy-trend"; }
+    std::string_view display_name()const noexcept override {
+        return "Goog-CC with the pre-v1.5 inter-arrival-spacing trend (opt-in)";
+    }
+    plugins::IBwe* create(plugins::BweConfig config) const override {
+        config.legacy_arrival_trend = true;
+        return new GoogCcBwe(config);
+    }
+};
+
 // ---------------------------------------------------------------------------
 // Public registration entry point
 // ---------------------------------------------------------------------------
@@ -83,6 +104,10 @@ void do_register_default_plugins() noexcept {
             nimrtc::core::PluginRegistry::instance().register_bwe(
                 std::string_view{s_goog_cc_startup_factory.id()},
                 &s_goog_cc_startup_factory);
+            static GoogCcLegacyTrendPluginFactory s_goog_cc_legacy_factory{};
+            nimrtc::core::PluginRegistry::instance().register_bwe(
+                std::string_view{s_goog_cc_legacy_factory.id()},
+                &s_goog_cc_legacy_factory);
         }
     } s_registrar;
     (void)s_registrar;

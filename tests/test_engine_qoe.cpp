@@ -421,6 +421,14 @@ protected:
         cfg.video_height        = kHeight;
         cfg.video_fps           = 30;
 
+        // These tests assert on frames reaching the sink *synchronously*
+        // after they are fed, which is the fixed-window contract.  Adaptive
+        // playout is the engine default now, and it holds a complete frame
+        // until its playout deadline -- asserting on it here would test the
+        // delay policy instead of the QoE counters.  The delay policy has
+        // its own suites (video_jb / jb).
+        cfg.video_receiver_tuning.adaptive_playout = false;
+
         // The control plane: the input event needs a transport, and the
         // DTLS app-data seam (plan G1) is the one the fake session
         // provides.

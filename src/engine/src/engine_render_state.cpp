@@ -447,6 +447,16 @@ void NimRTCEngine::note_displayed_frame(std::int64_t capture_ts_us,
 
     impl_->render.last_displayed = rec;
 
+    // p3-cmd-frame-api: a displayed frame is what a pending command has
+    // been waiting for.  The pairing rule lives in the collaborator (see
+    // `engine_command_latency.hpp`); this is only the feed.  A frame whose
+    // id could not be resolved is still reported -- as an empty id -- so an
+    // unbound command can be paired with it.
+    impl_->render.command_latency.note_displayed(
+        rec.rendered_at_us,
+        rec.has_ref_frame ? std::optional<std::uint64_t>{rec.ref_frame_id}
+                          : std::nullopt);
+
     // The bounded history: the operator's click may lag the display by
     // a frame or two, so a *recent* frame must still be resolvable by
     // its id.  The ring is bounded, so it cannot grow without bound.

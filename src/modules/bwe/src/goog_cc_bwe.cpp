@@ -34,8 +34,10 @@
 #include <cstdint>
 #include <optional>
 
-#include "arrival_trend.hpp"
 #include "loss_criterion.hpp"
+#include "arrival_trend.hpp"
+#include "overuse_detector.hpp"
+#include "trendline_estimator.hpp"
 
 namespace nimrtc::bwe {
 
@@ -84,7 +86,13 @@ struct GoogCcBwe::Impl {
     explicit Impl(plugins::BweConfig config)
         : config_(config),
           current_bps_(config.initial_bitrate_bps),
-          smoothed_bps_(config.initial_bitrate_bps) {}
+          smoothed_bps_(config.initial_bitrate_bps) {
+        // The detector's sensitivity is relative to the target (Design 2),
+        // so it starts at the configured one rather than at the calibration
+        // default.
+        overuse_detector_.set_target_bitrate(
+            static_cast<double>(current_bps_));
+    }
 
     plugins::BweConfig config_;
     std::uint32_t current_bps_;
@@ -188,7 +196,16 @@ struct GoogCcBwe::Impl {
     // threshold is finer than the measurement's own resolution.
     detail::LossCriterion loss_criterion_;
 
-    // The transport-cc delay trend (ADR-018 Decision 4).
+    // The delay signal (ADR-018 Decision 4): a trendline regression over the
+    // arrival series plus an adaptive-threshold overuse detector.  The
+    // estimator's send times are reconstructed from the arrival spacing --
+    // `BweFeedback` carries no send timestamps yet (see
+    // `TrendlineEstimator::update_arrival_delta`).
+    detail::TrendlineEstimator trendline_;
+    detail::OveruseDetector overuse_detector_;
+    // The pre-v1.5 spacing trend, kept selectable (Design 5).  It is only
+    // fed when `config_.legacy_arrival_trend` is set, so the default path
+    // pays nothing for it.
     detail::ArrivalTrend arrival_trend_;
 
     bool in_cooldown(core::TimePoint now) const {
@@ -267,10 +284,17 @@ struct GoogCcBwe::Impl {
             last_reason_ = reason;
             decrease_start_ = now;
             last_change_time_ = now;
-            // The send spacing follows the target, so the arrival-trend
-            // baseline we just compared against describes a different
-            // operating point now.
+            // The send spacing follows the target, so the delay baseline we
+            // just compared against describes a different operating point
+            // now.
+            trendline_.reset();
+            overuse_detector_.reset();
             arrival_trend_.invalidate();
+            // ...and the detector's sensitivity is expressed relative to the
+            // target, so it is told the new one (p3-googcc-trendline
+            // Design 2).  After the reset, so the floor is the starting point.
+            overuse_detector_.set_target_bitrate(
+                static_cast<double>(current_bps_));
         }
         // Note what happens when the estimate is already at the floor:
         // `next == current_bps_` and nothing moves.  The feedback is
@@ -361,17 +385,56 @@ struct GoogCcBwe::Impl {
         // twice.
         bool overuse = false;
         bool delay_overuse = false;
-        if (feedback.signal_source == plugins::NetFeedbackSource::kTransportCc) {
+        if (feedback.signal_source == plugins::NetFeedbackSource::kTransportCc &&
+            config_.legacy_arrival_trend) {
+            // Design 5: the pre-v1.5 spacing trend, kept selectable for an
+            // A/B or a regression bisect.  It is the same signal read a
+            // different way -- a spacing against a running minimum -- with
+            // a fixed 1.25x gate rather than a learned threshold.
             const detail::ArrivalTrend::Sample sample =
                 arrival_trend_.update(feedback.arrival_deltas_ms);
             delay_overuse = sample.overuse;
-            // A series that carried too few packets says nothing about
-            // the delay; the RTT gate is the fallback for it.
-            overuse = sample.valid ? sample.overuse
-                                    : is_overuse(feedback.rtt);
+            overuse = sample.valid ? sample.overuse : is_overuse(feedback.rtt);
+        } else if (feedback.signal_source ==
+                   plugins::NetFeedbackSource::kTransportCc) {
+            // Feed the whole series: the trendline is a per-packet
+            // regression, and dropping packets would change the spacing it
+            // measures.  The first delta of a feedback straddles the gap
+            // between two feedback packets, so it is skipped -- it is not a
+            // packet spacing.
+            detail::TrendlineEstimator::Sample sample;
+            for (std::size_t i = 1; i < feedback.arrival_deltas_ms.size(); ++i) {
+                sample = trendline_.update_arrival_delta(
+                    feedback.arrival_deltas_ms[i]);
+                // The detector is fed every sample, not just the last one of
+                // the series: its verdict is a *persistence* judgement
+                // measured in arrival time, so skipping the intermediate
+                // samples would skip the very evidence it accumulates.  The
+                // clock it is given is the estimator's own per-packet
+                // arrival clock -- the feedback timestamp is shared by every
+                // packet inside one feedback and would not advance.
+                if (sample.valid) {
+                    delay_overuse =
+                        overuse_detector_.detect(sample.modified_trend,
+                                                 trendline_.arrival_clock_ms()) ==
+                        detail::BandwidthUsage::kOverusing;
+                    if (delay_overuse) {
+                        break;
+                    }
+                }
+            }
+            if (sample.valid) {
+                overuse = delay_overuse;
+            } else {
+                // A series that carried too few packets says nothing about
+                // the delay; the RTT gate is the fallback for it.
+                overuse = is_overuse(feedback.rtt);
+            }
         } else {
             // The arrival series is not continuous any more: the baseline
             // describes an operating point we stopped watching.
+            trendline_.reset();
+            overuse_detector_.reset();
             arrival_trend_.invalidate();
             overuse = is_overuse(feedback.rtt);
         }
@@ -466,7 +529,10 @@ struct GoogCcBwe::Impl {
                     // The target jumped: the send spacing follows it, so the
                     // arrival-trend baseline describes a different operating
                     // point now.
-                    arrival_trend_.invalidate();
+                    trendline_.reset();
+                    overuse_detector_.reset();
+                    overuse_detector_.set_target_bitrate(
+                        static_cast<double>(current_bps_));
                 }
                 // Otherwise the raise is deferred, not dropped.
             }
@@ -586,6 +652,10 @@ struct GoogCcBwe::Impl {
                         raised_this_report_ = true;
                         last_change_time_ = feedback.timestamp;
                         last_probe_time_ = feedback.timestamp;
+                        // A raise moves the target too: the detector's
+                        // sensitivity is relative to it (Design 2).
+                        overuse_detector_.set_target_bitrate(
+                            static_cast<double>(current_bps_));
                     }
                 }
             } else {
@@ -617,7 +687,10 @@ struct GoogCcBwe::Impl {
                 current_bps_ = remb;
                 last_reason_ = plugins::BweEstimate::Reason::REMBOverride;
                 raised_this_report_ = true;
-                arrival_trend_.invalidate();
+                trendline_.reset();
+                overuse_detector_.reset();
+                overuse_detector_.set_target_bitrate(
+                    static_cast<double>(current_bps_));
                 last_change_time_ = feedback.timestamp;
                 last_probe_time_ = feedback.timestamp;
             }
@@ -680,6 +753,10 @@ struct GoogCcBwe::Impl {
         loss_criterion_.reset();
         loss_event_pending_ = false;
         startup_done_ = false;
+        trendline_.reset();
+        overuse_detector_.reset();
+        overuse_detector_.set_target_bitrate(
+            static_cast<double>(current_bps_));
         arrival_trend_.reset();
     }
 };

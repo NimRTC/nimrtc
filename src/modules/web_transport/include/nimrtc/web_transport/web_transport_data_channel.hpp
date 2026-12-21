@@ -206,6 +206,11 @@ public:
      *  (v1.2.0, WP-D). */
     [[nodiscard]] std::uint64_t dropped_messages() const noexcept;
 
+    /** Number of messages dropped because their lifetime expired
+     *  (v1.5, p3-webtransport-pr).  Always a subset of
+     *  `dropped_messages()`. */
+    [[nodiscard]] std::uint64_t expired_messages() const noexcept;
+
     /** Number of messages still waiting in the outbound queue. */
     [[nodiscard]] std::size_t pending_sends() const noexcept;
 

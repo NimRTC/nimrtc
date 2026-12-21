@@ -1578,6 +1578,37 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # ----------------------------------------------------------------------------
+# v1.5 p3-cmd-frame-api -- the command -> display latency rule.
+#
+# The rule lives in the engine's private collaborator
+# (`src/engine/src/engine_command_latency.hpp`): the caller passes both
+# instants, so the arithmetic is pinned deterministically with no clock and
+# no sleeping.  The test includes the engine's private header directory and
+# needs nothing else.
+# ----------------------------------------------------------------------------
+add_executable(test_engine_command_latency test_engine_command_latency.cpp)
+target_link_libraries(test_engine_command_latency PRIVATE
+    nimrtc::core
+    nimrtc::plugins
+    GTest::gtest_main)
+target_include_directories(test_engine_command_latency PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_engine_command_latency PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_engine_command_latency LENIENT)
+add_test(NAME test_engine_command_latency
+    COMMAND $<TARGET_FILE:test_engine_command_latency>)
+set_tests_properties(test_engine_command_latency PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    nimrtc_gtest_discover_tests(test_engine_command_latency
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 60)
+endif()
+
+# ----------------------------------------------------------------------------
 # v1-transport-manager-scaffold (A4a) — the detail::TransportManager skeleton.
 #
 # The class is an engine-private collaborator (like rtcp_processor / the

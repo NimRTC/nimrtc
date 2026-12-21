@@ -279,6 +279,10 @@ protected:
 
     static EngineConfig make_config() {
         EngineConfig cfg{};
+        // Synchronous pop: these assertions are about the frame a pushed
+        // packet produces, not about the playout delay policy.  Adaptive is
+        // the default now, so the fixed window is asked for explicitly.
+        cfg.video_receiver_tuning.adaptive_playout = false;
         cfg.transport_strategy_name = "shell";
         cfg.video_codec_name        = "h264-rdstats";
         cfg.video_sender_name       = "reference";

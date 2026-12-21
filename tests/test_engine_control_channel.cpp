@@ -52,6 +52,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -69,6 +70,7 @@
 #include <nimrtc/plugins/ice_transport.hpp>
 #include <nimrtc/rd_input/event_codec.hpp>
 #include <nimrtc/rd_input/input_event.hpp>
+#include <nimrtc/rd_input/ref_frame_binder.hpp>
 
 namespace {
 
@@ -735,6 +737,175 @@ TEST_F(EngineControlChannel, AnEmptyChannelNameDisablesTheControlPlane) {
 }
 
 // ---------------------------------------------------------------------------
+// G3 (v1.5, p3-webtransport-pr) — the control plane on a DataChannel
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief A data channel that loops its sends straight back to itself.
+ *
+ * The loopback is **synchronous**, which is the hardest case for the
+ * control plane: `send()` is called from inside `flush_control_channel()`
+ * while the engine holds the control channel's lock, so an inbound
+ * callback that fed the framing directly would take the same
+ * non-recursive lock twice and deadlock.  The engine parks the inbound
+ * bytes instead and feeds them on the tick.
+ */
+class LoopbackDataChannel final : public np::IDataChannel {
+public:
+    const char* name() const noexcept override { return "loopback-ctl-dc"; }
+    np::Status open() noexcept override { return np::kOk; }
+    void close() noexcept override {}
+
+    void open(const np::DataChannelConfig& cfg) override { last_cfg_ = cfg; }
+
+    void send(np::BufferView data) override {
+        sent_.fetch_add(1, std::memory_order_relaxed);
+        if (!on_msg_) return;
+        // The peer's bytes arrive while the sender is still on the stack.
+        on_msg_(np::BufferView{data.data(), data.size()});
+    }
+
+    void set_on_message(np::DataMessageCallback cb) noexcept override {
+        on_msg_ = std::move(cb);
+    }
+    void set_on_state(np::DataChannelStateCallback cb) noexcept override {
+        on_state_ = std::move(cb);
+    }
+
+    np::DataChannelStats stats() const noexcept override {
+        np::DataChannelStats out;
+        out.messages_sent = sent_.load(std::memory_order_relaxed);
+        return out;
+    }
+
+    np::DataChannelConfig last_cfg_{};
+
+private:
+    std::atomic<std::uint64_t> sent_{0};
+    np::DataMessageCallback on_msg_;
+    np::DataChannelStateCallback on_state_;
+};
+
+class LoopbackDataChannelFactory final : public np::IDataChannelFactory {
+public:
+    std::string_view id() const noexcept override { return "loopback-ctl-dc"; }
+    std::string_view display_name() const noexcept override {
+        return "Loopback data channel (control-plane test)";
+    }
+    np::IDataChannel* create() const override {
+        auto* instance = new LoopbackDataChannel();
+        created_.push_back(instance);
+        return instance;
+    }
+    static std::vector<LoopbackDataChannel*> created_;
+};
+
+std::vector<LoopbackDataChannel*> LoopbackDataChannelFactory::created_{};
+
+TEST_F(EngineControlChannel, TheDataChannelControlTransportIsSelectable) {
+    static LoopbackDataChannelFactory factory;
+    PluginRegistry::instance().register_datachannel(factory.id(), &factory);
+    LoopbackDataChannelFactory::created_.clear();
+
+    EngineConfig cfg = make_config();
+    cfg.datachannel_backend = "";
+    cfg.datachannel_name = "loopback-ctl-dc";
+    cfg.control_channel_transport = np::ControlChannelTransport::kDataChannel;
+
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+    EXPECT_EQ(engine.control_channel_transport(),
+              np::ControlChannelTransport::kDataChannel)
+        << "a host that asked for the DataChannel transport must get it "
+           "reported back, not a silent downgrade";
+
+    engine.close();
+}
+
+TEST_F(EngineControlChannel, ADataChannelControlRequestWithoutABackendIsAHardError) {
+    EngineConfig cfg = make_config();
+    cfg.datachannel_backend.clear();
+    cfg.datachannel_name.clear();  // no data-channel backend at all
+    cfg.control_channel_transport = np::ControlChannelTransport::kDataChannel;
+
+    NimRTCEngine engine(cfg);
+    std::uint32_t err = 0;
+    engine.set_on_error([&err](std::uint32_t code, std::string_view) {
+        err = code;
+    });
+
+    EXPECT_NE(engine.open(), 0u)
+        << "the DataChannel transport cannot exist without a backend";
+    EXPECT_NE(err, 0u);
+}
+
+TEST_F(EngineControlChannel, TheControlPlaneCarriesMessagesOverADataChannel) {
+    static LoopbackDataChannelFactory factory;
+    PluginRegistry::instance().register_datachannel(factory.id(), &factory);
+    LoopbackDataChannelFactory::created_.clear();
+
+    EngineConfig cfg = make_config();
+    cfg.datachannel_backend = "";
+    cfg.datachannel_name = "loopback-ctl-dc";
+    cfg.control_channel_transport = np::ControlChannelTransport::kDataChannel;
+
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    std::vector<std::vector<std::uint8_t>> received;
+    engine.set_on_control_message(
+        [&received](std::span<const std::uint8_t> message) {
+            received.emplace_back(message.begin(), message.end());
+        });
+
+    const std::uint8_t payload[] = {0x11, 0x22, 0x33};
+    ASSERT_EQ(engine.send_control_message(
+                  std::span<const std::uint8_t>(payload, sizeof(payload))),
+              np::kOk);
+
+    // The inbound bytes were parked during the send (the loopback is
+    // synchronous); the tick feeds them into the framing and delivers
+    // the whole message.  A deadlock here would hang the test, which is
+    // the point of the synchronous loopback.
+    for (int i = 0; i < 5; ++i) engine.tick();
+
+    ASSERT_EQ(received.size(), 1u)
+        << "the control message must survive the DataChannel round trip";
+    EXPECT_EQ(received[0], std::vector<std::uint8_t>(payload, payload + 3));
+
+    engine.close();
+}
+
+TEST_F(EngineControlChannel, TheControlDataChannelHonoursItsTtlAndReliability) {
+    static LoopbackDataChannelFactory factory;
+    PluginRegistry::instance().register_datachannel(factory.id(), &factory);
+    LoopbackDataChannelFactory::created_.clear();
+
+    EngineConfig cfg = make_config();
+    cfg.datachannel_backend = "";
+    cfg.datachannel_name = "loopback-ctl-dc";
+    cfg.control_channel_transport = np::ControlChannelTransport::kDataChannel;
+    cfg.control_channel_reliability = np::DataChannelReliability::kPartialReliableTTL;
+    cfg.control_channel_max_packet_lifetime_ms = 25;
+
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    const std::uint8_t payload[] = {0x44};
+    ASSERT_EQ(engine.send_control_message(
+                  std::span<const std::uint8_t>(payload, sizeof(payload))),
+              np::kOk);
+
+    ASSERT_FALSE(LoopbackDataChannelFactory::created_.empty());
+    const auto& ch_cfg = LoopbackDataChannelFactory::created_[0]->last_cfg_;
+    EXPECT_EQ(ch_cfg.max_packet_lifetime_ms, 25u)
+        << "the control plane's TTL must reach its channel";
+    EXPECT_EQ(ch_cfg.reliability, np::DataChannelReliability::kPartialReliableTTL);
+
+    engine.close();
+}
+
+// ---------------------------------------------------------------------------
 // G2 — the control plane on its own transport
 // ---------------------------------------------------------------------------
 
@@ -923,6 +1094,133 @@ TEST_F(EngineControlChannel, TheRefFrameAccessorIsEmptyUntilAFrameIsShown) {
     // event to name.  The binder treats this as "leave the event
     // un-stamped", not as an error.
     EXPECT_FALSE(engine.last_displayed_ref_frame_id().has_value());
+
+    engine.close();
+}
+
+// ---------------------------------------------------------------------------
+// p3-cmd-frame-api (v1.5) -- the engine-side command binding
+// ---------------------------------------------------------------------------
+
+TEST_F(EngineControlChannel, TheEngineEntryAgreesWithTheManualBinder) {
+    NimRTCEngine engine(make_config());
+    ASSERT_EQ(engine.open(), 0u);
+
+    // The manual path (module binder over the engine accessor) and the
+    // engine's own entry resolve the same frame: both go through
+    // `last_displayed_ref_frame_id()`, which is the point of moving the
+    // resolution into the engine rather than re-deriving it per host.
+    ri::RefFrameBinder binder{[&engine] {
+        return engine.last_displayed_ref_frame_id();
+    }};
+
+    // Before any frame is shown there is nothing to bind, and the binding
+    // says so instead of inventing an id.
+    const auto manual = binder.current();
+    EXPECT_FALSE(manual.has_value());
+
+    const auto bound = engine.current_command_frame();
+    EXPECT_FALSE(bound.has_ref_frame);
+    EXPECT_EQ(bound.ref_frame_id, 0u);
+    EXPECT_EQ(bound.capture_ts_us, 0);
+    EXPECT_EQ(bound.age_us, 0);
+
+    // A recorded mapping alone is not a displayed frame: the binding names
+    // what the operator *saw*, so it stays empty until the render path
+    // writes a displayed-frame record.
+    engine.record_video_ref_frame(77u, 1'000'000);
+    EXPECT_FALSE(engine.current_command_frame().has_ref_frame);
+    EXPECT_FALSE(binder.current().has_value())
+        << "the manual path and the engine entry must agree, empty or not";
+
+    engine.close();
+}
+
+TEST_F(EngineControlChannel, TheCommandEntryStartsAndBoundsTheLatencyMeasurement) {
+    NimRTCEngine a(make_config());
+    NimRTCEngine b(make_config());
+    ASSERT_EQ(a.open(), 0u);
+    ASSERT_EQ(b.open(), 0u);
+
+    const std::uint8_t payload[] = {0x11};
+    ASSERT_EQ(a.send_control_command(
+                  std::span<const std::uint8_t>(payload, sizeof(payload))),
+              np::kOk);
+
+    // Nothing was displayed, so the command waits for the next frame --
+    // it is counted as pending, not as paired.
+    auto skew = a.stats().command_frame_skew;
+    EXPECT_EQ(skew.pending_count, 1u);
+    EXPECT_EQ(skew.paired_count, 0u);
+    EXPECT_EQ(skew.dropped_count, 0u);
+
+    // The pending set is bounded: driving more commands than the bound
+    // forgets -- and counts -- the oldest instead of growing forever.
+    for (std::size_t i = 0; i < 300; ++i) {
+        ASSERT_EQ(a.send_control_command(
+                      std::span<const std::uint8_t>(payload, sizeof(payload))),
+                  np::kOk);
+    }
+    skew = a.stats().command_frame_skew;
+    EXPECT_LE(skew.pending_count, 256u) << "the pending set must stay bounded";
+    EXPECT_GT(skew.dropped_count, 0u) << "the forgotten commands must be counted";
+
+    // The session reset forgets the measurement: a command from this
+    // session must not be paired with a frame from the next one.
+    a.close();
+    EXPECT_EQ(a.stats().command_frame_skew.pending_count, 0u);
+
+    b.close();
+}
+
+TEST_F(EngineControlChannel, TheCommandEntrySendsAndStartsTheLatencyMeasurement) {
+    NimRTCEngine a(make_config());
+    NimRTCEngine b(make_config());
+    ASSERT_EQ(a.open(), 0u);
+    ASSERT_EQ(b.open(), 0u);
+
+    std::vector<std::vector<std::uint8_t>> received;
+    b.set_on_control_message(
+        [&received](std::span<const std::uint8_t> message) {
+            received.emplace_back(message.begin(), message.end());
+        });
+
+    const std::uint8_t payload[] = {0x0a, 0x0b, 0x0c};
+    ASSERT_EQ(a.send_control_command(
+                  std::span<const std::uint8_t>(payload, sizeof(payload))),
+              np::kOk);
+
+    for (int i = 0; i < 5; ++i) b.tick();
+    ASSERT_EQ(received.size(), 1u) << "the command must reach the far engine";
+    EXPECT_EQ(received[0], std::vector<std::uint8_t>(payload, payload + 3));
+
+    // The command went out with no frame to name (nothing was displayed),
+    // so it waits for the next displayed frame -- and it is counted as
+    // waiting, not as paired.
+    const auto stats = a.stats();
+    EXPECT_EQ(stats.command_frame_skew.pending_count, 1u);
+    EXPECT_EQ(stats.command_frame_skew.paired_count, 0u);
+
+    a.close();
+    b.close();
+}
+
+TEST_F(EngineControlChannel, ARefusedCommandIsNotMeasured) {
+    EngineConfig cfg = make_config();
+    cfg.control_channel_name.clear();   // the plane is off
+
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    const std::uint8_t payload[] = {0x01};
+    EXPECT_EQ(engine.send_control_command(
+                  std::span<const std::uint8_t>(payload, sizeof(payload))),
+              np::kErrNotReady);
+
+    // A command that never reached the peer cannot be reflected by a
+    // frame, so it must not sit in the pending set.
+    const auto stats = engine.stats();
+    EXPECT_EQ(stats.command_frame_skew.pending_count, 0u);
 
     engine.close();
 }

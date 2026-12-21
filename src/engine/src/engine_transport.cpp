@@ -411,6 +411,16 @@ int NimRTCEngine::tick() noexcept {
     pump_video_capture();
     pump_audio_capture();
 
+    // ---- Release the frames the video jitter buffer is holding ----------
+    // With adaptive playout (the default) the jitter buffer holds a
+    // complete frame until its playout deadline, and the deadline is
+    // reached by the *passage of time*, not by another packet arriving.
+    // Draining only on the inbound path would therefore strand the last
+    // frames of a stream forever: the packets stop, so the drain stops,
+    // and the frames sit in the buffer past their deadline.  The tick is
+    // the clock that releases them.
+    drain_video_receiver();
+
     // ---- Re-offer the held key-frame request (plan B14) -----------------
     // The limiter defers a request that arrives too soon; the retry
     // lives here because the limiter does not own a clock — the engine
@@ -529,6 +539,7 @@ int NimRTCEngine::tick() noexcept {
         impl_->session.control_stack->pump_control();
     }
     flush_control_channel();
+    drain_control_inbound_bytes();
     drain_control_messages();
 
     return ice_t_->recv();

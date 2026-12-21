@@ -176,6 +176,16 @@ struct NIMRTC_API_STABLE DataChannelStats {
      *  lifetime). */
     std::uint64_t messages_dropped = 0;
 
+    /** The subset of `messages_dropped` that was dropped because the
+     *  message's lifetime (TTL) expired (v1.5, p3-webtransport-pr).
+     *
+     *  A separate counter because "the message was too old" and "the
+     *  peer never acknowledged it" are different diagnoses: the first
+     *  says the path is too slow for the configured lifetime, the
+     *  second says the peer is stuck.  Always `<= messages_dropped`.
+     */
+    std::uint64_t messages_expired = 0;
+
     /** The messages the backend retransmitted (the application-level
      *  ARQ).  Zero for the modes that ride the transport's own
      *  retransmission. */

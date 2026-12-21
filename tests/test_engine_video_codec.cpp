@@ -150,6 +150,10 @@ TEST_F(EngineVideoCodec, registry_has_h264_codec) {
 
 TEST_F(EngineVideoCodec, engine_open_creates_video_codec) {
     EngineConfig cfg{};
+    // Synchronous pop: these assertions are about the frame a pushed
+    // packet produces, not about the playout delay policy.  Adaptive is
+    // the default now, so the fixed window is asked for explicitly.
+    cfg.video_receiver_tuning.adaptive_playout = false;
     cfg.video_codec_name = "h264";
     cfg.video_sender_name = "reference";
     cfg.video_receiver_name = "reference";
@@ -179,6 +183,10 @@ TEST_F(EngineVideoCodec, engine_open_creates_video_codec) {
 
 TEST_F(EngineVideoCodec, send_video_encodes_and_emits_packets) {
     EngineConfig cfg{};
+    // Synchronous pop: these assertions are about the frame a pushed
+    // packet produces, not about the playout delay policy.  Adaptive is
+    // the default now, so the fixed window is asked for explicitly.
+    cfg.video_receiver_tuning.adaptive_playout = false;
     cfg.video_codec_name   = "h264";
     cfg.video_sender_name  = "reference";
     cfg.video_receiver_name = "reference";
@@ -392,6 +400,10 @@ TEST_F(EngineVideoCodec, force_keyframe_causes_next_encode_keyframe) {
 
 TEST_F(EngineVideoCodec, receiver_assembles_frame_and_fires_callback) {
     EngineConfig cfg{};
+    // Synchronous pop: these assertions are about the frame a pushed
+    // packet produces, not about the playout delay policy.  Adaptive is
+    // the default now, so the fixed window is asked for explicitly.
+    cfg.video_receiver_tuning.adaptive_playout = false;
     cfg.video_codec_name    = "h264";
     cfg.video_sender_name   = "reference";
     cfg.video_receiver_name = "reference";

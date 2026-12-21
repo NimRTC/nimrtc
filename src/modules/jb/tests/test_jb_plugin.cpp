@@ -188,4 +188,65 @@ TEST(JbPluginStats, ReconfiguringCarriesTheNewCap) {
         << "the tighter cap trims the buffer to fit right away";
 }
 
+// =============================================================================
+// The seam expresses the host's intent (adaptive or not)
+//
+// `to_concrete_config()` used to hard-code `adaptive = true`, so a host had
+// no way to ask for the fixed window through `plugins::JBConfig`.  The
+// discriminator below is the delay window: with `min_depth_ms` above the
+// initial depth, an adaptive buffer is pulled to the window floor while a
+// fixed one stays on the initial delay.
+// =============================================================================
+
+namespace {
+
+/** Push 40 packets with 20 ms of media per packet and a sawtooth arrival
+ *  (alternating 0 / +20 ms), then drain each one.  The sawtooth makes the
+ *  RFC 3550 jitter estimate non-zero, so the adaptive branch really runs. */
+void drive_irregular_arrivals(nimrtc::jb::PluginAdapter& adapter) {
+    for (std::uint16_t i = 0; i < 40; ++i) {
+        auto pkt = make_packet(i, 960u * i);
+        const auto recv = static_cast<TimestampUs>(
+            static_cast<std::int64_t>(i) * 20000 + ((i % 2) ? 20000 : 0));
+        ASSERT_EQ(adapter.push(pkt, recv), nimrtc::plugins::kOk);
+        adapter.pop(recv + 1000000);
+    }
+}
+
+}  // namespace
+
+TEST(JbPluginAdaptive, TheSeamCarriesFixedMode) {
+    JBConfig cfg;
+    cfg.ssrc             = 0x11223344u;
+    cfg.clock_rate_hz    = 48000;
+    cfg.initial_depth_ms = 100;
+    cfg.min_depth_ms     = 200;
+    cfg.max_depth_ms     = 400;
+    cfg.adaptive         = false;
+
+    nimrtc::jb::PluginAdapter adapter{cfg};
+    ASSERT_EQ(adapter.open(), nimrtc::plugins::kOk);
+    drive_irregular_arrivals(adapter);
+
+    EXPECT_EQ(adapter.stats().target_level_ms, 100)
+        << "fixed mode must stay on the initial depth, not the window floor";
+}
+
+TEST(JbPluginAdaptive, TheSeamCarriesAdaptiveMode) {
+    JBConfig cfg;
+    cfg.ssrc             = 0x11223344u;
+    cfg.clock_rate_hz    = 48000;
+    cfg.initial_depth_ms = 100;
+    cfg.min_depth_ms     = 200;
+    cfg.max_depth_ms     = 400;
+    cfg.adaptive         = true;
+
+    nimrtc::jb::PluginAdapter adapter{cfg};
+    ASSERT_EQ(adapter.open(), nimrtc::plugins::kOk);
+    drive_irregular_arrivals(adapter);
+
+    EXPECT_EQ(adapter.stats().target_level_ms, 200)
+        << "adaptive mode must follow the estimator to the window floor";
+}
+
 }  // namespace

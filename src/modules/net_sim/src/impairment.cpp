@@ -47,6 +47,44 @@ ImpairmentShaper::ImpairmentShaper(const ImpairmentConfig& config) noexcept
     // The generator's seed must not be zero: the xorshift below would
     // never leave zero.
     rng_state_ = config_.seed ? config_.seed : 0x9E3779B97F4A7C15ULL;
+
+    // The Gilbert-Elliott loss model.  `burst_pct` is the share of the
+    // mean burst that is *not* a single packet, so the mean burst
+    // length is 100 / (100 - burst_pct) packets and the leave-the-bad-
+    // state probability is its reciprocal.  The enter-the-bad-state
+    // probability then follows from the stationary loss rate being
+    // `loss_pct`: pi_bad = p / (p + q) = loss, so p = q * loss / (1 -
+    // loss).  A profile with burst_pct == 0 keeps bursty_ false and its
+    // loss draws exactly as they were.
+    double burst = config_.burst_pct;
+    if (!(burst > 0.0)) burst = 0.0;            // also catches NaN
+    if (burst > 99.9) burst = 99.9;             // the burst must stay finite
+    const double loss = config_.loss_pct / 100.0;
+    if (burst > 0.0 && loss > 0.0 && loss < 1.0) {
+        const double mean_burst = 100.0 / (100.0 - burst);
+        bad_to_good_prob_ = 1.0 / mean_burst;
+        good_to_bad_prob_ =
+            bad_to_good_prob_ * loss / (1.0 - loss);
+        bursty_ = true;
+    }
+}
+
+bool ImpairmentShaper::lost() noexcept {
+    if (!bursty_) {
+        return uniform() * 100.0 < config_.loss_pct;
+    }
+    // The state decides this packet, then the state advances: a run in
+    // the bad state lasts 1 / bad_to_good_prob_ packets on average,
+    // which is what makes the loss *bursty* rather than independent
+    // with the same rate.
+    const bool lost_now = in_bad_state_;
+    const double draw = uniform();
+    if (in_bad_state_) {
+        if (draw < bad_to_good_prob_) in_bad_state_ = false;
+    } else if (draw < good_to_bad_prob_) {
+        in_bad_state_ = true;
+    }
+    return lost_now;
 }
 
 double ImpairmentShaper::uniform() noexcept {
@@ -78,8 +116,7 @@ PacketDecision ImpairmentShaper::shape(std::size_t packet_bytes,
     // The draw comes first: a dropped packet must not consume the
     // link's capacity, exactly as a packet the kernel dropped before
     // it reached the queue never did.
-    if (config_.loss_pct > 0.0 &&
-        uniform() * 100.0 < config_.loss_pct) {
+    if (config_.loss_pct > 0.0 && lost()) {
         decision.dropped = true;
         ++packets_dropped_;
         return decision;

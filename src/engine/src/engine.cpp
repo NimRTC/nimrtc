@@ -504,6 +504,10 @@ void NimRTCEngine::close() noexcept {
     // metrics are a property of the session, and a closed session's
     // reservoir is not worth keeping.
     impl_->qoe.close();
+    // p3-cmd-frame-api: the command -> display measurement is a property
+    // of the session too.  A pending command from the old session must
+    // not be paired with a frame from the next one.
+    impl_->render.command_latency.reset();
     if (ice_t_) ice_t_->close();
     // v1.4 N8: the session is over — drop the path-change ledger with it.
     impl_->session_state.path_change.reset();
@@ -566,8 +570,22 @@ void NimRTCEngine::close() noexcept {
     impl_->audio3a_concrete.reset();
     codec_plugin_.reset();
     impl_->srtp.reset();
-    // ---- The data channels the host opened (plan Track S / S6) --------
+    // ---- The control plane's DataChannel (v1.5, p3-webtransport-pr) ----
     //
+    // It is the engine's own channel (the host never sees it), so the
+    // engine closes and releases it here.  Closing before the
+    // WebTransport session is torn down below keeps the channel's
+    // non-owning session pointer valid for the whole close.
+    if (impl_->control_inbox.datachannel) {
+        impl_->control_inbox.datachannel->close();
+        impl_->control_inbox.datachannel.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->control_inbox.queue_mutex);
+        impl_->control_inbox.inbound_bytes.clear();
+        impl_->control_inbox.pending.clear();
+    }
+    // ---- The data channels the host opened (plan Track S / S6) --------
     // The engine keeps a shared handle on every channel it created (the
     // statistics need the backend's outbound counters), so the engine
     // closes them here rather than leaving them to the host's
@@ -678,6 +696,17 @@ std::unique_ptr<plugins::IDataChannel>
 NimRTCEngine::create_data_channel(
     std::string_view label,
     plugins::DataChannelReliability reliability) noexcept {
+    // The two-argument overload keeps the engine-wide lifetime: it is
+    // the pre-v1.5 behaviour, and 0 means "use the engine setting".
+    return create_data_channel(label, reliability, /*max_packet_lifetime_ms=*/0);
+}
+
+std::unique_ptr<plugins::IDataChannel>
+
+NimRTCEngine::create_data_channel(
+    std::string_view label,
+    plugins::DataChannelReliability reliability,
+    std::uint16_t max_packet_lifetime_ms) noexcept {
     // Gate 1: DataChannel disabled by config (resolved factory id empty).
     //
     // v0.14.0-rc.1: the resolved id is set by init_datachannel_registry()
@@ -808,7 +837,8 @@ NimRTCEngine::create_data_channel(
         wdc_cfg.max_retransmits =
             config_.datachannel_max_retransmits;
         wdc_cfg.max_packet_lifetime_ms =
-            config_.datachannel_max_packet_lifetime_ms;
+            max_packet_lifetime_ms != 0 ? max_packet_lifetime_ms
+                                        : config_.datachannel_max_packet_lifetime_ms;
         proxy->open(wdc_cfg);
         proxy->open();
         return proxy;
@@ -874,7 +904,9 @@ NimRTCEngine::create_data_channel(
     // WP-D4: the partial-reliability budgets are per message and reach
     // the backend, so the ARQ can enforce them.
     cfg.max_retransmits = config_.datachannel_max_retransmits;
-    cfg.max_packet_lifetime_ms = config_.datachannel_max_packet_lifetime_ms;
+    cfg.max_packet_lifetime_ms =
+        max_packet_lifetime_ms != 0 ? max_packet_lifetime_ms
+                                    : config_.datachannel_max_packet_lifetime_ms;
     proxy->open(cfg);
 
     // Arm the channel itself (the IPlugin lifecycle).  The

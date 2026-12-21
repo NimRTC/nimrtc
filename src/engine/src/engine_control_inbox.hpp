@@ -42,8 +42,11 @@
 
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <vector>
+
+#include <nimrtc/plugins/datachannel.hpp>
 
 namespace nimrtc::engine::detail {
 
@@ -81,6 +84,26 @@ public:
     /** The control messages that arrived but have not been delivered to
      *  the host yet (oldest first). */
     std::deque<std::vector<std::uint8_t>> pending;
+
+    /** Raw transport bytes that arrived on the control path but were not
+     *  fed into the channel's framing yet (v1.5, p3-webtransport-pr).
+     *
+     *  The DataChannel control transport delivers inbound bytes from
+     *  inside the outbound `send()` call (a synchronous loopback does
+     *  exactly that), while the sender already holds `channel_mutex`.
+     *  Feeding the framing there would take the same non-recursive lock
+     *  twice and deadlock, so the inbound callback parks the bytes here
+     *  (under `queue_mutex`, never `channel_mutex`) and the engine's
+     *  tick feeds them into the framing after the send returned. */
+    std::deque<std::vector<std::uint8_t>> inbound_bytes;
+
+    /** The DataChannel the control plane rides when the host asked for
+     *  `ControlChannelTransport::kDataChannel` (v1.5, p3-webtransport-pr).
+     *
+     *  Created lazily on first use: a DataChannel can only be created
+     *  once the engine is open, while the control channel is resolved
+     *  during `open()`'s module init.  Null for every other transport. */
+    std::unique_ptr<plugins::IDataChannel> datachannel;
 };
 
 }  // namespace nimrtc::engine::detail

@@ -31,10 +31,16 @@
  * The binding is input-side policy.  So this lives in `src/modules/rd_input/`
  * and not in `src/plugins/` (AGENTS.md L2 / L3).
  *
- * @note Remote-desktop plan G5 (module half).  The engine half — the
+ * @note Remote-desktop plan G5 (module half).  The engine half -- the
  *       public accessor for the current ref-frame id and the resolution of
- *       an incoming event's id against the displayed frame — is the
+ *       an incoming event's id against the displayed frame -- is the
  *       engine's.
+ * @note v1.5 (`p3-cmd-frame-api`): prefer the engine's own entry --
+ *       `NimRTCEngine::current_command_frame()` resolves the binding and
+ *       `send_control_command()` sends the command while measuring the
+ *       command -> display latency.  This binder stays for hosts that
+ *       build their event themselves; it agrees with the engine entry by
+ *       construction (both read `last_displayed_ref_frame_id()`).
  */
 
 #pragma once

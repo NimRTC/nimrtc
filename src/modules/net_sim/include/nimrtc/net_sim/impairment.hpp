@@ -127,6 +127,25 @@ struct NIMRTC_API_STABLE ImpairmentConfig {
     /** The seed of the shaper's generator.  The same seed and the same
      *  packet sequence give the same decisions on every machine. */
     std::uint64_t seed = 20261119;
+
+    /** How bursty the loss is, in percent.  Zero (the default) keeps the
+     *  uniform drop the profile has always applied.
+     *
+     *  Real radio links do not lose packets independently: a fading
+     *  channel loses a run of them, then none for a while.  A uniform
+     *  30 % drop and a bursty 30 % drop have the same long-run rate but
+     *  very different consequences for a receiver (a burst can take out
+     *  a whole frame plus its redundancy), so the 30 % baseline has to
+     *  be able to say which one it measured.
+     *
+     *  The model is Gilbert-Elliott's two states (good / bad), and
+     *  `loss_pct` stays the **overall** loss rate: the transition
+     *  probabilities are derived so that the stationary drop probability
+     *  is `loss_pct` whatever `burst_pct` is.  `burst_pct` sets the mean
+     *  burst length -- `100 / (100 - burst_pct)` packets -- so 0 is a
+     *  burst of one (independent loss), 50 is a burst of two, 90 of ten.
+     *  Values are clamped to [0, 99.9) so the burst stays finite. */
+    double burst_pct = 0.0;
 };
 
 // ---------------------------------------------------------------------------
@@ -214,6 +233,20 @@ private:
     // uniform draws, and a hand-rolled generator keeps the module free
     // of <random>'s implementation-defined distribution behaviour).
     std::uint64_t rng_state_ = 0;
+
+    // The loss model.  With `burst_pct` at its default (0) `bursty_` is
+    // false and `lost()` is the single uniform draw the profile has
+    // always made -- the default path is byte-for-byte unchanged.
+    // Otherwise the Gilbert-Elliott chain below decides, with the two
+    // transition probabilities derived so the stationary drop rate is
+    // still `loss_pct`.
+    bool   bursty_            = false;
+    bool   in_bad_state_      = false;
+    double bad_to_good_prob_  = 1.0;
+    double good_to_bad_prob_  = 0.0;
+
+    /** One loss decision, advancing the model if it is the bursty one. */
+    bool lost() noexcept;
 
     /** A uniform draw in [0, 1). */
     double uniform() noexcept;

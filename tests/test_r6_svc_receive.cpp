@@ -203,6 +203,10 @@ protected:
      *  generic VP8/VP9 path — exactly the bytes the gate needs. */
     static EngineConfig make_config() {
         EngineConfig cfg{};
+        // Synchronous pop: these assertions are about the frame a pushed
+        // packet produces, not about the playout delay policy.  Adaptive is
+        // the default now, so the fixed window is asked for explicitly.
+        cfg.video_receiver_tuning.adaptive_playout = false;
         cfg.transport_name          = "fake-ice";
         cfg.dtls_name               = "connected-dtls";
         cfg.video_codec_name        = "vp9-svc-receive";

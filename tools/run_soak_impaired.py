@@ -466,6 +466,7 @@ def run_once(args):
         "--delay-ms", str(args.delay_ms),
         "--jitter-ms", str(args.jitter_ms),
         "--reorder", str(args.reorder),
+        "--burst", str(args.burst),
         "--json", str(artifact),
     ]
     if args.rate_kbps > 0:
@@ -483,6 +484,7 @@ def run_once(args):
             "delay_ms": args.delay_ms,
             "jitter_ms": args.jitter_ms,
             "reorder_pct": args.reorder,
+            "burst_pct": args.burst,
             "rate_bps": int(args.rate_kbps * 1000) if args.rate_kbps > 0 else 0,
             "seed": args.seed,
             "seconds": args.seconds,
@@ -761,6 +763,10 @@ def build_parser():
     parser.add_argument("--reorder", type=float, default=0.0,
                         help="share of packets held back so they arrive late, "
                              "in percent")
+    parser.add_argument("--burst", type=float, default=0.0,
+                        help="how bursty the loss is, in percent (0 = "
+                             "independent loss; the overall rate is "
+                             "unchanged, only its shape)")
     parser.add_argument("--rate-kbps", type=float, default=0.0,
                         help="link capacity in kbps (0 = unlimited)")
     parser.add_argument("--seed", type=int, default=None,

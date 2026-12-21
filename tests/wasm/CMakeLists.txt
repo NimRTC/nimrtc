@@ -173,6 +173,14 @@ if(NIMRTC_BUILD_WASM_TESTS)
         ${CMAKE_SOURCE_DIR}/src/modules/jb/tests/test_jb.cpp nimrtc::jb)
     nimrtc_add_wasm_test(wasm_test_bwe
         ${CMAKE_SOURCE_DIR}/src/modules/bwe/tests/test_bwe.cpp nimrtc::bwe)
+    # `test_bwe.cpp` includes the BWE's module-internal headers
+    # (`overuse_detector.hpp`, `trendline_estimator.hpp`) to test the
+    # delay-gradient estimator directly.  The module's own test target adds
+    # `../src` for exactly that reason; this one reuses the same source file,
+    # so it needs the same include directory or the wasm leg fails to find
+    # them (the native leg never noticed because it has its own target).
+    target_include_directories(wasm_test_bwe PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/modules/bwe/src)
 endif()  # NIMRTC_BUILD_WASM_TESTS
 
 # ----------------------------------------------------------------------------

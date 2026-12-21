@@ -813,6 +813,10 @@ void RegisterE2EPlugins() {
  */
 EngineConfig make_config() {
     EngineConfig cfg{};
+    // Synchronous pop: these assertions are about the frame a pushed
+    // packet produces, not about the playout delay policy.  Adaptive is
+    // the default now, so the fixed window is asked for explicitly.
+    cfg.video_receiver_tuning.adaptive_playout = false;
     // The default ("browser-call") strategy resolves the *real*
     // `webrtc-classic` transport stack, which builds its ICE component
     // from `cfg.transport_name` — i.e. from our fake ICE factory.  (The

@@ -32,8 +32,106 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after `v1.4.2`.
 
+### Changed
+
+- **Full Goog-CC trendline delay detector (`p3-googcc-trendline`).** The
+  Goog-CC front-end judged delay by an inter-arrival-spacing trend against a
+  running minimum with a fixed 1.25x gate, plus a fixed RTT threshold -- a
+  criterion that is either too slow at low rates or noise-triggered at high
+  ones, which is exactly the wrong trade-off for a robot's queue-building
+  link. It now runs a real delay-gradient estimator: a least-squares slope
+  over a sliding window of (arrival, smoothed delay) pairs
+  (`TrendlineEstimator`), and an `OveruseDetector` whose threshold is learned
+  from the link's own noise and then scaled by the target bitrate, so the
+  same estimator is sensitive on a 4 Mbps video stream and tolerant on a
+  200 kbps control stream. Overuse must persist for 10 ms of arrival time
+  before it acts, so a single reordered pair cannot lower the bitrate, and
+  the state machine also reports Underuse so the rate can recover once the
+  queue drains. The loss criterion, REMB override, `change_interval` bound,
+  EMA smoothing and `[min, max]` clamping are untouched -- only the source of
+  the delay verdict changed -- and `plugins::IBwe` keeps its exact shape. The
+  pre-v1.5 criterion stays selectable through
+  `plugins::BweConfig::legacy_arrival_trend` (plugin id
+  `"goog-cc-legacy-trend"`) for A/B and regression bisects; the engine
+  default stays `"aimd"`, so this slice adds capability without switching
+  anything on.
+
+- **Adaptive jitter buffer is the video default (`p3-adaptive-jb-default`).**
+  `video_jb::Config::adaptive` and `EngineConfig::VideoReceiverTuning::adaptive_playout`
+  now default to `true`: on a wireless link jitter is the normal case, so the playout
+  delay tracks the smoothed interarrival jitter estimate unless a host explicitly asks
+  for a fixed window. The plugin seam was fixed at the same time -- `jb::PluginAdapter`'s
+  `to_concrete_config()` hard-coded `adaptive = true`, so `plugins::JBConfig` could not
+  express "fixed" at all; the new `adaptive` field (default `true`) is carried through
+  instead of being overwritten. The audio jitter buffer's adaptive target delay gained
+  direct behavioural tests (target rises with sawtooth arrivals, converges once jitter
+  is steady, stays inside `[min_delay, max_delay]`).
+
+- **Partial reliability completed on the WebTransport path (`p3-webtransport-pr`).**
+  The WebTransport data channel already enforced a per-message TTL and an
+  application-level ARQ, but the engine could not reach them per channel: the TTL
+  came only from the engine-wide `EngineConfig::datachannel_max_packet_lifetime_ms`,
+  and an expired message was indistinguishable from one whose retransmit budget ran
+  out. The new additive
+  `create_data_channel(label, reliability, max_packet_lifetime_ms)` overload sets
+  the lifetime per channel (0 = the engine-wide value, the two-argument overload
+  keeps its exact signature), `plugins::DataChannelStats::messages_expired` and
+  `Stats::data_channels[].messages_expired` report the expiry subset of the drops,
+  and the control plane can now actually ride a DataChannel:
+  `ControlChannelTransport::kDataChannel` used to resolve to `kNone`, and
+  `EngineConfig::control_channel_reliability` /
+  `control_channel_max_packet_lifetime_ms` configure the channel it creates. A
+  control message that expires is dropped while the channel stays open, so the
+  newest input event always gets through. The TTL is honoured only in the
+  `kPartialReliableTTL` mode -- a reliable channel never drops a message -- and
+  the engine-level acceptance covers "expired, channel still open, next message
+  delivered".
+
 ### Added
 
+- **Engine-side command-frame binding (`p3-cmd-frame-api`).** Binding a
+  control command to the frame the operator was looking at used to be the
+  host's job: every host built its own `rd_input::RefFrameBinder` over
+  `last_displayed_ref_frame_id()`, so "which frame does this command name"
+  differed between hosts. `Engine::current_command_frame()` now resolves the
+  binding in the engine -- the displayed frame's `ref_frame` id plus its
+  capture instant and age, as `CommandFrameBinding` -- and
+  `Engine::send_control_command(payload)` sends a command while starting the
+  command -> display latency measurement. The encoding of the id into an event
+  stays with the host, because the event format belongs to the `rd_input`
+  module and the engine may not include it (Layout Invariant 4 / ADR-025); the
+  manual binder path keeps working unchanged. `Stats::command_frame_skew`
+  reports the paired / dropped / pending counts and the mean / max / p99
+  latency, so a teleop host can read "is the link still usable" from the
+  statistics without a QoE collector. Pairing is stated rather than hidden: a
+  command bound to id *X* is reflected by the first displayed frame with id
+  *Y > X*, an unbound command by the next displayed frame, and a command that
+  is never reflected is dropped (and counted) at a bounded pending set. The
+  ref-frame table's contract is now documented and the four queries
+  (`record_video_ref_frame`, `ref_frame_to_capture_ts`, `capture_ts_to_ref_frame`,
+  `data_message_frame_age_us`) are `NIMRTC_API_STABLE`: 1024 ids, FIFO
+  insertion-order eviction (re-recording refreshes the timestamp without
+  making the id younger), `std::nullopt` on a miss, and the smallest id for an
+  ambiguous timestamp.
+
+- **30 % loss weak-network baseline (`p3-weaknet-30pct`).** The worst committed
+  impairment before this was 10 % loss (the arena) and 5 % + 100 ms jitter (harsh);
+  30 % was claimed in the docs and never measured. `tools/benchmark_weaknet.py` now
+  carries the opt-in `lossy-30pct` and `lossy-30pct-jitter-100ms` tiers plus a
+  `--model` mode whose numbers are a pure function of `(tier, seed)` -- reproducible
+  byte for byte, unlike a wall-clock socket measurement.
+  `net_sim::ImpairmentConfig::burst_pct` adds the Gilbert-Elliott two-state loss
+  shape (default 0 = the existing independent loss, byte-for-byte unchanged) so a
+  run can say whether its 30 % was independent or bursty; the overall rate stays
+  `loss_pct` whatever the burst. `examples/soak-p2p` now runs a control plane
+  (numbered ping/echo over the DTLS app-data channel plus heartbeats) so "the
+  control channel survived the impairment" is measured rather than asserted, and
+  `docs/benchmarks/v1.5x-weaknet-30pct.md` records the numbers and the one finding
+  that is not green: **the DTLS handshake does not converge at 30 % loss** -- it
+  stalls between 27 % and 28 %, seed-dependently, when the client's final flight is
+  lost and exponential retransmit backoff runs out the window. That is a DTLS
+  retransmit-policy issue outside this slice's write set and is recorded rather
+  than fixed here.
 - **PREEMPT_RT latency baseline (embodied-AI P2).** `docs/guides/preempt-rt.md` is the
   real-time half of the embodied-AI story: how to bound a media / control thread's wakeup
   jitter on Linux with the three knobs that each address one source of it -- CPU isolation

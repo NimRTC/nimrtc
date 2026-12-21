@@ -116,6 +116,17 @@ TIERS = (
     # loss on top — the plan §7.2 weak-network demo shape (5% 丢包 +
     # 100ms 抖动).  It is *opt-in*: a default run does not measure it.
     {"id": "harsh-5pct-100ms", "loss": 0.05, "base_ms": 20.0, "jitter_ms": 100.0, "cap_mbps": 0.0},
+    # The 30 % baseline (slice p3-weaknet-30pct): the loss a robot's
+    # wireless link really reaches when Wi-Fi is obstructed or an
+    # industrial site is noisy.  The worst committed tier before this
+    # was 10 % (the arena) and 5 % (harsh) -- 30 % was claimed in the
+    # docs and never measured.  Opt-in like the other heavy tiers.
+    {"id": "lossy-30pct", "loss": 0.30, "base_ms": 5.0, "jitter_ms": 0.0, "cap_mbps": 0.0},
+    # The same loss with 100 ms of jitter on top: a bad link is rarely
+    # bad in exactly one way, and jitter is what turns a lost packet
+    # into a late one (and a late one into a lost one).
+    {"id": "lossy-30pct-jitter-100ms", "loss": 0.30, "base_ms": 20.0,
+     "jitter_ms": 100.0, "cap_mbps": 0.0},
 )
 
 #: The tiers a default run measures.  The harsh tier is excluded: it only
@@ -123,11 +134,17 @@ TIERS = (
 #: (spec requirement 3: the harsh mode is off unless selected).  The
 #: reorder tier is also opt-in for the same reason -- and because in
 #: netem mode it is attached by ``tools/benchmark_weaknet_netem.sh``,
-#: which lists it explicitly.
+#: which lists it explicitly.  The 30 % baseline tiers are opt-in too:
+#: they are the *baseline artifact*'s profiles, not a default smoke run.
 HARSH_TIER_ID = "harsh-5pct-100ms"
 REORDER_TIER_ID = "reorder-10pct"
+WEAKNET_30_TIER_IDS = ("lossy-30pct", "lossy-30pct-jitter-100ms")
+#: Every opt-in tier: the heavy ones are only measured when --tier names
+#: them, so a default run stays the fast transport-floor smoke test it
+#: has always been.
+OPT_IN_TIER_IDS = (HARSH_TIER_ID, REORDER_TIER_ID, *WEAKNET_30_TIER_IDS)
 DEFAULT_TIERS = tuple(
-    t for t in TIERS if t["id"] not in (HARSH_TIER_ID, REORDER_TIER_ID)
+    t for t in TIERS if t["id"] not in (HARSH_TIER_ID, REORDER_TIER_ID, *WEAKNET_30_TIER_IDS)
 )
 
 # ---------------------------------------------------------------------------
@@ -356,6 +373,44 @@ def run_netem_tier(
         "p95_us": _pct(lat_us, 0.95),
         "p99_us": _pct(lat_us, 0.99),
         "max_us": lat_us[-1] if lat_us else 0.0,
+    }
+
+
+def model_tier(tier: dict, count: int, size: int, seed: int,
+               util: float = UTIL_DEFAULT) -> dict:
+    """The tier's *model* numbers -- the part a seed fully determines.
+
+    The measured latency percentiles in `run_tier` come from a real
+    socket and a real scheduler, so two runs of the same seed are two
+    samples of the same distribution, never the same bytes.  The drop
+    mask and the per-packet delays, however, are pure functions of
+    (tier, seed): they are drawn from one seeded generator before any
+    packet moves.  This function returns exactly those, so the baseline
+    artifact can pin numbers that a re-run must reproduce *exactly*, and
+    the acceptance suite can compare them without pretending a wall
+    clock is deterministic.
+    """
+    rng = random.Random(seed)
+    drop = [rng.random() < tier["loss"] for _ in range(count)]
+    ser_s = _serialization_s(tier, size)
+    delay_us = sorted(
+        (tier["base_ms"] + rng.random() * tier["jitter_ms"]) * 1000.0 + ser_s * 1e6
+        for _ in range(count)
+    )
+    dropped = sum(1 for d in drop if d)
+    return {
+        "tier": tier["id"],
+        "seed": seed,
+        "count": count,
+        "size": size,
+        "util": util,
+        "dropped": dropped,
+        "delivered": count - dropped,
+        "loss_ratio": (dropped / count) if count else 0.0,
+        "delay_us_p50": _pct(delay_us, 0.50),
+        "delay_us_p95": _pct(delay_us, 0.95),
+        "delay_us_p99": _pct(delay_us, 0.99),
+        "delay_us_max": delay_us[-1] if delay_us else 0.0,
     }
 
 
@@ -779,6 +834,17 @@ def main() -> int:
         help="output JSON path (default build/e2e/bench_weaknet.json)",
     )
     ap.add_argument(
+        "--model",
+        action="store_true",
+        help=(
+            "emit the tiers' deterministic model numbers (drop counts and "
+            "delay percentiles, a pure function of tier + seed) instead of "
+            "the wall-clock measurement.  This is what the weak-network "
+            "baseline artifacts pin: a re-run with the same seed reproduces "
+            "them byte for byte, which a socket measurement cannot promise."
+        ),
+    )
+    ap.add_argument(
         "--bwe-compare",
         action="store_true",
         help=(
@@ -824,6 +890,13 @@ def main() -> int:
                 run_netem_tier(t, args.count, args.size, util=args.util)
                 for t in tiers
             ]
+        elif args.model:
+            # No sockets, no scheduler: the numbers below are the seeded
+            # model's, so the run needs no timer and no wall clock.
+            results = [
+                model_tier(t, args.count, args.size, args.seed, util=args.util)
+                for t in tiers
+            ]
         else:
             results = [
                 run_tier(t, args.count, args.size, args.seed, util=args.util)
@@ -862,11 +935,28 @@ def main() -> int:
         # whole committed profile set, not just a default run.
         result["estimator_compare"] = run_estimator_compare(
             TIERS, args.count, args.size, args.seed)
+    if args.model:
+        # A model run is not a measurement, and the artifact says so
+        # rather than letting a reader mistake it for one.
+        result["mode"] = "model"
+        result["note"] = (
+            "deterministic model only: no sockets, no scheduler.  The drop "
+            "counts and delay percentiles are pure functions of (tier, seed), "
+            "reproducible byte for byte; they say nothing about wall-clock "
+            "latency.")
     E2E.mkdir(parents=True, exist_ok=True)
     out = Path(args.out) if args.out else E2E / "bench_weaknet.json"
     out.write_text(json.dumps(result, indent=2), encoding="utf-8")
     if args.json:
         print(json.dumps(result, indent=2))
+    elif args.model:
+        for r in results:
+            print(f"[{r['tier']}] dropped={r['dropped']}/{r['count']} "
+                  f"loss={r['loss_ratio']:.3f} "
+                  f"delay p50={r['delay_us_p50']:.0f}us "
+                  f"p95={r['delay_us_p95']:.0f}us "
+                  f"p99={r['delay_us_p99']:.0f}us")
+        print(f"wrote {out}")
     else:
         for r in results:
             print(f"[{r['tier']}] rx={r['received']}/{r['sent']} "
@@ -886,7 +976,12 @@ def main() -> int:
     # tier is *expected* to lose.  The gate there is that the link
     # delivered something and that the tiers without loss delivered
     # everything.
-    if args.mode == "netem":
+    if args.model:
+        # A model run has no sockets to fail on: its gate is that the
+        # model's own loss ratio matches the tier it was asked for.
+        ok = all(abs(r["loss_ratio"] - t["loss"]) <= (0.05 if t["loss"] else 1e-12)
+                 for r, t in zip(results, tiers))
+    elif args.mode == "netem":
         ok = all(
             r["received"] > 0
             and (r["loss_config"] > 0 or r["received"] == r["sent"])

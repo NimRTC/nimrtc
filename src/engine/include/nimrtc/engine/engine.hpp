@@ -636,6 +636,32 @@ struct NIMRTC_API_STABLE EngineConfig
     plugins::ControlChannelTransport control_channel_transport =
         plugins::ControlChannelTransport::kDtlsAppData;
 
+    /** The per-message lifetime of the control plane's DataChannel, in
+     *  milliseconds (v1.5, p3-webtransport-pr).  Consumed only when
+     *  `control_channel_transport == kDataChannel`.
+     *
+     *  The control plane is the latency-critical one: an operator's
+     *  mouse move that arrives 200 ms late is worse than one that never
+     *  arrives, because it moves the cursor backwards.  A finite
+     *  lifetime lets the old messages expire while the channel stays
+     *  open, so the newest input event always gets through.
+     *
+     *  0 = unlimited (the reliable behaviour, which is the default).
+     *  The lifetime is honoured only when the control DataChannel is
+     *  created in a partial-reliability mode; see
+     *  `control_channel_reliability`. */
+    std::uint16_t control_channel_max_packet_lifetime_ms = 0;
+
+    /** The reliability mode of the control plane's DataChannel
+     *  (v1.5, p3-webtransport-pr).  Consumed only when
+     *  `control_channel_transport == kDataChannel`.
+     *
+     *  Default `kReliableOrdered`: the control plane must not lose an
+     *  operator's click.  `kPartialReliableTTL` is what makes
+     *  `control_channel_max_packet_lifetime_ms` act. */
+    plugins::DataChannelReliability control_channel_reliability =
+        plugins::DataChannelReliability::kReliableOrdered;
+
     /** The largest control message the engine will send or accept, in
      *  bytes.  0 = the default (64 KiB).
      *
@@ -1039,8 +1065,12 @@ struct NIMRTC_API_STABLE EngineConfig
         bool          expect_fu_a         = true;
         /** Enable the adaptive playout delay of the video jitter buffer
          *  (the target delay then follows the interarrival jitter
-         *  estimate instead of being fixed). */
-        bool          adaptive_playout    = false;
+         *  estimate instead of being fixed).
+         *
+         *  On by default: a wireless link's jitter is the normal case for
+         *  an embodied deployment, so the buffer tracks it unless the host
+         *  explicitly asks for a fixed window. */
+        bool          adaptive_playout    = true;
         /** Hand the decoder a **bare** NAL unit instead of an Annex-B one.
          *
          *  The frame contract is Annex-B and every decoder NimRTC ships
@@ -3131,6 +3161,106 @@ struct NIMRTC_API_STABLE DisplayedFrameInfo {
 };
 
 /**
+ * @brief The frame binding an outgoing control command should carry
+ *        (v1.5, `p3-cmd-frame-api`).
+ *
+ * Returned by `Engine::current_command_frame()`.  It is the operator's
+ * view resolved to the frame timeline: the last displayed frame's
+ * `ref_frame` id, the capture instant that id maps to, and how old that
+ * instant already was when the binding was made.
+ *
+ * The encoding of these values into a control event belongs to the host
+ * (the `ref_frame` field is part of the `rd_input` event format, and the
+ * engine may not include that module's header).  The *resolution* is the
+ * engine's, so every host names the same frame for the same click.
+ *
+ * @see Engine::current_command_frame
+ * @see Engine::send_control_command
+ */
+struct NIMRTC_API_STABLE CommandFrameBinding {
+    /** The `ref_frame` id the command refers to.  0 when
+     *  `has_ref_frame` is false. */
+    std::uint64_t ref_frame_id = 0;
+
+    /** The capture instant of that frame, in microseconds on the
+     *  ADR-017 cross-end timeline.  0 when unknown. */
+    std::int64_t capture_ts_us = 0;
+
+    /** How old the capture instant was at binding time, in
+     *  microseconds (`now - capture_ts_us`).  0 when unknown. */
+    std::int64_t age_us = 0;
+
+    /** True when `ref_frame_id` resolves to a known frame.  False is a
+     *  legal state, not an error: the command then carries no frame
+     *  reference and is paired with the next displayed frame for the
+     *  latency measurement. */
+    bool has_ref_frame = false;
+};
+
+/**
+ * @brief Command -> display latency, measured by the engine
+ *        (v1.5, `p3-cmd-frame-api`).
+ *
+ * The question it answers: after the operator acted on frame *N*, how
+ * long until a frame that reflects the action was on the screen?
+ *
+ * Pairing is a heuristic, and it is stated rather than hidden: an
+ * outgoing command bound to `ref_frame` id *X* is paired with the first
+ * displayed frame whose id *Y* satisfies *Y > X* (the operator acted on
+ * what they saw, so the frame that reflects it is later in the same id
+ * space).  An unbound command is paired with the next displayed frame.
+ * A command that is never paired is dropped after the pending bound is
+ * reached, so the measurement cannot grow without limit.
+ *
+ * The samples are kept in a bounded reservoir (1024): the p99 is over that
+ * retained window, while the mean and max are over every sample ever
+ * recorded.  Commands still pending when the session closes are dropped
+ * with the session, not counted.
+ *
+ * ## How this differs from `input_to_photon` (`tools/rd_lan.py`)
+ *
+ * They are not the same number, and neither is a substitute for the other:
+ *
+ *   - `input_to_photon` (the QoE collector's metric, printed by the demo
+ *     script as p50 / p95) goes from an **input event** to the frame that
+ *     is displayed in response -- it includes the round trip and the
+ *     remote side's reaction, and it needs a real display path.
+ *   - `command_frame_skew` goes from a **command the engine accepted** to
+ *     the frame that reflects it, on the engine's own clock.  It is
+ *     measurable headless, and it is p99 because the question it answers
+ *     ("is the link still usable right now") is about the tail.
+ *
+ * They share the pairing heuristic (see `engine_command_latency.hpp`), so
+ * a session can compare them without wondering whether the two disagree
+ * about which frame reflects which command.
+ *
+ * @see Engine::send_control_command
+ * @see Engine::Stats::command_frame_skew
+ */
+struct NIMRTC_API_STABLE CommandFrameSkewStats {
+    /** The number of commands that were paired with a displayed frame. */
+    std::uint64_t paired_count = 0;
+
+    /** The number of commands that were forgotten unpaired because the
+     *  pending bound (256) was reached. */
+    std::uint64_t dropped_count = 0;
+
+    /** The number of commands currently waiting for their frame. */
+    std::uint64_t pending_count = 0;
+
+    /** The mean of every sample ever recorded, in microseconds. */
+    std::int64_t mean_us = 0;
+
+    /** The largest sample ever recorded, in microseconds. */
+    std::int64_t max_us = 0;
+
+    /** The 99th percentile of the retained (1024) samples, in
+     *  microseconds (nearest rank). */
+    std::int64_t p99_us = 0;
+};
+
+
+/**
  * @brief One echoed cursor movement (remote-desktop plan E6).
  *
  * The engine's input-echo seam is expressed with **plain engine types**
@@ -3256,6 +3386,15 @@ struct NIMRTC_API_STABLE DataChannelStats {
     /** The messages a partial-reliability policy dropped (the
      *  backend's own count). */
     std::uint64_t messages_dropped = 0;
+
+    /** The subset of `messages_dropped` the message lifetime (TTL)
+     *  caused (v1.5, p3-webtransport-pr) — the messages that were too
+     *  old to be worth sending.  Always `<= messages_dropped`.
+     *
+     *  NIMRTC_API_UNSTABLE: the field is additive and new; a backend
+     *  that does not distinguish the two drop causes reports 0 here
+     *  while `messages_dropped` still reports the total. */
+    std::uint64_t messages_expired = 0;
 
     /** The messages the backend retransmitted. */
     std::uint64_t messages_retransmitted = 0;
@@ -3790,6 +3929,40 @@ public:
     create_data_channel(std::string_view label,
                         plugins::DataChannelReliability reliability) noexcept;
 
+    /** Create a data channel with an explicit per-message lifetime.
+     *
+     *  v1.5 (p3-webtransport-pr): the TTL was only reachable through the
+     *  engine-wide `EngineConfig::datachannel_max_packet_lifetime_ms`, so
+     *  a host could not give a "cmd" channel a 50 ms lifetime while its
+     *  "telemetry" channel kept the engine default.  This overload adds
+     *  the per-channel selector; it is additive, the two-argument
+     *  overload keeps its exact signature and delegates here with the
+     *  engine-wide value.
+     *
+     *  `max_packet_lifetime_ms` is **honoured only in the
+     *  kPartialReliableTTL mode**.  In `kReliableOrdered` (and in the
+     *  other modes) it is ignored: a reliable channel is not allowed to
+     *  drop a message, so a lifetime has nothing to act on.  Passing 0
+     *  keeps the engine-wide `EngineConfig::datachannel_max_packet_lifetime_ms`
+     *  value (0 = unlimited).
+     *
+     *  The expiry is observable in `Stats::data_channels` as
+     *  `messages_expired` (the subset of `messages_dropped` the TTL
+     *  caused).
+     *
+     *  @param label                   The channel's identity.
+     *  @param reliability             The reliability mode.
+     *  @param max_packet_lifetime_ms  Per-message lifetime in
+     *                                 milliseconds; 0 = the engine-wide
+     *                                 setting; ignored unless the mode
+     *                                 is `kPartialReliableTTL`. */
+    NIMRTC_API_UNSTABLE
+    [[nodiscard]]
+    std::unique_ptr<plugins::IDataChannel>
+    create_data_channel(std::string_view label,
+                        plugins::DataChannelReliability reliability,
+                        std::uint16_t max_packet_lifetime_ms) noexcept;
+
     // SDP — RFC 8829 compliant -----------------------------------------
     //
     // `create_offer()` / `process_remote_sdp()` are the two engine
@@ -4253,7 +4426,7 @@ public:
     plugins::Status set_video_receive_max_layer(std::string_view stream_id,
                                                 std::uint32_t max_layer) noexcept;
 
-    // ---- Ref-frame timeline map (v1.1 T1/T2, UNSTABLE) -------------------
+    // ---- Ref-frame timeline map (v1.1 T1/T2; the contract is v1.5) ------
     //
     // Local frame-id <-> capture-timestamp registry. Unlike the ADR-017
     // cross-end timeline (peer's clock reconstructed from Sender Reports),
@@ -4264,16 +4437,32 @@ public:
     // answer "which capture instant does control message X refer to?"
     // without touching the SR tracker.
     //
-    //   - ref_frame id == plugins::VideoSourceFrame::frame_seq
+    // ## The contract (v1.5, p3-cmd-frame-api)
+    //
+    // The map used to be marked UNSTABLE with "capacity + eviction policy
+    // may be tuned".  It is a documented surface now, because a host that
+    // binds commands to frames depends on its exact semantics:
+    //
+    //   - **Identity.** `ref_frame id == plugins::VideoSourceFrame::frame_seq`
     //     (per-SSRC, strictly increasing). Reusing frame_seq avoids any
     //     ABI break on the STABLE VideoSourceFrame struct.
-    //   - record_video_ref_frame() is idempotent: re-recording an id
-    //     updates its timestamp (last-writer-wins).
-    //   - Bounded to the most recent 1024 entries (ring eviction); older
-    //     ids return nullopt from the lookups.
-    //   - data_message_frame_age_us() returns now_us - capture_ts for a
-    //     known id (T2 command-to-frame association), or nullopt when
-    //     the id is unknown.
+    //   - **Capacity.** At most `1024` ids are retained.  The bound is what
+    //     keeps a long session's memory constant; it is not a tuning knob.
+    //   - **Eviction.** When the 1025th *new* id is recorded, the **oldest
+    //     recorded** id is evicted first (insertion order, FIFO).  There is
+    //     no LRU and no timestamp ordering: an id that is looked up does
+    //     not become younger.
+    //   - **Idempotence.** Re-recording an id refreshes its timestamp
+    //     (last-writer-wins) and does **not** change its position in the
+    //     eviction order.
+    //   - **Misses.** `ref_frame_to_capture_ts()` and
+    //     `data_message_frame_age_us()` return `std::nullopt` for an
+    //     unknown or evicted id; `capture_ts_to_ref_frame()` returns
+    //     `std::nullopt` for a timestamp no retained id carries.  A miss is
+    //     never an error and never throws.
+    //   - **Ambiguous timestamps.** When several ids share a capture
+    //     timestamp, `capture_ts_to_ref_frame()` returns the **smallest**
+    //     id (the pre-v1.1 `std::map` behaviour, kept on purpose).
     //
     // Example (T2 command-frame association):
     // @code
@@ -4286,28 +4475,91 @@ public:
     //       auto age = engine.data_message_frame_age_us(42);
     //   }
     // @endcode
-    //
-    // UNSTABLE: registry capacity + eviction policy may be tuned.
 
     /** Record (or refresh) one ref_frame mapping. Idempotent. */
-    NIMRTC_API_UNSTABLE
+    NIMRTC_API_STABLE
     void record_video_ref_frame(std::uint64_t ref_frame_id,
                                 std::int64_t capture_ts_us) noexcept;
 
     /** Capture timestamp for a known ref_frame id, or nullopt. */
-    NIMRTC_API_UNSTABLE
+    NIMRTC_API_STABLE
     std::optional<std::int64_t> ref_frame_to_capture_ts(
         std::uint64_t ref_frame_id) const noexcept;
 
     /** Ref_frame id for a known capture timestamp, or nullopt. */
-    NIMRTC_API_UNSTABLE
+    NIMRTC_API_STABLE
     std::optional<std::uint64_t> capture_ts_to_ref_frame(
         std::int64_t capture_ts_us) const noexcept;
 
     /** Age (now_us - capture_ts) for a known ref_frame id, or nullopt. */
-    NIMRTC_API_UNSTABLE
+    NIMRTC_API_STABLE
     std::optional<std::int64_t> data_message_frame_age_us(
         std::uint64_t ref_frame_id) const noexcept;
+
+    // ---- The engine-side command binding (v1.5, p3-cmd-frame-api) --------
+    //
+    // Before this, binding a command to a frame was the host's job: it had
+    // to build a `rd_input::RefFrameBinder` over `last_displayed_ref_frame_id()`
+    // itself.  That is not just boilerplate -- it is the reason "which frame
+    // does this command name" differed between hosts, which is the one thing
+    // a tele-operation product must be able to explain.
+    //
+    // So the resolution moves into the engine.  What stays the host's is the
+    // *encoding*: the `ref_frame` field belongs to the `rd_input` event
+    // format, and the engine may not include that module's header
+    // (Layout Invariant 4 / ADR-025).  The host therefore asks the engine for
+    // the binding, encodes it into its event, and hands the event back:
+    //
+    // @code
+    //   const auto binding = engine.current_command_frame();
+    //   // ... encode the event, stamping `binding.ref_frame_id` ...
+    //   engine.send_control_command(encoded);
+    // @endcode
+    //
+    // The manual binder path keeps working unchanged -- this is additive.
+
+    /**
+     * @brief The binding an outgoing command should carry right now.
+     *
+     * It is the frame the operator was last shown (`last_displayed_frame()`
+     * resolved to its `ref_frame` id), with the capture instant the
+     * timeline recorded for it and how old that instant already is.
+     *
+     * `has_ref_frame == false` means nothing usable has been displayed yet
+     * (or the id fell out of the registry).  That is **not an error**: an
+     * event with no frame reference is legal on the wire, and the command
+     * is then paired with the next displayed frame.
+     *
+     * The fields are filled exactly as follows:
+     *   - `ref_frame_id`  -- the id, or 0 when `has_ref_frame` is false;
+     *   - `capture_ts_us` -- `ref_frame_to_capture_ts(ref_frame_id)`, or 0;
+     *   - `age_us`        -- `data_message_frame_age_us(ref_frame_id)`, or 0.
+     */
+    NIMRTC_API_STABLE CommandFrameBinding
+        current_command_frame() const noexcept;
+
+    /**
+     * @brief Send one control command through the engine's command entry.
+     *
+     * This is `send_control_message()` plus the frame binding: the engine
+     * resolves the current binding (the same value
+     * `current_command_frame()` returns) and starts the command ->
+     * display latency measurement from it (see `Stats::command_frame_skew`).
+     *
+     * The latency is "command sent -> a frame that reflects it displayed",
+     * where "reflects" means the first displayed frame whose `ref_frame` id
+     * is **strictly greater** than the command's -- the operator acted on
+     * the frame they saw, so the frame that reflects the action is a later
+     * one in the same id space.  An unbound command is paired with the next
+     * displayed frame.
+     *
+     * @param payload  The message bytes.  Must not be empty and must not
+     *                 exceed the configured maximum.
+     * @return The same status `send_control_message()` returns.  The
+     *         command is only measured when it was accepted.
+     */
+    NIMRTC_API_STABLE plugins::Status send_control_command(
+        std::span<const std::uint8_t> payload) noexcept;
 
     // --- DTLS/SRTP internal pipeline -----------------------------------
     //
@@ -6364,6 +6616,18 @@ public:
          */
         RemoteDesktopStats remote_desktop{};
 
+        /**
+         * @brief Command -> display latency (v1.5, `p3-cmd-frame-api`).
+         *
+         * Filled by the command entry (`send_control_command()`) and the
+         * display path (`note_displayed_frame()`).  A host that never uses
+         * the command entry sees zeroes -- the measurement costs nothing
+         * when it is not driven.
+         *
+         * @see CommandFrameSkewStats
+         */
+        CommandFrameSkewStats command_frame_skew{};
+
         // ---- ICE recovery (v1.4 N3, ADR-031) -----------------------------
         //
         // These three fields answer "what is the reconnection policy
@@ -7747,6 +8011,18 @@ private:
      *  A no-op when nothing is held. */
     void retry_pending_keyframe() noexcept;
 
+    /** Release the frames the video jitter buffer is holding.
+     *
+     *  With adaptive playout (the default) a complete frame waits in the
+     *  jitter buffer until its playout deadline, and the deadline is
+     *  reached by the passage of time rather than by another packet
+     *  arriving.  The inbound path drains the buffer when it pushes, but
+     *  a stream that stops sending would strand its last frames forever.
+     *  Called from `tick()`, which is the engine's clock.
+     *
+     *  A no-op when there is no video receiver. */
+    void drain_video_receiver() noexcept;
+
     /** Encode one staged frame and push it onto the wire.
      *
      *  The shared core of `send_video()` and of the capture pump: both
@@ -8156,6 +8432,34 @@ private:
      */
     plugins::Status send_control_bytes(core::ByteSpan bytes) noexcept;
 
+    /** Create the control plane's DataChannel on first use (v1.5,
+     *  p3-webtransport-pr).
+     *
+     *  Lazy because the control channel is resolved inside `open()`,
+     *  before the engine is open, while `create_data_channel()` requires
+     *  an open engine.  The channel is created with
+     *  `EngineConfig::control_channel_reliability` and
+     *  `EngineConfig::control_channel_max_packet_lifetime_ms`, so a
+     *  partial-reliability mode gives the control plane a per-message
+     *  lifetime: an old input event expires and the newest one gets the
+     *  bandwidth, while the channel itself stays open.
+     *
+     *  @return true when the channel exists afterwards. */
+    bool ensure_control_datachannel() noexcept;
+
+    /** Feed the control-path bytes that were parked by the inbound
+     *  callback into the channel's framing.
+     *
+     *  The DataChannel control transport delivers inbound bytes from
+     *  inside the outbound `send()` (a synchronous loopback does), while
+     *  the sender holds `channel_mutex`; feeding the framing there would
+     *  take the same non-recursive lock twice.  So the callback parks the
+     *  bytes and this method, called from the tick after the send
+     *  returned, feeds them.
+     *
+     *  @return the number of parked buffers fed. */
+    std::size_t drain_control_inbound_bytes() noexcept;
+
     /** Feed the bytes that arrived on the control path into the
      *  channel.
      *
@@ -8189,7 +8493,7 @@ private:
      *  *sends to a peer endpoint*, while the DTLS path *encrypts into
      *  the session's outbound record queue*.  So the engine asks which
      *  one it has and branches. */
-    enum class ControlTransport { kNone, kDtlsAppData, kRawControl };
+    enum class ControlTransport { kNone, kDtlsAppData, kRawControl, kDataChannel };
 
     [[nodiscard]] ControlTransport control_transport() const noexcept;
 

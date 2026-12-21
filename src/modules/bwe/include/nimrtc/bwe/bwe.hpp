@@ -17,11 +17,18 @@
  *   - EMA smoothing to avoid oscillation.
  *
  * v1.2.0 M1/M2 (ADR-018): when the driving signal is transport-cc, the
- * arrival series is turned into an inter-arrival-spacing trend, and a
- * rising spacing triggers the same multiplicative decrease a loss event
- * triggers.  That trend is the congestion signal loss-based feedback
- * cannot produce, and without it the "prefer transport-cc" policy would
- * be decorative.
+ * arrival series becomes the congestion signal, and a growing delay
+ * triggers the same multiplicative decrease a loss event triggers.  That
+ * signal is the one loss-based feedback cannot produce, and without it the
+ * "prefer transport-cc" policy would be decorative.
+ *
+ * v1.5 (`p3-googcc-trendline`): `GoogCcBwe` reads that series with a
+ * least-squares trendline (the delay gradient) and an overuse detector
+ * whose threshold adapts to the link's noise and to the target bitrate.
+ * The AIMD front-end keeps the simpler inter-arrival-spacing trend; the
+ * pre-v1.5 criterion stays selectable for the Goog-CC front-end through
+ * `plugins::BweConfig::legacy_arrival_trend` (plugin id
+ * `"goog-cc-legacy-trend"`).
  *
  * P3: replaced by Goog-CC compatible mainline as the default (see §6 /
  * §13 P3 milestone). BBR stays internal experiment.
@@ -109,14 +116,21 @@ private:
 
 /** Delay-based + loss-based bandwidth estimator, opt-in via `"goog-cc"`.
  *
- *  Simplified Goog-CC mainline: RTT-gradient (delay) signal drives a
- *  multiplicative back-off when the RTT exceeds the observed minimum by
- *  a threshold, loss events drive a multiplicative decrease, and clean
- *  feedback drives a multiplicative probe capped by the additive
- *  `increase_bps` floor. REMB override, [min, max] clamping and EMA
- *  smoothing follow the AIMD front-end so scheduler behaviour stays
- *  comparable. The engine default stays `"aimd"`; select this backend
- *  explicitly via `EngineConfig::bwe_name = "goog-cc"`.
+ *  Goog-CC mainline: the transport-cc arrival series drives a least-squares
+ *  delay gradient (the trendline), and an overuse detector whose threshold
+ *  adapts to the link's noise and to the target bitrate decides when the
+ *  gradient means a queue rather than jitter.  Overuse must persist before
+ *  it acts, so one reordered pair cannot lower the bitrate.  Loss events
+ *  drive a multiplicative decrease independently, and clean feedback drives
+ *  a multiplicative probe capped by the additive `increase_bps` floor.
+ *  REMB override, [min, max] clamping and EMA smoothing follow the AIMD
+ *  front-end so scheduler behaviour stays comparable.  The engine default
+ *  stays `"aimd"`; select this backend explicitly via
+ *  `EngineConfig::bwe_name = "goog-cc"`.
+ *
+ *  The pre-v1.5 inter-arrival-spacing criterion is kept selectable via
+ *  `plugins::BweConfig::legacy_arrival_trend` (id `"goog-cc-legacy-trend"`),
+ *  and the Hystart-lite startup probe via `"goog-cc-startup"`.
  */
 class NIMRTC_API_UNSTABLE GoogCcBwe final : public plugins::IBwe {
 public:

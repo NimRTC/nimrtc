@@ -603,6 +603,10 @@ void RegisterHwE2EPlugins() {
  */
 EngineConfig make_config() {
     EngineConfig cfg{};
+    // Synchronous pop: these assertions are about the frame a pushed
+    // packet produces, not about the playout delay policy.  Adaptive is
+    // the default now, so the fixed window is asked for explicitly.
+    cfg.video_receiver_tuning.adaptive_playout = false;
     cfg.transport_strategy_name   = "";
     cfg.transport_name            = "hw-ice-tx";
     cfg.dtls_name                 = "hw-fake-dtls";

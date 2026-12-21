@@ -48,9 +48,9 @@
  *     unit the decoder plays out;
  *   - a complete frame is held until its playout deadline
  *     (first-packet arrival + target delay) has passed;
- *   - the deadline is only enforced when `Config::adaptive` is true; the
- *     default (false) keeps the fixed-window behaviour of emitting a
- *     complete frame as soon as it is assembled.
+ *   - the deadline is only enforced when `Config::adaptive` is true
+ *     (the default); setting it false keeps the fixed-window behaviour
+ *     of emitting a complete frame as soon as it is assembled.
  *
  * The target delay follows the shared policy
  *
@@ -61,11 +61,11 @@
  * implementation; explicit `base_delay` / `min_delay` / `max_delay`
  * values override them.
  *
- * Wiring (v1.1 Q2): opt-in through the receive path —
+ * Wiring (v1.1 Q2): opt-out through the receive path —
  * `plugins::VideoReceiverConfig::adaptive_playout` /
- * `EngineConfig::video_receiver_tuning.adaptive_playout` (default off,
- * fixed-window behaviour preserved). `video_pipeline` forwards the
- * switch and drains the buffer through `pop_frame(now_us)`.
+ * `EngineConfig::video_receiver_tuning.adaptive_playout` (both on by
+ * default; set them false for the fixed-window behaviour).  `video_pipeline`
+ * forwards the switch and drains the buffer through `pop_frame(now_us)`.
  */
 
 #pragma once
@@ -120,13 +120,17 @@ struct NIMRTC_API_STABLE Config {
 
     /** Adaptive playout delay.
      *
-     *  false (default) — fixed-window behaviour: a complete frame is
-     *    emitted as soon as it is assembled; the delay settings below are
-     *    ignored.
-     *  true — the frame is held until its playout deadline has passed
-     *    (first-packet arrival + target delay), where the target delay
-     *    tracks the smoothed RFC 3550 §6.4.1 jitter estimate. */
-    bool adaptive = false;
+     *  true (default) — the frame is held until its playout deadline has
+     *    passed (first-packet arrival + target delay), where the target
+     *    delay tracks the smoothed RFC 3550 §6.4.1 jitter estimate.
+     *  false — fixed-window behaviour: a complete frame is emitted as
+     *    soon as it is assembled; the delay settings below are ignored.
+     *
+     *  Adaptive is the default because a wireless link's jitter is the
+     *  normal case, not the exception: a fixed window either waits for
+     *  nothing (too short) or waits too long (too wide).  A caller that
+     *  wants the old fixed-window behaviour has to *ask* for it. */
+    bool adaptive = true;
 
     /** Safety factor applied to the jitter estimate (4 ≈ 4 sigma). */
     double jitter_multiplier = 4.0;

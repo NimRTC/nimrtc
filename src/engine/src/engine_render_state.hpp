@@ -46,6 +46,7 @@
 #include <nimrtc/engine/engine.hpp>
 #include <nimrtc/plugins/video_sync.hpp>
 
+#include "engine_command_latency.hpp"
 #include "input_echo_controller.hpp"
 
 namespace nimrtc::engine::detail {
@@ -151,6 +152,15 @@ struct RenderState {
     // rate limit) and the counters.  The engine asks it before every
     // echo candidate.
     InputEchoController echo;
+
+    // ---- The command -> display latency (v1.5, p3-cmd-frame-api) ------
+    //
+    // The engine pairs each outgoing command with the first displayed
+    // frame that reflects it (the same strictly-greater id rule the QoE
+    // seam uses) and keeps the mean / max / p99.  It lives here, in the
+    // receive/presentation plane, because it is fed by the display path
+    // and drained by the statistics -- see `engine_command_latency.hpp`.
+    CommandLatencyState command_latency;
 };
 
 }  // namespace nimrtc::engine::detail

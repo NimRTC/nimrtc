@@ -248,6 +248,9 @@ struct WebTransportDataChannel::State {
     /** Counters (test-only surface). */
     std::uint64_t sent = 0;
     std::uint64_t dropped = 0;
+    /** The subset of `dropped` that expired (the TTL ran out), as
+     *  opposed to the ones whose retransmission budget ran out. */
+    std::uint64_t expired = 0;
     std::uint64_t retransmitted = 0;
     /** The bytes handed to the transport (plan Track S / S6). */
     std::uint64_t bytes_sent = 0;
@@ -626,10 +629,11 @@ void WebTransportDataChannel::flush_outbound() noexcept {
 
         // WP-D1: the TTL belongs to the message.  An expired message is
         // dropped — the channel and its stream stay alive.
-        if (pending.has_deadline
-            && std::chrono::steady_clock::now() > pending.deadline) {
+        const auto now = std::chrono::steady_clock::now();
+        if (pending.has_deadline && now > pending.deadline) {
             std::lock_guard<std::mutex> l{tx_mutex_};
             ++state_->dropped;
+            ++state_->expired;
             continue;
         }
 
@@ -800,6 +804,7 @@ void WebTransportDataChannel::arq_sweep() noexcept {
             // alive.
             if (f.has_deadline && now > f.deadline) {
                 ++state_->dropped;
+                ++state_->expired;
                 it = state_->inflight.erase(it);
                 continue;
             }
@@ -1113,6 +1118,12 @@ std::uint64_t WebTransportDataChannel::dropped_messages() const noexcept {
     return state_->dropped;
 }
 
+std::uint64_t WebTransportDataChannel::expired_messages() const noexcept {
+    if (!state_) return 0;
+    std::lock_guard<std::mutex> l{tx_mutex_};
+    return state_->expired;
+}
+
 std::size_t WebTransportDataChannel::pending_sends() const noexcept {
     if (!state_) return 0;
     std::lock_guard<std::mutex> l{tx_mutex_};
@@ -1138,6 +1149,7 @@ plugins::DataChannelStats WebTransportDataChannel::stats() const noexcept {
     out.messages_sent         = state_->sent;
     out.bytes_sent            = state_->bytes_sent;
     out.messages_dropped      = state_->dropped;
+    out.messages_expired      = state_->expired;
     out.messages_retransmitted = state_->retransmitted;
     // The messages that are still waiting in the outbound queue — a
     // gauge, not a counter.

@@ -305,6 +305,16 @@ TEST(VideoPipelineRtx, WithoutRtxTheOriginalPacketIsResentAsIs) {
 
 TEST(VideoPipelineRtx, TheRetransmissionRestoresTheOriginalSequenceNumber) {
     ReceiverConfig rc;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
     rc.codec        = video_frame::CodecKind::kH264;
     rc.ssrc         = kSsrc;
     rc.payload_type = kPt;
@@ -357,6 +367,16 @@ TEST(VideoPipelineRtx, TheRetransmissionRestoresTheOriginalSequenceNumber) {
 
 TEST(VideoPipelineRtx, TheRestoredPayloadLandsInTheRightFrame) {
     ReceiverConfig rc;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
     rc.codec        = video_frame::CodecKind::kH264;
     rc.ssrc         = kSsrc;
     rc.payload_type = kPt;
@@ -425,6 +445,16 @@ TEST(VideoPipelineRtx, TheRestoredPayloadLandsInTheRightFrame) {
 
 TEST(VideoPipelineRtx, TheRestoredNumberIsWhatTheBufferAccounts) {
     ReceiverConfig rc;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
     rc.codec        = video_frame::CodecKind::kH264;
     rc.ssrc         = kSsrc;
     rc.payload_type = kPt;
@@ -477,6 +507,16 @@ TEST(VideoPipelineRtx, TheRestoredNumberIsWhatTheBufferAccounts) {
 
 TEST(VideoPipelineRtx, TheRetransmissionDoesNotCreateASecondFrame) {
     ReceiverConfig rc;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
     rc.codec        = video_frame::CodecKind::kH264;
     rc.ssrc         = kSsrc;
     rc.payload_type = kPt;
@@ -512,6 +552,16 @@ TEST(VideoPipelineRtx, TheRetransmissionDoesNotCreateASecondFrame) {
 
 TEST(VideoPipelineRtx, AMalformedRetransmissionIsCounted) {
     ReceiverConfig rc;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
     rc.codec        = video_frame::CodecKind::kH264;
     rc.ssrc         = kSsrc;
     rc.payload_type = kPt;
@@ -538,6 +588,16 @@ TEST(VideoPipelineRtx, AMalformedRetransmissionIsCounted) {
 
 TEST(VideoPipelineRtx, WithoutNegotiatedRtxTheRetransmissionIsIgnored) {
     ReceiverConfig rc;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
     rc.codec        = video_frame::CodecKind::kH264;
     rc.ssrc         = kSsrc;
     rc.payload_type = kPt;
@@ -601,6 +661,16 @@ TEST(VideoPipelineRtx, TheSenderRetransmissionReachesTheRightFrame) {
     // promises -- the receiver re-frames the bare NAL unit the RFC 6184
     // §5.1 wire shape carries.
     ReceiverConfig rc;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
+    // These tests assert on the frame that a pushed packet produces
+    // *synchronously*, which is the fixed-window contract.  Adaptive
+    // playout is the default now and would hold the frame until its
+    // deadline; the delay policy has its own suites (video_jb / jb).
+    rc.jitter_buffer_config.adaptive = false;
     rc.codec        = video_frame::CodecKind::kH264;
     rc.ssrc         = kSsrc;
     rc.payload_type = kPt;
@@ -649,6 +719,10 @@ TEST(VideoPipelineRtx, ThePluginSeamCarriesTheRetransmission) {
             .ssrc            = kSsrc,
             .payload_type    = kPt,
             .rtx_payload_type = kRtxPt,
+            // The assertion below is about the payload crossing the seam
+            // synchronously, so it wants the fixed window, not the
+            // adaptive default (which would hold the frame to its deadline).
+            .jitter_buffer_config = {.adaptive = false},
         }));
 
     std::vector<std::uint8_t> bitstream;

@@ -55,6 +55,15 @@ struct NIMRTC_API_STABLE JBConfig {
     int min_depth_ms = 10;
     int target_delay_ms = 0;
 
+    /** Whether the buffer's target delay may follow the network's jitter.
+
+     *  true (default) keeps the RFC 3550 §6.4.1 estimator driving the
+     *  playout delay; false pins the target to `initial_depth_ms`, which is
+     *  what a host wants when it schedules playout itself.  A negative
+     *  `max_depth_ms` is *not* implied by false: the window still applies
+     *  to whatever delay is in force. */
+    bool adaptive = true;
+
     /**
      * @brief The hard cap on the packets the buffer holds.
      *

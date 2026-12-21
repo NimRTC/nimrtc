@@ -29,6 +29,7 @@
 
 #include "engine_control_inbox.hpp"
 #include "engine_control_seam.hpp"
+#include "engine_datachannel_state.hpp"
 #include "engine_impl.hpp"
 
 #include <mutex>
@@ -138,6 +139,59 @@ NimRTCEngine::last_displayed_ref_frame_id() const noexcept {
 }
 
 // ---------------------------------------------------------------------------
+// p3-cmd-frame-api -- the engine-side command binding
+// ---------------------------------------------------------------------------
+//
+// The host used to hold a `rd_input::RefFrameBinder` to answer "which frame
+// does this command name".  The resolution moves here; the *encoding* of the
+// id into the event stays with the host, because the event format belongs to
+// the `rd_input` module and the engine may not include it (Layout
+// Invariant 4 / ADR-025).
+
+CommandFrameBinding NimRTCEngine::current_command_frame() const noexcept {
+    CommandFrameBinding out;
+
+    // The same "what the operator saw" id `last_displayed_ref_frame_id()`
+    // reports -- one definition, so the manual binder path and this one
+    // cannot disagree.
+    const auto id = last_displayed_ref_frame_id();
+    if (!id.has_value()) return out;
+
+    out.ref_frame_id  = *id;
+    out.has_ref_frame = true;
+    if (const auto ts = ref_frame_to_capture_ts(*id); ts.has_value()) {
+        out.capture_ts_us = *ts;
+    }
+    if (const auto age = data_message_frame_age_us(*id); age.has_value()) {
+        out.age_us = *age;
+    }
+    return out;
+}
+
+plugins::Status NimRTCEngine::send_control_command(
+        std::span<const std::uint8_t> payload) noexcept {
+    // The binding is resolved *before* the send: it describes the frame the
+    // operator was looking at when they acted, and the display may well
+    // have moved on by the time the bytes are out.
+    const CommandFrameBinding binding = current_command_frame();
+    const std::int64_t sent_ts_us = detail::steady_now_us();
+
+    const plugins::Status rc = send_control_message(payload);
+    if (rc != plugins::kOk) return rc;
+
+    // Only an accepted command is measured: a refused one never reached the
+    // peer, so it cannot be reflected by a frame.
+    if (impl_ != nullptr) {
+        const std::optional<std::uint64_t> id =
+            binding.has_ref_frame
+                ? std::optional<std::uint64_t>{binding.ref_frame_id}
+                : std::nullopt;
+        impl_->render.command_latency.note_command(sent_ts_us, id);
+    }
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
 // The transport selection
 // ---------------------------------------------------------------------------
 
@@ -171,10 +225,15 @@ NimRTCEngine::control_transport() const noexcept {
             return ControlTransport::kNone;
 
         case plugins::ControlChannelTransport::kDataChannel:
-            // The DataChannel transport is not wired by the engine: a
-            // host that wants it wires the DataChannel itself (the
-            // plan's G3 transport, which needs the DTLS-SCTP
-            // association the plan's G1b describes).
+            // The DataChannel transport (the plan's G3): the control
+            // plane rides a NimRTC data channel, so it inherits the data
+            // plane's reliability policy (per-message TTL included).
+            // It needs a resolved data-channel backend; without one the
+            // channel cannot be built and the host is told so at
+            // resolve time rather than losing messages later.
+            if (!resolved_dc_factory_id_.empty()) {
+                return ControlTransport::kDataChannel;
+            }
             return ControlTransport::kNone;
 
         case plugins::ControlChannelTransport::kAuto:
@@ -270,6 +329,17 @@ uint32_t NimRTCEngine::resolve_control_channel() noexcept {
         return core::kEngineConfig;
     }
 
+    if (transport == plugins::ControlChannelTransport::kDataChannel &&
+        control_transport() != ControlTransport::kDataChannel) {
+        const std::string msg =
+            "engine: the control channel was asked to ride a DataChannel "
+            "(plan G3), but no data-channel backend is resolved "
+            "(check datachannel_backend / datachannel_name)";
+        core::log::Logger::instance().error(msg);
+        if (on_error_) on_error_(core::kEngineConfig, msg);
+        return core::kEngineConfig;
+    }
+
     // The sink: the framed bytes go to the transport the host selected.
     plugins::ControlChannelBinding binding;
     binding.transport = transport;
@@ -318,7 +388,7 @@ uint32_t NimRTCEngine::resolve_control_channel() noexcept {
 // ---------------------------------------------------------------------------
 
 plugins::Status NimRTCEngine::send_control_bytes(
-        core::ByteSpan bytes) noexcept {
+    core::ByteSpan bytes) noexcept {
     const ControlTransport transport = control_transport();
     if (transport == ControlTransport::kNone) return plugins::kErrNotReady;
 
@@ -326,6 +396,19 @@ plugins::Status NimRTCEngine::send_control_bytes(
         auto d = impl_->dtls.lock();
         if (!d) return plugins::kErrNotReady;
         return d->send_app_data(bytes);
+    }
+
+    if (transport == ControlTransport::kDataChannel) {
+        // The control DataChannel is created lazily: `control_transport()`
+        // is consulted during `open()`'s module init, when the engine is
+        // not open yet and `create_data_channel()` would refuse.  The
+        // first message is what creates it.
+        if (!impl_->control_inbox.datachannel) {
+            if (!ensure_control_datachannel()) return plugins::kErrNotReady;
+        }
+        if (!impl_->control_inbox.datachannel) return plugins::kErrNotReady;
+        impl_->control_inbox.datachannel->send(bytes);
+        return plugins::kOk;
     }
 
     // Plan G2: the control stack's own raw-UDP path.
@@ -342,6 +425,57 @@ void NimRTCEngine::flush_control_channel() noexcept {
         std::lock_guard<std::mutex> lock(impl_->control_inbox.channel_mutex);
         impl_->control_seam.flush();
     }
+}
+
+bool NimRTCEngine::ensure_control_datachannel() noexcept {
+    if (impl_->control_inbox.datachannel) return true;
+    if (state_ != State::kOpen) return false;
+
+    // The channel is the control plane's own: the reliability mode and
+    // the per-message lifetime come from the control configuration, not
+    // from the media data plane's defaults.
+    auto ch = create_data_channel("control",
+                                  config_.control_channel_reliability,
+                                  config_.control_channel_max_packet_lifetime_ms);
+    if (!ch) return false;
+
+    // The inbound half: the channel's messages are framed control-plane
+    // bytes, so they go back into the same framing the other transports
+    // feed.  The callback parks them (see `drain_control_inbound_bytes`)
+    // instead of feeding them directly: it may run inside the sender's
+    // `send()`, under `channel_mutex`.
+    ch->set_on_message(
+        [this](plugins::BufferView msg) noexcept {
+            if (msg.empty()) return;
+            std::lock_guard<std::mutex> lock(impl_->control_inbox.queue_mutex);
+            impl_->control_inbox.inbound_bytes.emplace_back(msg.begin(), msg.end());
+        });
+
+    impl_->control_inbox.datachannel = std::move(ch);
+    core::log::Logger::instance().info(
+        "engine[control]: the control plane rides a DataChannel "
+        "(reliability=" +
+        std::string{detail::datachannel_reliability_name(
+            config_.control_channel_reliability)} +
+        ", ttl_ms=" +
+        std::to_string(config_.control_channel_max_packet_lifetime_ms) + ")");
+    return true;
+}
+
+std::size_t NimRTCEngine::drain_control_inbound_bytes() noexcept {
+    std::size_t fed = 0;
+    for (;;) {
+        std::vector<std::uint8_t> bytes;
+        {
+            std::lock_guard<std::mutex> lock(impl_->control_inbox.queue_mutex);
+            if (impl_->control_inbox.inbound_bytes.empty()) break;
+            bytes = std::move(impl_->control_inbox.inbound_bytes.front());
+            impl_->control_inbox.inbound_bytes.pop_front();
+        }
+        on_control_bytes(bytes);
+        ++fed;
+    }
+    return fed;
 }
 
 // ---------------------------------------------------------------------------

@@ -339,29 +339,30 @@ public:
         // packets in submission order, so a FIFO is enough to give each
         // output its *own* timestamp instead of the current input's.
         const amf_pts pts = static_cast<amf_pts>(raw.info.capture_ts_us);
-        // A capture timestamp that does not strictly increase cannot be
-        // matched against a later packet's PTS (AMF looks packets up by
-        // exact PTS), so an out-of-order/duplicate surface would poison
-        // the FIFO.  Drop the submission-order bookkeeping for it rather
-        // than queueing an entry that can never match -- pop_pending_info
-        // falls back to buffer PTS for the packet it produces.
+        // The surface is now inside the encoder: its packet *will* come
+        // out, in submission order.  The entry must therefore be queued
+        // even when the capture PTS is not strictly increasing -- skipping
+        // it would leave every later packet matched to the previous
+        // frame's metadata (the queue can only ever be consumed once per
+        // output).  A duplicate PTS is not a problem either: the lookup
+        // takes the oldest entry with that PTS, which is the right one in
+        // submission order.  A non-monotonic PTS is only worth a warning.
         if (!pending_infos_.empty() && pts <= pending_infos_.back().first) {
             NIMRTC_LOG_WARN("amf h265 encoder: non-monotonic capture PTS " << pts
                             << " after " << pending_infos_.back().first
-                            << "; not queued in pending_infos_");
-        } else {
-            pending_infos_.emplace_back(pts, raw.info);
-            if (pending_infos_.size() > kMaxPendingInfos) {
-                // The driver has not returned a packet for the oldest
-                // queued picture within the bound -- it dropped it.
-                // Drop the oldest entry (and say so) so later packets
-                // are not permanently matched against the wrong frame.
-                NIMRTC_LOG_WARN("amf h265 encoder: pending_infos_ overflow ("
-                                << pending_infos_.size() << " > " << kMaxPendingInfos
-                                << "); dropping oldest PTS " << pending_infos_.front().first
-                                << " (driver dropped a frame?)");
-                pending_infos_.pop_front();
-            }
+                            << "; queued anyway in submission order");
+        }
+        pending_infos_.emplace_back(pts, raw.info);
+        if (pending_infos_.size() > kMaxPendingInfos) {
+            // The driver has not returned a packet for the oldest
+            // queued picture within the bound -- it dropped it.
+            // Drop the oldest entry (and say so) so later packets
+            // are not permanently matched against the wrong frame.
+            NIMRTC_LOG_WARN("amf h265 encoder: pending_infos_ overflow ("
+                            << pending_infos_.size() << " > " << kMaxPendingInfos
+                            << "); dropping oldest PTS " << pending_infos_.front().first
+                            << " (driver dropped a frame?)");
+            pending_infos_.pop_front();
         }
 
         // AMF is asynchronous: SubmitInput only queues the surface, and the

@@ -90,6 +90,7 @@ public:
         out.messages_sent         = sent_.load(std::memory_order_relaxed);
         out.bytes_sent            = bytes_sent_.load(std::memory_order_relaxed);
         out.messages_dropped      = dropped_.load(std::memory_order_relaxed);
+        out.messages_expired      = expired_.load(std::memory_order_relaxed);
         out.messages_retransmitted = retransmitted_.load(std::memory_order_relaxed);
         out.messages_pending      = pending_.load(std::memory_order_relaxed);
         return out;
@@ -116,6 +117,7 @@ public:
     }
 
     void set_dropped(std::uint64_t n) { dropped_.store(n, std::memory_order_relaxed); }
+    void set_expired(std::uint64_t n) { expired_.store(n, std::memory_order_relaxed); }
     void set_retransmitted(std::uint64_t n) { retransmitted_.store(n, std::memory_order_relaxed); }
     void set_pending(std::uint64_t n) { pending_.store(n, std::memory_order_relaxed); }
 
@@ -126,6 +128,7 @@ private:
     std::atomic<std::uint64_t> sent_{0};
     std::atomic<std::uint64_t> bytes_sent_{0};
     std::atomic<std::uint64_t> dropped_{0};
+    std::atomic<std::uint64_t> expired_{0};
     std::atomic<std::uint64_t> retransmitted_{0};
     std::atomic<std::uint64_t> pending_{0};
 
@@ -386,6 +389,68 @@ TEST_F(EngineDataChannelStats, TheBackendCountersAreRepublished) {
            "derive it";
     EXPECT_EQ(e.messages_retransmitted, 2u);
     EXPECT_EQ(e.messages_pending, 5u);
+
+    engine.close();
+}
+
+// ============================================================================
+// 4b. The per-message TTL reaches the backend (v1.5, p3-webtransport-pr)
+// ============================================================================
+
+TEST_F(EngineDataChannelStats, ThePerChannelTtlReachesTheBackend) {
+    EngineConfig cfg = make_config();
+    // The engine-wide value is the fallback; the per-channel argument
+    // must win over it.
+    cfg.datachannel_max_packet_lifetime_ms = 500;
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    auto ch = engine.create_data_channel(
+        "cmd", np::DataChannelReliability::kPartialReliableTTL, 40);
+    ASSERT_NE(ch, nullptr);
+
+    EXPECT_EQ(StubStatsFactory::created_[0]->last_cfg_.max_packet_lifetime_ms, 40u)
+        << "the per-channel lifetime must reach the backend, not the "
+           "engine-wide one";
+
+    engine.close();
+}
+
+TEST_F(EngineDataChannelStats, AZeroTtlFallsBackToTheEngineWideValue) {
+    EngineConfig cfg = make_config();
+    cfg.datachannel_max_packet_lifetime_ms = 500;
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    auto ch = engine.create_data_channel(
+        "cmd", np::DataChannelReliability::kPartialReliableTTL, 0);
+    ASSERT_NE(ch, nullptr);
+
+    EXPECT_EQ(StubStatsFactory::created_[0]->last_cfg_.max_packet_lifetime_ms, 500u)
+        << "0 means 'use the engine setting', which keeps the pre-v1.5 "
+           "behaviour of the two-argument overload";
+
+    engine.close();
+}
+
+TEST_F(EngineDataChannelStats, TheExpiredCountIsRepublishedSeparately) {
+    EngineConfig cfg = make_config();
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    auto ch = engine.create_data_channel(
+        "cmd", np::DataChannelReliability::kPartialReliableTTL, 10);
+    ASSERT_NE(ch, nullptr);
+
+    auto* stub = StubStatsFactory::created_[0];
+    stub->set_dropped(4);
+    stub->set_expired(3);
+
+    const auto s = engine.stats();
+    ASSERT_EQ(s.data_channels.size(), 1u);
+    EXPECT_EQ(s.data_channels[0].messages_dropped, 4u);
+    EXPECT_EQ(s.data_channels[0].messages_expired, 3u)
+        << "a host must be able to tell 'too old' from 'never acked'";
 
     engine.close();
 }

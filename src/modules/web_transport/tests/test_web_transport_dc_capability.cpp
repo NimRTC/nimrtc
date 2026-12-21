@@ -1076,4 +1076,100 @@ TEST(WebTransportDataChannelArq, ReliableModeDoesNotUseTheArq) {
     EXPECT_EQ(a.retransmitted_messages(), 0u);
 }
 
+// ===========================================================================
+// WP-D1 (v1.5, p3-webtransport-pr) — the expiry is observable on its own
+// ===========================================================================
+//
+// `messages_dropped` answers "how many did the policy drop"; that is not
+// enough to tell "the path is too slow for the configured lifetime" from
+// "the peer never acknowledged".  The expiry counter answers the first.
+
+TEST(WebTransportDataChannelReliability, ExpiredMessageIsCountedAsExpired) {
+    MockSession session;
+    session.set_fail_stream_sends(true);  // the transport refuses the bytes
+    WebTransportDataChannel channel(&session);
+    Collector c;
+    c.attach(channel);
+
+    DataChannelConfig cfg = make_cfg("a", DataChannelReliability::kPartialReliableTTL);
+    cfg.max_packet_lifetime_ms = 1;
+    channel.open(cfg);
+    ASSERT_EQ(channel.open(), nimrtc::plugins::kOk);
+
+    const std::vector<std::uint8_t> payload(8, 0x5A);
+    channel.send(BufferView{payload.data(), payload.size()});
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    session.flush_outbound();
+
+    EXPECT_EQ(channel.expired_messages(), 1u);
+    EXPECT_EQ(channel.stats().messages_expired, 1u)
+        << "the stats seam must carry the expiry count, not just the total";
+    EXPECT_EQ(channel.stats().messages_dropped, 1u)
+        << "the expiry is a subset of the drops, never a separate tally";
+}
+
+TEST(WebTransportDataChannelReliability, InFlightExpiryIsCountedAsExpired) {
+    MockSession sa;
+    MockSession sb;
+    sa.set_peer(&sb);
+    sb.set_peer(&sa);
+
+    WebTransportDataChannel a(&sa);
+    WebTransportDataChannel b(&sb);
+    Collector cb;
+    cb.attach(b);
+
+    DataChannelConfig cfg = make_cfg("a", DataChannelReliability::kPartialReliableTTL);
+    cfg.max_packet_lifetime_ms = 50;
+    a.open(cfg);
+    b.open(cfg);
+    ASSERT_EQ(a.open(), nimrtc::plugins::kOk);
+    ASSERT_EQ(b.open(), nimrtc::plugins::kOk);
+
+    sa.drop_next_arq_data(16);  // the message stays in flight, unacked
+    const std::vector<std::uint8_t> payload(8, 0xE6);
+    a.send(BufferView{payload.data(), payload.size()});
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    sa.flush_outbound();
+
+    EXPECT_EQ(a.expired_messages(), 1u)
+        << "an in-flight message that outlived its TTL is an expiry too";
+    EXPECT_EQ(a.dropped_messages(), 1u);
+}
+
+TEST(WebTransportDataChannelReliability, ReliableModeIgnoresTheTtl) {
+    MockSession sa;
+    MockSession sb;
+    sa.set_peer(&sb);
+    sb.set_peer(&sa);
+
+    WebTransportDataChannel a(&sa);
+    WebTransportDataChannel b(&sb);
+    Collector cb;
+    cb.attach(b);
+
+    // The reliable mode never drops: even a lifetime of 1 ms must not
+    // make the message disappear.  The TTL is documented as honoured
+    // only in the PR-TTL mode, and this is that promise.
+    DataChannelConfig cfg = make_cfg("a", DataChannelReliability::kReliableOrdered);
+    cfg.max_packet_lifetime_ms = 1;
+    a.open(cfg);
+    b.open(cfg);
+    ASSERT_EQ(a.open(), nimrtc::plugins::kOk);
+    ASSERT_EQ(b.open(), nimrtc::plugins::kOk);
+
+    sa.set_fail_stream_sends(true);
+    const std::vector<std::uint8_t> payload(8, 0xA1);
+    a.send(BufferView{payload.data(), payload.size()});
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sa.flush_outbound();
+
+    EXPECT_EQ(a.expired_messages(), 0u)
+        << "a reliable channel must not apply the TTL";
+    EXPECT_EQ(a.dropped_messages(), 0u);
+    EXPECT_TRUE(a.is_open());
+}
+
 }  // namespace

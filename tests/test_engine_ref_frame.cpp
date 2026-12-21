@@ -151,4 +151,70 @@ TEST_F(EngineRefFrame, ring_eviction_bounds_memory) {
     engine.close();
 }
 
+TEST_F(EngineRefFrame, ring_eviction_is_insertion_order_not_recency) {
+    EngineConfig cfg = make_test_config();
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    // Fill the registry exactly.
+    for (std::uint64_t i = 1; i <= 1024; ++i) {
+        engine.record_video_ref_frame(i, static_cast<std::int64_t>(i));
+    }
+
+    // Re-recording an id refreshes its timestamp but must NOT make it
+    // young again: the eviction order is insertion order, not LRU.
+    engine.record_video_ref_frame(1u, 999'999);
+    EXPECT_EQ(engine.ref_frame_to_capture_ts(1u).value(), 999'999);
+
+    // The 1025th *new* id evicts the oldest inserted one -- id 1, which
+    // was just refreshed.
+    engine.record_video_ref_frame(1025u, 1025);
+    EXPECT_FALSE(engine.ref_frame_to_capture_ts(1u).has_value())
+        << "a refreshed id must not be protected from FIFO eviction";
+    EXPECT_TRUE(engine.ref_frame_to_capture_ts(2u).has_value());
+    EXPECT_TRUE(engine.ref_frame_to_capture_ts(1025u).has_value());
+
+    engine.close();
+}
+
+TEST_F(EngineRefFrame, a_miss_does_not_corrupt_the_open_addressed_table) {
+    EngineConfig cfg = make_test_config();
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    // Fill to capacity, then hammer misses on ids that are absent.
+    for (std::uint64_t i = 1; i <= 1024; ++i) {
+        engine.record_video_ref_frame(i, static_cast<std::int64_t>(i * 10));
+    }
+    for (std::uint64_t i = 1025; i < 1200; ++i) {
+        EXPECT_FALSE(engine.ref_frame_to_capture_ts(i).has_value());
+    }
+
+    // Every retained id must still be reachable -- a broken probe chain
+    // would lose them silently after the misses.
+    for (std::uint64_t i = 1; i <= 1024; ++i) {
+        const auto ts = engine.ref_frame_to_capture_ts(i);
+        ASSERT_TRUE(ts.has_value()) << "id " << i << " was lost";
+        EXPECT_EQ(*ts, static_cast<std::int64_t>(i * 10));
+    }
+
+    engine.close();
+}
+
+TEST_F(EngineRefFrame, a_shared_timestamp_resolves_to_the_smallest_id) {
+    EngineConfig cfg = make_test_config();
+    NimRTCEngine engine(cfg);
+    ASSERT_EQ(engine.open(), 0u);
+
+    engine.record_video_ref_frame(900u, 5000);
+    engine.record_video_ref_frame(12u, 5000);
+    engine.record_video_ref_frame(400u, 5000);
+
+    const auto id = engine.capture_ts_to_ref_frame(5000);
+    ASSERT_TRUE(id.has_value());
+    EXPECT_EQ(*id, 12u) << "the pre-v1.1 std::map behaviour is the contract";
+
+    engine.close();
+}
+
 }  // namespace

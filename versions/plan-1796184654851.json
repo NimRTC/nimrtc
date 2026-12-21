@@ -394,6 +394,168 @@
       "status": "delivered",
       "baseCommit": "c0fcc8fea606b14c35f5a41864a7fdaa23bd1f2d",
       "tag": "plan-1796184654851/v11"
+    },
+    {
+      "version": "v12",
+      "dependsOn": [
+        "v11"
+      ],
+      "description": "1.5.x P3 closeout: full Goog-CC trendline estimator, 30% loss weak-network acceptance baseline, adaptive video jitter buffer default, WebTransport partial reliability (TTL), command-to-frame binding API completion, and WebRTC APM on by default for real 3A.",
+      "slices": [
+        {
+          "id": "p3-googcc-trendline",
+          "module": "bwe",
+          "title": "Full Goog-CC: trendline delay-gradient overuse detector (least-squares arrival-vs-send slope, adaptive threshold from bitrate mean/stddev, overuse state machine) behind the existing Bwe seam",
+          "writes": [
+            "src/modules/bwe/src/trendline_estimator.hpp",
+            "src/modules/bwe/src/overuse_detector.hpp",
+            "src/modules/bwe/src/goog_cc_bwe.cpp",
+            "src/modules/bwe/src/arrival_trend.hpp",
+            "src/modules/bwe/include/nimrtc/bwe/bwe.hpp",
+            "src/modules/bwe/src/bwe_plugin.cpp",
+            "src/modules/bwe/tests/test_bwe.cpp",
+            "src/modules/bwe/tests/CMakeLists.txt",
+            "src/plugins/include/nimrtc/plugins/bwe.hpp",
+            "src/engine/src/transport_manager.cpp",
+            "tests/CMakeLists.txt",
+            "docs/api/public_headers.manifest",
+            "tests/test_api_classification.cpp",
+            "CHANGELOG.md",
+            "tests/acceptance/p3-googcc-trendline/**",
+            "specs/slices/p3-googcc-trendline.md"
+          ],
+          "state": "draft"
+        },
+        {
+          "id": "p3-weaknet-30pct",
+          "module": "net_sim",
+          "title": "Weak-network baseline acceptance at 30% packet loss: run the real engine pair over the seeded impairment shaper, assert recovery and control-channel survival, record the baseline artifact",
+          "writes": [
+            "examples/soak-p2p/soak-p2p.cpp",
+            "tools/run_soak_impaired.py",
+            "tools/benchmark_weaknet.py",
+            "src/modules/net_sim/include/nimrtc/net_sim/impairment.hpp",
+            "src/modules/net_sim/src/impairment.cpp",
+            "src/modules/net_sim/tests/test_net_sim_impairment.cpp",
+            "docs/benchmarks/v1.5x-weaknet-30pct.md",
+            "CHANGELOG.md",
+            "tests/acceptance/p3-weaknet-30pct/**",
+            "specs/slices/p3-weaknet-30pct.md"
+          ],
+          "state": "draft"
+        },
+        {
+          "id": "p3-adaptive-jb-default",
+          "module": "video_jb",
+          "title": "Adaptive jitter buffer as the video default: adaptive_playout on by default, plugin seam stops hard-coding adaptive, audio adaptive-delay behaviour covered by tests",
+          "writes": [
+            "src/modules/jb/src/jb_plugin.cpp",
+            "src/modules/jb/src/jitter_buffer.cpp",
+            "src/modules/jb/include/nimrtc/jb/jitter_buffer.hpp",
+            "src/modules/jb/tests/test_jb.cpp",
+            "src/modules/jb_strategy/src/adaptive_delay.cpp",
+            "src/modules/jb_strategy/tests/test_adaptive_delay.cpp",
+            "src/modules/video_jb/src/video_jitter_buffer.cpp",
+            "src/modules/video_jb/include/nimrtc/video_jb/video_jitter_buffer.hpp",
+            "src/modules/video_jb/tests/test_video_jb.cpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/src/audio_pipeline.cpp",
+            "tests/CMakeLists.txt",
+            "CHANGELOG.md",
+            "tests/acceptance/p3-adaptive-jb-default/**",
+            "specs/slices/p3-adaptive-jb-default.md"
+          ],
+          "state": "draft"
+        },
+        {
+          "id": "p3-webtransport-pr",
+          "module": "web_transport",
+          "title": "Partial reliability completed on the WebTransport path: per-message TTL exposed through the engine DataChannel API, expiry counters observable, acceptance covering expiry while the channel stays open",
+          "writes": [
+            "src/modules/web_transport/src/web_transport_data_channel.cpp",
+            "src/modules/web_transport/include/nimrtc/web_transport/web_transport_data_channel.hpp",
+            "src/modules/web_transport/tests/test_web_transport_dc_capability.cpp",
+            "src/plugins/include/nimrtc/plugins/datachannel.hpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/src/engine_control.cpp",
+            "tests/CMakeLists.txt",
+            "CHANGELOG.md",
+            "tests/acceptance/p3-webtransport-pr/**",
+            "specs/slices/p3-webtransport-pr.md"
+          ],
+          "state": "draft"
+        },
+        {
+          "id": "p3-cmd-frame-api",
+          "module": "rd_input",
+          "title": "Command-to-frame binding API completion: engine-side binding surface instead of host-driven stamping, ref-frame registry lookup semantics documented and stable, latency metric exposed",
+          "writes": [
+            "src/modules/rd_input/include/nimrtc/rd_input/ref_frame_binder.hpp",
+            "src/modules/rd_input/src/ref_frame_binder.cpp",
+            "src/modules/rd_input/tests/test_rd_input_g5_g6.cpp",
+            "src/engine/include/nimrtc/engine/engine.hpp",
+            "src/engine/src/engine_control.cpp",
+            "src/engine/src/engine_timeline.cpp",
+            "src/engine/src/engine_render_state.cpp",
+            "src/plugins/include/nimrtc/plugins/control_channel.hpp",
+            "tests/test_engine_ref_frame.cpp",
+            "tests/test_engine_cmd_frame_skew.cpp",
+            "tests/CMakeLists.txt",
+            "CHANGELOG.md",
+            "tests/acceptance/p3-cmd-frame-api/**",
+            "specs/slices/p3-cmd-frame-api.md"
+          ],
+          "state": "draft"
+        },
+        {
+          "id": "p3-3a-apm-default",
+          "module": "audio3a",
+          "title": "Real 3A on by default: build the vendored WebRTC APM across presets and CI, flip NIMRTC_VENDORED_WEBRTC_APM on, and make the ERLE/behaviour tests run instead of skip",
+          "writes": [
+            "cmake/NimRTCVendored.cmake",
+            "CMakePresets.json",
+            ".github/workflows/ci.yml",
+            "src/third_party/webrtc_audio_processing/CMakeLists.txt",
+            "src/modules/audio3a/CMakeLists.txt",
+            "src/modules/audio3a/src/webrtc_audio3a.cpp",
+            "src/modules/audio3a/src/audio3a_plugin.cpp",
+            "src/modules/audio3a/tests/test_webrtc_audio3a.cpp",
+            "src/modules/audio3a/tests/test_audio3a_erle.cpp",
+            "src/engine/src/audio_pipeline.cpp",
+            "CHANGELOG.md",
+            "tests/acceptance/p3-3a-apm-default/**",
+            "specs/slices/p3-3a-apm-default.md"
+          ],
+          "state": "draft"
+        },
+        {
+          "id": "p3-googcc-trendline-r2",
+          "module": "",
+          "title": "Full Goog-CC: trendline delay-gradient overuse detector (least-squares arrival-vs-send slope, adaptive threshold from bitrate mean/stddev, overuse state machine) behind the existing Bwe seam",
+          "writes": [
+            "src/modules/bwe/src/trendline_estimator.hpp",
+            "src/modules/bwe/src/overuse_detector.hpp",
+            "src/modules/bwe/src/goog_cc_bwe.cpp",
+            "src/modules/bwe/src/arrival_trend.hpp",
+            "src/modules/bwe/include/nimrtc/bwe/bwe.hpp",
+            "src/modules/bwe/src/bwe_plugin.cpp",
+            "src/modules/bwe/tests/test_bwe.cpp",
+            "src/modules/bwe/tests/CMakeLists.txt",
+            "src/plugins/include/nimrtc/plugins/bwe.hpp",
+            "src/engine/src/transport_manager.cpp",
+            "tests/CMakeLists.txt",
+            "docs/api/public_headers.manifest",
+            "tests/test_api_classification.cpp",
+            "CHANGELOG.md",
+            "tests/acceptance/p3-googcc-trendline-r2/**",
+            "specs/slices/p3-googcc-trendline-r2.md"
+          ],
+          "specPath": "specs/slices/p3-googcc-trendline-r2.md",
+          "state": "draft"
+        }
+      ],
+      "status": "in_progress",
+      "baseCommit": "4fe6b5ea9447fe5d406867c5a17f777d1d4bcd14"
     }
   ],
   "status": "confirmed",

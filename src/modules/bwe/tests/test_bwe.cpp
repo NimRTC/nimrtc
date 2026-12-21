@@ -22,6 +22,12 @@
 
 #include <nimrtc/bwe/bwe.hpp>
 
+// Module-internal headers (src/, not include/): the delay-gradient estimator
+// and the overuse detector are the algorithm itself, so they are tested
+// directly.  The tests' CMakeLists adds `../src` to the include path.
+#include "overuse_detector.hpp"
+#include "trendline_estimator.hpp"
+
 namespace {
 
 using namespace nimrtc;
@@ -2090,6 +2096,243 @@ TEST(GoogCcBweTest, ANaNStartupProbeNeverWrapsTheTarget) {
     EXPECT_GE(bwe.estimate().target_bitrate_bps, before);
     EXPECT_LE(bwe.estimate().target_bitrate_bps,
               startup_config(1.0).max_bitrate_bps);
+}
+
+// -----------------------------------------------------------------------------
+// The delay-gradient (trendline) estimator and the overuse detector
+// -----------------------------------------------------------------------------
+//
+// `p3-googcc-trendline`: the delay criterion is a least-squares slope over
+// (arrival, smoothed delay) with a threshold that adapts to the target
+// bitrate, and a state machine that requires Overuse to persist.  These
+// tests drive the two internal pieces directly -- the front-end's bitrate
+// output is covered by the `GoogCcBweTest` cases above.
+
+TEST(TrendlineEstimatorTest, AFlatSeriesHasNoTrend) {
+    // Arrival tracks send exactly: the delay never changes, so the slope is
+    // zero and the detector must stay Normal.  (Acceptance criterion 1.)
+    detail::TrendlineEstimator estimator;
+    detail::OveruseDetector detector;
+    detail::BandwidthUsage verdict = detail::BandwidthUsage::kNormal;
+    double last_modified = 0.0;
+    for (int i = 0; i < 60; ++i) {
+        const double t = 10.0 * i;
+        const detail::TrendlineEstimator::Sample s =
+            estimator.update(detail::PacketTiming{t, t + 5.0});
+        if (s.valid) {
+            last_modified = s.modified_trend;
+            verdict = detector.detect(s.modified_trend, t);
+        }
+    }
+    EXPECT_NEAR(last_modified, 0.0, 1e-9);
+    EXPECT_EQ(verdict, detail::BandwidthUsage::kNormal);
+}
+
+TEST(TrendlineEstimatorTest, AGrowingDelayIsOveruse) {
+    // Arrivals fall behind sends: a queue is building.  The detector must
+    // report Overuse within the first few full windows.  (Criterion 2.)
+    detail::TrendlineEstimator estimator;
+    detail::OveruseDetector detector;
+    bool saw_overuse = false;
+    double arrival = 5.0;
+    double send = 0.0;
+    for (int i = 0; i < 80 && !saw_overuse; ++i) {
+        send += 10.0;
+        // Each packet arrives 2 ms later than the one before, on top of
+        // the base propagation delay.
+        arrival += 10.0 + 2.0;
+        const detail::TrendlineEstimator::Sample s =
+            estimator.update(detail::PacketTiming{send, arrival});
+        if (s.valid && detector.detect(s.modified_trend, arrival) ==
+                           detail::BandwidthUsage::kOverusing) {
+            saw_overuse = true;
+        }
+    }
+    EXPECT_TRUE(saw_overuse);
+}
+
+TEST(TrendlineEstimatorTest, ADrainingQueueIsUnderuse) {
+    // Arrivals catch up with sends: the queue is draining.  (Criterion 3.)
+    detail::TrendlineEstimator estimator;
+    detail::OveruseDetector detector;
+    bool saw_underuse = false;
+    double send = 0.0;
+    double arrival = 1000.0;
+    for (int i = 0; i < 80 && !saw_underuse; ++i) {
+        send += 10.0;
+        arrival += 10.0 - 1.0;
+        const detail::TrendlineEstimator::Sample s =
+            estimator.update(detail::PacketTiming{send, arrival});
+        if (s.valid && detector.detect(s.modified_trend, arrival) ==
+                           detail::BandwidthUsage::kUnderusing) {
+            saw_underuse = true;
+        }
+    }
+    EXPECT_TRUE(saw_underuse);
+}
+
+TEST(OveruseDetectorTest, TheThresholdGrowsWithTheNoiseItHasSeen) {
+    // The same magnitude, judged after a quiet history and after a noisy
+    // one: the noisy detector's threshold is the larger.  This is the
+    // adaptive part -- it is what lets one estimator serve a 200 kbps
+    // control stream and a 4 Mbps video stream.  (Criterion 4.)
+    detail::OveruseDetector quiet;
+    detail::OveruseDetector noisy;
+    double t = 0.0;
+    for (int i = 0; i < 400; ++i) {
+        t += 10.0;
+        quiet.detect(0.0, t);
+    }
+    for (int i = 0; i < 400; ++i) {
+        t += 10.0;
+        // Alternating +-0.4: a jittery link whose excursions sit just above
+        // the base threshold -- big enough to raise the bar, small enough
+        // that the adaptation's offset guard still treats them as evidence
+        // about the link (a wild sample is evidence about the sample).
+        noisy.detect((i % 2 == 0) ? -0.4 : 0.4, t);
+    }
+    EXPECT_GT(noisy.last_threshold(), quiet.last_threshold());
+    // ...and the adaptation actually moved off its floor: a detector whose
+    // threshold is pinned to the minimum would satisfy nothing here.
+    EXPECT_GT(noisy.last_threshold(), detail::OveruseDetector::Config{}.min_threshold);
+}
+
+TEST(OveruseDetectorTest, AHighTargetTightensTheThreshold) {
+    // Design 2 / criterion 4: the *same* learned history, at a higher target
+    // bitrate, must judge more sensitively.  The physical reason: the same
+    // millisecond of standing delay is a few kilobytes of queue at 200 kbps
+    // and a few dozen at 4 Mbps, so the bar in milliseconds has to shrink as
+    // the rate grows.
+    detail::OveruseDetector low;
+    detail::OveruseDetector high;
+    low.set_target_bitrate(200'000.0);
+    high.set_target_bitrate(4'000'000.0);
+
+    // Identical input history: the learned part is the same, so any
+    // difference below is the bitrate's.
+    double t = 0.0;
+    for (int i = 0; i < 200; ++i) {
+        t += 10.0;
+        low.detect((i % 2 == 0) ? -0.4 : 0.4, t);
+        high.detect((i % 2 == 0) ? -0.4 : 0.4, t);
+    }
+    EXPECT_LT(high.last_threshold(), low.last_threshold())
+        << "a higher target must be more sensitive, not less";
+
+    // The scale is clamped: an absurd target cannot make the detector
+    // trigger-happy without bound, nor deaf without bound.
+    detail::OveruseDetector absurd;
+    absurd.set_target_bitrate(1e12);
+    absurd.detect(0.4, 10.0);
+    const auto cfg = detail::OveruseDetector::Config{};
+    EXPECT_GE(absurd.last_threshold(),
+              cfg.min_threshold * cfg.min_threshold_scale);
+    EXPECT_LE(absurd.last_threshold(),
+              cfg.max_threshold * cfg.max_threshold_scale);
+
+    // ...and a non-positive bitrate is ignored rather than dividing by zero.
+    detail::OveruseDetector unchanged;
+    unchanged.detect(0.4, 10.0);
+    const double before = unchanged.last_threshold();
+    unchanged.set_target_bitrate(0.0);
+    EXPECT_EQ(unchanged.last_threshold(), before)
+        << "0 bps is not a bitrate: the previous one must stay";
+}
+
+TEST(OveruseDetectorTest, ASingleSpikeIsNotOveruse) {
+    // One sample above the threshold held for less than the persistence
+    // window must not be reported as Overuse: a reordered pair is not a
+    // queue.  (Criterion 5.)
+    detail::OveruseDetector detector;
+    double t = 0.0;
+    for (int i = 0; i < 20; ++i) {
+        t += 10.0;
+        detector.detect(0.5, t);
+    }
+    // A single large spike, then back to normal.
+    EXPECT_EQ(detector.detect(1000.0, t + 10.0),
+              detail::BandwidthUsage::kNormal);
+    EXPECT_NE(detector.detect(0.5, t + 20.0),
+              detail::BandwidthUsage::kOverusing);
+}
+
+TEST(OveruseDetectorTest, APersistentOveruseIsReported) {
+    // The same magnitude, held long enough, is reported.  (Criterion 6's
+    // detector half.)
+    detail::OveruseDetector detector;
+    double t = 0.0;
+    for (int i = 0; i < 20; ++i) {
+        t += 10.0;
+        detector.detect(0.5, t);
+    }
+    bool saw = false;
+    for (int i = 0; i < 30 && !saw; ++i) {
+        t += 10.0;
+        saw = detector.detect(1000.0, t) == detail::BandwidthUsage::kOverusing;
+    }
+    EXPECT_TRUE(saw);
+}
+
+TEST(TrendlineEstimatorTest, AReorderDoesNotInflateTheTrend) {
+    // transport-cc reports in sequence order: a swapped pair arrives with a
+    // decreasing arrival time.  The regression sorts its window by arrival,
+    // so a swap perturbs the estimate instead of corrupting it -- and it
+    // must not read as overuse on an otherwise flat path.
+    detail::TrendlineEstimator estimator;
+    detail::OveruseDetector detector;
+    double send = 0.0;
+    double arrival = 0.0;
+    bool overuse = false;
+    for (int i = 0; i < 100; ++i) {
+        send += 10.0;
+        arrival += 10.0;
+        // Every tenth packet is delivered 3 ms early (it overtook its
+        // predecessor) and the next one pays it back.
+        double this_arrival = arrival;
+        if (i % 10 == 5) {
+            this_arrival -= 3.0;
+        } else if (i % 10 == 6) {
+            this_arrival += 3.0;
+        }
+        const detail::TrendlineEstimator::Sample s =
+            estimator.update(detail::PacketTiming{send, this_arrival});
+        if (s.valid &&
+            detector.detect(s.modified_trend, this_arrival) ==
+                detail::BandwidthUsage::kOverusing) {
+            overuse = true;
+        }
+    }
+    EXPECT_FALSE(overuse);
+}
+
+TEST(TrendlineEstimatorTest, ResetForgetsTheHistory) {
+    detail::TrendlineEstimator estimator;
+    for (int i = 0; i < 40; ++i) {
+        estimator.update(detail::PacketTiming{10.0 * i, 10.0 * i + 1.0});
+    }
+    estimator.reset();
+    // The first packet after a reset only establishes the reference.
+    const detail::TrendlineEstimator::Sample s =
+        estimator.update(detail::PacketTiming{0.0, 1.0});
+    EXPECT_FALSE(s.valid);
+    EXPECT_EQ(s.samples, 0u);
+}
+
+TEST(GoogCcBweTest, TheLegacyTrendRemainsSelectable) {
+    // Design 5: the old spacing criterion is kept, not deleted, so an A/B or
+    // a regression bisect can select it.  The default must stay the
+    // trendline -- the two are distinguishable by their config flag, which
+    // is what this pins.
+    plugins::BweConfig cfg;
+    EXPECT_FALSE(cfg.legacy_arrival_trend)
+        << "the trendline must be the default; the legacy trend is opt-in";
+
+    GoogCcBwe trendline_impl{cfg};
+    cfg.legacy_arrival_trend = true;
+    GoogCcBwe legacy_impl{cfg};
+
+    EXPECT_FALSE(trendline_impl.config().legacy_arrival_trend);
+    EXPECT_TRUE(legacy_impl.config().legacy_arrival_trend);
 }
 
 // -----------------------------------------------------------------------------

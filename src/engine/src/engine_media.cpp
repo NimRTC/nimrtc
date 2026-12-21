@@ -544,6 +544,24 @@ void NimRTCEngine::handle_rtcp(plugins::BufferView view) noexcept {
 
 
 // ---------------------------------------------------------------------------
+// The video jitter buffer's clock
+// ---------------------------------------------------------------------------
+
+void NimRTCEngine::drain_video_receiver() noexcept {
+    if (!video_receiver_) return;
+
+    // With adaptive playout (the default) a complete frame waits in the
+    // jitter buffer until its playout deadline.  The inbound path drains the
+    // buffer whenever it pushes, but a deadline is reached by the passage of
+    // time: if the peer stops sending, nothing would ever release the frames
+    // still held.  The tick is that clock.
+    const auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    video_receiver_->tick(static_cast<std::int64_t>(now_us));
+}
+
+
+// ---------------------------------------------------------------------------
 // The key-frame storm limiter (remote-desktop plan B14)
 // ---------------------------------------------------------------------------
 
@@ -1390,6 +1408,23 @@ NimRTCEngine::Stats NimRTCEngine::stats() const noexcept {
         out.qoe = impl_->qoe.snapshot();
     }
 
+    // ---- The command -> display latency (v1.5, p3-cmd-frame-api) ---------
+    //
+    // Paired by `send_control_command()` and the display path.  Zeroes when
+    // the host never used the command entry -- the measurement is opt-in by
+    // construction, not by configuration.
+    if (impl_ != nullptr) {
+        auto& skew = out.command_frame_skew;
+        const auto& cl = impl_->render.command_latency;
+        skew.paired_count  = cl.matched();
+        skew.dropped_count = cl.unmatched();
+        skew.pending_count = static_cast<std::uint64_t>(cl.pending());
+        skew.mean_us       = cl.mean_us();
+        skew.max_us        = cl.max_us();
+        skew.p99_us        = cl.p99_us();
+    }
+
+
     // ---- The transport plane (plan Track S / S5) -------------------------
     //
     // The ICE / DTLS / SRTP path the session runs over.  The projection
@@ -1437,6 +1472,7 @@ NimRTCEngine::Stats NimRTCEngine::stats() const noexcept {
                 cs.messages_sent         = bs.messages_sent;
                 cs.bytes_sent           = bs.bytes_sent;
                 cs.messages_dropped     = bs.messages_dropped;
+                cs.messages_expired     = bs.messages_expired;
                 cs.messages_retransmitted = bs.messages_retransmitted;
                 cs.messages_pending     = bs.messages_pending;
             }

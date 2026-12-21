@@ -65,6 +65,26 @@ InboundPacket make_packet(std::uint16_t seq,
 } // namespace
 
 // -----------------------------------------------------------------------------
+// Defaults
+// -----------------------------------------------------------------------------
+
+TEST(VideoJb, AdaptiveIsTheDefault) {
+    // A wireless link's jitter is the normal case: the buffer tracks it
+    // unless the caller explicitly asks for a fixed window.
+    EXPECT_TRUE(Config{}.adaptive);
+
+    // And the default config really gates: a complete frame that arrives now
+    // is not handed out before its playout deadline.
+    auto jb = create({});
+    std::uint8_t nalu[] = {0x65, 0xAA};
+    jb->insert(make_packet(100, 1000, /*marker=*/true, {nalu, sizeof(nalu)},
+                           /*arrival_us=*/0));
+    EXPECT_EQ(jb->pop_frame(/*now_us=*/0), nullptr)
+        << "adaptive by default means the playout deadline is enforced";
+    EXPECT_NE(jb->pop_frame(/*now_us=*/400'000), nullptr);
+}
+
+// -----------------------------------------------------------------------------
 // Basic emission
 // -----------------------------------------------------------------------------
 
@@ -373,9 +393,12 @@ TEST(VideoJbAdaptive, GateHoldsFrameUntilPlayoutDeadline) {
 }
 
 TEST(VideoJbAdaptive, FixedModeIgnoresGate) {
-    // Default config is fixed-window: the timed overload must behave
-    // like the immediate one (no deadline gate).
-    auto jb = create({});
+    // Fixed-window mode: the timed overload must behave like the
+    // immediate one (no deadline gate).  Adaptive is the default now, so
+    // a caller that wants the legacy behaviour has to ask for it.
+    Config cfg;
+    cfg.adaptive = false;
+    auto jb = create(cfg);
     std::uint8_t nalu[] = {0x65, 0xAA};
     EXPECT_TRUE(jb->insert(make_packet(100, 0, /*marker=*/true,
                                        {nalu, sizeof(nalu)},

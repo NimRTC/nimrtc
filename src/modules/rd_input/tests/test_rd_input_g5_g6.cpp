@@ -269,6 +269,31 @@ TEST(RdInputG5, BinderWithoutAProviderIsHarmless) {
     EXPECT_FALSE(event.ref_frame.has_value());
 }
 
+// v1.5 (p3-cmd-frame-api): `current()` is the query the engine's own entry
+// is built on -- it answers "which frame does a command name" *without*
+// stamping an event, which is what a host needs when it encodes the event
+// itself.  It must be the provider's answer, unchanged, and it must agree
+// with what `stamp()` would write.
+TEST(RdInputG5, BinderCurrentAgreesWithStamp) {
+    std::optional<std::uint64_t> current = 9u;
+    RefFrameBinder binder{[&current]() -> std::optional<std::uint64_t> { return current; }};
+
+    EXPECT_TRUE(binder.has_provider());
+    ASSERT_TRUE(binder.current().has_value());
+    EXPECT_EQ(*binder.current(), 9u);
+
+    InputEvent event = make_mouse_move(1, 1);
+    EXPECT_TRUE(binder.stamp(event));
+    EXPECT_EQ(event.ref_frame, binder.current());
+
+    // With no frame, both report "absent" -- the un-stamped event is the
+    // legal wire state, not an error.
+    current = std::nullopt;
+    EXPECT_FALSE(binder.current().has_value());
+    EXPECT_FALSE(binder.stamp(event));
+    EXPECT_EQ(event.ref_frame, binder.current());
+}
+
 // ---------------------------------------------------------------------------
 // G6 — the dead-man switch and the heartbeat
 // ---------------------------------------------------------------------------

@@ -102,16 +102,30 @@ public:
     /** Record a displayed frame and pair it with every command it
      *  reflects.
      *
+     *  A command that carries a frame id is paired when the displayed id is
+     *  strictly greater (the frame reflects every command sent before it).
+     *  A command with no binding can only be paired with the *next*
+     *  displayed frame -- one command per frame, the oldest first.  Pairing
+     *  all of them with the same frame would attribute one frame's latency
+     *  to every unbound command in flight and hide the real wait of the
+     *  rest.
+     *
      *  @param displayed_ts_us  the display instant (engine clock).
      *  @param ref_frame_id     the displayed frame's id, or empty when the
      *                          frame could not be resolved.
      */
     void note_displayed(std::int64_t displayed_ts_us,
                         std::optional<std::uint64_t> ref_frame_id) noexcept {
+        bool unbound_paired = false;
         for (auto it = pending_.begin(); it != pending_.end();) {
-            const bool reflects =
-                !it->ref_frame_id.has_value() ||
-                (ref_frame_id.has_value() && *ref_frame_id > *it->ref_frame_id);
+            bool reflects = false;
+            if (it->ref_frame_id.has_value()) {
+                reflects = ref_frame_id.has_value() &&
+                           *ref_frame_id > *it->ref_frame_id;
+            } else if (!unbound_paired) {
+                reflects = true;
+                unbound_paired = true;
+            }
             if (!reflects) {
                 ++it;
                 continue;

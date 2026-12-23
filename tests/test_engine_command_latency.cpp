@@ -59,6 +59,30 @@ TEST(EngineCommandLatency, AnUnboundCommandIsPairedWithTheNextFrame) {
     EXPECT_EQ(s.max_us(), 250);
 }
 
+TEST(EngineCommandLatency, OneFramePairsOnlyOneUnboundCommand) {
+    // Several unbound commands can be in flight at once.  A displayed frame
+    // can only reflect the oldest of them: pairing all of them with it would
+    // attribute one frame's latency to every command and hide the rest.
+    CommandLatencyState s;
+    s.note_command(1'000, std::nullopt);
+    s.note_command(2'000, std::nullopt);
+    s.note_command(3'000, std::nullopt);
+
+    s.note_displayed(4'000, id(9));
+    EXPECT_EQ(s.matched(), 1u);
+    EXPECT_EQ(s.max_us(), 3'000) << "the oldest command is the one the frame reflects";
+    EXPECT_EQ(s.pending(), 2u);
+
+    s.note_displayed(5'000, id(10));
+    EXPECT_EQ(s.matched(), 2u);
+    EXPECT_EQ(s.pending(), 1u);
+
+    s.note_displayed(7'000, id(11));
+    EXPECT_EQ(s.matched(), 3u);
+    EXPECT_EQ(s.pending(), 0u);
+    EXPECT_EQ(s.max_us(), 4'000);
+}
+
 TEST(EngineCommandLatency, OneFramePairsEveryCommandItReflects) {
     CommandLatencyState s;
     s.note_command(1'000, id(1));

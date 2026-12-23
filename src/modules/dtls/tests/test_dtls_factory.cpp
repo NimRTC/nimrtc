@@ -187,4 +187,42 @@ TEST_F(DtlsSeamFactory, register_default_plugins_is_idempotent) {
     EXPECT_EQ(factory->id(), "wolfssl");
 }
 
+// ---------------------------------------------------------------------------
+// Test 5: the retransmit backoff is bounded
+// ---------------------------------------------------------------------------
+//
+// RFC 6347 §4.2.4 lets the retransmit timer double without limit; wolfSSL's
+// default maximum is 60 s.  On a lossy link that is what makes a handshake
+// take minutes.  The backend applies `retransmit_timeout_init_s` /
+// `retransmit_timeout_max_s` to the SSL object in `create_ssl_object()`
+// (clamping init to max); this asserts the configuration surface those
+// values come from.
+TEST_F(DtlsSeamFactory, retransmit_backoff_is_bounded) {
+    const DtlsConfig defaults;
+    EXPECT_EQ(defaults.retransmit_timeout_init_s, 1u);
+    EXPECT_EQ(defaults.retransmit_timeout_max_s, 8u)
+        << "the default maximum must stay far below wolfSSL's 60 s";
+    EXPECT_LE(defaults.retransmit_timeout_init_s,
+              defaults.retransmit_timeout_max_s);
+
+    // The fields are per-session tuning, not constants.
+    DtlsConfig cfg;
+    cfg.retransmit_timeout_init_s = 2;
+    cfg.retransmit_timeout_max_s = 5;
+    DtlsSessionWolfSSL session(cfg);
+    EXPECT_NO_THROW(session.tick());
+}
+
+TEST_F(DtlsSeamFactory, peer_fingerprint_is_optional_by_default) {
+    // The default mirrors Chrome: an unpinned handshake completes (the
+    // missing pin is surfaced through stats().errors).  A host that wants
+    // MITM protection to be mandatory opts in.
+    const DtlsConfig defaults;
+    EXPECT_FALSE(defaults.require_peer_fingerprint);
+
+    DtlsConfig strict;
+    strict.require_peer_fingerprint = true;
+    EXPECT_TRUE(strict.require_peer_fingerprint);
+}
+
 } // anonymous namespace

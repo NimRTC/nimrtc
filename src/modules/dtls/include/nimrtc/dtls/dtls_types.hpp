@@ -229,6 +229,28 @@ struct NIMRTC_API_STABLE Config {
     /** MTU for outbound records (typical: 1200 to fit IPv6 path). */
     std::uint16_t mtu = 1200;
 
+    /** Whether the handshake must fail when no peer fingerprint is pinned.
+     *
+     *  WebRTC peers always publish `a=fingerprint`, but the handshake does
+     *  not require a pin to succeed: the default (false) mirrors Chrome,
+     *  which completes the session and leaves the caller to detect the
+     *  missing pin from the stats.  A host that wants MITM protection to be
+     *  mandatory sets this to true -- an unpinned handshake then fails
+     *  instead of completing silently. */
+    bool require_peer_fingerprint = false;
+
+    /** DTLS retransmit backoff (RFC 6347 §4.2.4), in seconds.
+     *
+     *  The first timeout and its doubling cap.  wolfSSL's defaults (1 s up
+     *  to 60 s) make a handshake over a lossy link take minutes: each lost
+     *  flight waits for the next, longer timeout, and at 30 % loss several
+     *  flights are lost in a row.  A shorter cap bounds the wait per
+     *  attempt while still spacing retransmits far enough apart to be
+     *  useful.  `timeout_init_s` must not exceed `timeout_max_s`.
+     */
+    std::uint32_t retransmit_timeout_init_s = 1;
+    std::uint32_t retransmit_timeout_max_s = 8;
+
     /** Debug: enable verbose logging. */
     bool verbose = false;
 

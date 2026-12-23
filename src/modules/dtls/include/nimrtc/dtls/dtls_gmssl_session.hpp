@@ -117,6 +117,12 @@ public:
     // ---- Lifecycle (IDtlsSession overrides) -------------------------------
     core::Result<void> open() noexcept override;
     void close() noexcept;
+    /** Restart the session for NAT-rebinding recovery.
+     *
+     *  GMSSL has no secure renegotiation entry point, so this tears the
+     *  connection down and re-runs the handshake from scratch.  Only
+     *  valid once Connected; returns kErrNotReady otherwise. */
+    plugins::Status rehandshake() noexcept override;
 
     // ---- Wire I/O (IDtlsSession overrides) --------------------------------
     std::size_t feed_inbound(std::span<const std::uint8_t> bytes,

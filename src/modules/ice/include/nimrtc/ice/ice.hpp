@@ -311,26 +311,22 @@ public:
 
     /** Register a callback fired (on the ice consent tracker thread) when
      *  ICE consent freshness is lost — i.e. no peer STUN Binding request
-     *  has been observed within `consent_timeout_ms`.
+     *  has been observed within `consent_timeout_ms` since candidate-pair
+     *  selection (or the last Binding request).
      *
-     *  The callback fires at most once per loss event; the tracker is
-     *  automatically rearmed and the callback may fire again on the next
-     *  loss. Pass a null callback to clear. */
+     *  The callback fires once per loss event. It fires again only after a
+     *  fresh Binding request has rearmed the tracker and another full
+     *  `consent_timeout_ms` elapses. Pass a null callback to clear. */
     void set_on_consent_lost(plugins::OnConsentLost cb) noexcept override;
 
     /** Explicitly notify the app-level consent tracker that a STUN Binding
      *  request has been received from the peer.
      *
-     *  In production, ICE transports rely on libjuice's built-in consent
-     *  freshness (RFC 7675 §3 in libjuice, CONSENT_TIMEOUT = 30s) for the
-     *  wire-level side; this method is the visible entry point at the
-     *  NimRTC wrapper layer that resets the timer.
-     *
-     *  Tests use this directly to simulate peer activity without spinning
-     *  up a full STUN relay.
-     *
-     *  No-op if enable_consent_freshness is false in IceConfig, or if the
-     *  transport is not yet Connected.
+     *  In production, authenticated peer Binding requests feed the tracker
+     *  automatically through libjuice's cb_binding_request seam, while
+     *  libjuice owns the RFC 7675 wire-level consent check. This method is
+     *  the explicit entry point for hosts that terminate STUN externally
+     *  and for tests simulating peer activity.
      *
      *  @note Thread-safe. */
     void notify_binding_received() noexcept;
@@ -348,7 +344,7 @@ public:
      *  connectivity check.
      *
      *  Production code MUST NOT call this; consent tracking is normally
-     *  enabled only after a successful candidate-pair selection so we don't
+     *  armed only after a successful candidate-pair selection so we don't
      *  generate false-positive on_consent_lost() events during slow handshakes
      *  on lossy networks.
      *

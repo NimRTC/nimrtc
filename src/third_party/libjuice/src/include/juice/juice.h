@@ -67,6 +67,12 @@ typedef void (*juice_cb_gathering_done_t)(juice_agent_t *agent, void *user_ptr);
 typedef void (*juice_cb_recv_t)(juice_agent_t *agent, const char *data, size_t size,
                                 void *user_ptr);
 
+// Called on the ICE thread whenever an authenticated STUN Binding request
+// is accepted on a check entry, i.e. the peer is asserting ICE consent
+// (RFC 7675 §5.2). NimRTC extension, see
+// src/third_party/libjuice/patches/0005-binding-request-callback.patch.
+typedef void (*juice_cb_binding_request_t)(juice_agent_t *agent, void *user_ptr);
+
 typedef struct juice_mux_binding_request {
 	const char *local_ufrag;
 	const char *remote_ufrag;
@@ -225,6 +231,11 @@ typedef struct juice_config {
 	juice_cb_candidate_t cb_candidate;
 	juice_cb_gathering_done_t cb_gathering_done;
 	juice_cb_recv_t cb_recv;
+
+	// Optional RFC 7675 consent liveness notification (see
+	// patches/0005-binding-request-callback.patch). NULL preserves
+	// upstream behaviour.
+	juice_cb_binding_request_t cb_binding_request;
 
 	void *user_ptr;
 

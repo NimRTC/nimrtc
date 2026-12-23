@@ -191,6 +191,9 @@ target_include_directories(test_tcp_framing_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_include_directories(test_tcp_stun_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# The default-bind TCP regression test drives TcpIceDriver directly.
+target_include_directories(test_ice_tcp_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 
 # NOTE: No top-level add_test() —see modules/audio3a/tests/CMakeLists.txt
 # for the rationale (CMake 4.0 multi-config conditional bug).

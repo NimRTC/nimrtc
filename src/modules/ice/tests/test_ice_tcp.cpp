@@ -30,6 +30,8 @@
 #include <thread>
 #include <vector>
 
+#include "tcp_ice.hpp"
+
 #include <nimrtc/ice/ice.hpp>
 #include <nimrtc/plugins/base.hpp>
 #include <nimrtc/plugins/ice_transport.hpp>
@@ -40,6 +42,8 @@ using nimrtc::ice::IceConfig;
 using nimrtc::ice::IceState;
 using nimrtc::ice::IceTransport;
 using nimrtc::ice::Role;
+using nimrtc::ice::TcpCandidate;
+using nimrtc::ice::TcpIceDriver;
 
 inline bool is_wsl2() noexcept {
 #if defined(__linux__)
@@ -275,6 +279,40 @@ TEST(IceTcpLoopback, UdpWorksSelectsUdpAndGathersNoTcpCandidates) {
 
     a.close();
     b.close();
+}
+
+// ---------------------------------------------------------------------------
+// Regression: default (wildcard) bind_address must not advertise loopback
+// ---------------------------------------------------------------------------
+
+TEST(IceTcpLoopback, DefaultBindAddressDoesNotAdvertiseLoopback) {
+    if (is_wsl2()) GTEST_SKIP() << "WSL2 loopback is unreliable; skipping";
+
+    // IceConfig::bind_address defaults to "" ("any IPv4"). The TCP fallback
+    // used to hardcode "127.0.0.1" for an empty bind address, so a default
+    // configured agent advertised only loopback TCP candidates — unusable
+    // across machines / NAT. With the wildcard passed through to TcpSocket,
+    // candidate_host() resolves it to a concrete local IPv4 address.
+    //
+    // We cannot wait 39.5 s for the UDP PAC timer in every CI leg just to
+    // gather TCP candidates, so drive the driver's gathering path directly
+    // through the same bind_host value start_tcp_fallback() uses.
+    TcpIceDriver::Config dcfg;
+    dcfg.bind_host = "";  // == config.bind_address.empty() ? "" : ...
+    dcfg.local_ufrag = "ufragAaaaaaaaaaaaaa";
+    dcfg.local_password = "pwdAaaaaaaaaaaaaaaaaaaa";
+
+    TcpIceDriver driver{std::move(dcfg)};
+    std::vector<TcpCandidate> gathered;
+    ASSERT_TRUE(driver.gather(gathered));
+    ASSERT_EQ(gathered.size(), 2u);
+    for (const auto& c : gathered) {
+        EXPECT_FALSE(c.host.empty()) << "candidate host resolved to empty";
+        EXPECT_NE(c.host, "0.0.0.0") << "unconnectable wildcard advertised";
+        EXPECT_NE(c.host, "127.0.0.1")
+            << "default wildcard bind still advertises loopback only";
+    }
+    driver.stop();
 }
 
 }  // namespace

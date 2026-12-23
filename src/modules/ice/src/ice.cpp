@@ -501,7 +501,7 @@ struct IceTransport::Impl {
      *  local credentials). */
     plugins::OnIceRestart                on_ice_restart_;
 
-    // ---- ICE consent freshness (RFC 7675 / RFC 8445 §10) ----------------
+    // ---- ICE consent freshness (RFC 7675 / RFC 8445 §10) ------------------
     //
     // App-level tracker layered on top of libjuice. libjuice owns the
     // protocol side (sends STUN Binding requests on its own schedule and
@@ -510,6 +510,13 @@ struct IceTransport::Impl {
     //   - a single OnConsentLost callback that the application can hook;
     //   - a `notify_binding_received()` entry point that resets the timer;
     //   - test-friendly observability via consent_lost_pending().
+    //
+    // In production, the clock is fed by libjuice's cb_binding_request
+    // (patches/0005-binding-request-callback.patch), fired on the ICE
+    // thread for every authenticated peer STUN Binding request, and is
+    // armed only when libjuice selects a pair (Connected/Completed) --
+    // never on open() or restart -- so a slow handshake cannot produce a
+    // false consent loss.
     //
     // All timestamps are wall-clock microseconds since the steady_clock
     // epoch (monotonic, no leap-second issues).
@@ -589,6 +596,11 @@ struct IceTransport::Impl {
                 self->selected_local_str  = local;
                 self->selected_remote_str = remote;
             }
+            // Arm the consent clock only once a candidate pair has actually
+            // been selected (RFC 8445 §10 / the ice.hpp contract).  This
+            // avoids false positives during a slow (>consent_timeout_ms)
+            // handshake.
+            self->record_binding_received();
         }
 
         // The UDP agent gave up (no pair was nominated before the
@@ -675,6 +687,13 @@ struct IceTransport::Impl {
             "nimrtc::ice: local candidate gathering done");
     }
 
+    /** Consent liveness from real traffic: libjuice fires this on its ICE
+     *  thread for every authenticated peer STUN Binding request.  It only
+     *  touches consent_mu_, so no lock ordering issue with mu_. */
+    static void on_binding_request(juice_agent_t*, void* user) {
+        static_cast<Impl*>(user)->record_binding_received();
+    }
+
     static void juice_recv_cb(juice_agent_t*, const char* data, std::size_t size, void* user) {
         auto* self = static_cast<Impl*>(user);
         Packet pkt;
@@ -758,6 +777,7 @@ struct IceTransport::Impl {
         jc.cb_candidate        = &Impl::on_candidate;
         jc.cb_gathering_done   = &Impl::on_gathering_done;
         jc.cb_recv             = &Impl::juice_recv_cb;
+        jc.cb_binding_request  = &Impl::on_binding_request;
         jc.user_ptr            = this;
 
         juice_agent_t* a = juice_create(&jc);
@@ -879,11 +899,10 @@ struct IceTransport::Impl {
             return RestartResult::kFailed;
         }
 
-        // Re-prime the consent clock: the previous session's timestamps are
-        // meaningless for the new one, and a stale clock would fire
-        // on_consent_lost() the moment the new session reaches Connected.
-        record_binding_received();
-
+        // Rebuild the agent for the new session.  Do NOT prime the consent
+        // clock here: the new agent has no selected pair yet, and arming
+        // before the handshake completes would fire a false on_consent_lost()
+        // on a slow (lossy) network.  on_state(Connected/Completed) arms it.
         ++restart_count_;
         return RestartResult::kOk;
     }
@@ -918,22 +937,17 @@ struct IceTransport::Impl {
         if (consent_thread_.joinable()) {
             consent_thread_.join();
         }
+        // A test-only arming override must not leak into the next session.
+        consent_force_armed_.store(false, std::memory_order_release);
     }
 
-    /** Main loop of the consent tracker. Ticks at `consent_interval_ms`
-     *  granularity, never tighter than 1s, never wider than 1s. Each tick:
-     *
-     *  1. If state is Connected/Completed, check
-     *       (now - last_binding_received_us) >= consent_timeout_ms
-     *     and if so, fire on_consent_lost() atomically (once per loss
-     *     event) and arm the next expiry at the same point.
-     *
-     *  2. Refresh last_binding_received_us if libjuice hasn't reported
-     *     a binding request in the last interval (delegates to libjuice
-     *     for protocol-level consent); we only ever fire on_consent_lost
-     *     when explicitly notified (or, in production, when libjuice's
-     *     consent state has clearly failed) — see comment in
-     *     check_expiry() below. */
+    /** Main loop of the consent tracker. Ticks every 100 ms and fires
+     *  on_consent_lost() once when
+     *    (now - last_binding_received_us) >= consent_timeout_ms
+     *  on an armed tracker. The clock is armed by candidate-pair selection
+     *  (on_state Connected/Completed) and refreshed only by real inbound
+     *  STUN Binding requests (on_binding_request / notify_binding_received).
+     *  Expiry itself never rearms the clock. */
     void consent_thread_main() {
         using namespace std::chrono_literals;
         // 100ms tick is plenty for ms-level timeouts without burning CPU.
@@ -994,22 +1008,23 @@ struct IceTransport::Impl {
                 const std::int64_t now = now_us();
                 const std::int64_t last_us = last_binding_received_us_;
                 if (last_us == 0) continue;   // not yet primed
+                // Fire only on the transition to "lost".  Leaving the clock
+                // stale until a fresh Binding request arrives means the
+                // condition stays true on every subsequent tick; the latch
+                // prevents a dead peer from firing once per 100 ms tick, and
+                // there is deliberately no auto-rearm (which turned a dead
+                // peer into a false alarm every timeout_ms).
+                if (consent_lost_fired_) continue;
                 const std::int64_t age_us = now - last_us;
                 if (age_us < timeout_ms * 1000) continue;
 
-                // Past timeout — fire (once per loss event), then rearm so a
-                // subsequent loss event can be observed (matches the
-                // docstring: "may fire again on a subsequent loss event").
+                // Past timeout — report this loss event once.
                 cb_copy = on_consent_lost_;
                 // Publish the "fired" state *before* running the callback:
                 // a notify_binding_received() that arrives while the callback
                 // is still running must not be overwritten by a late store
                 // from this thread.
                 consent_lost_fired_ = true;
-                // Rearm: pretend we just received a binding request so we
-                // won't re-fire until another full timeout window passes
-                // without a notify_binding_received().
-                last_binding_received_us_ = now;
             }
 
             // The user callback runs *outside* the lock: it may call back
@@ -1056,7 +1071,7 @@ void IceTransport::Impl::start_tcp_fallback() {
     const std::string local_pwd   = sdp_util::extract_sdp_attr(buf, "ice-pwd:");
 
     TcpIceDriver::Config dcfg;
-    dcfg.bind_host      = config.bind_address.empty() ? "127.0.0.1" : config.bind_address;
+    dcfg.bind_host      = config.bind_address;
     dcfg.local_ufrag    = local_ufrag;
     dcfg.local_password = local_pwd;
 
@@ -1295,9 +1310,9 @@ plugins::Status IceTransport::open() noexcept {
         return plugins::kErrInternal;
     }
     // Start the consent freshness tracker only after a successful open().
-    // The thread stays alive until close(); consent_lost_fired_ resets on
-    // each notify_binding_received() to support multiple loss events.
-    impl_->record_binding_received();      // prime the clock at t=open
+    // The clock itself is NOT armed here: it is armed on libjuice reaching
+    // Connected/Completed (candidate-pair selection), or by real inbound
+    // STUN Binding traffic via on_binding_request().
     impl_->start_consent_tracker_if_needed();
     return plugins::kOk;
 }

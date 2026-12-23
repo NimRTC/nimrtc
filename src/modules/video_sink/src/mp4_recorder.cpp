@@ -377,7 +377,8 @@ public:
         file_.flush();
         const bool finalised = static_cast<bool>(file_);
         file_.close();
-        error_ = sample_error;  // last_error() stays the first real failure
+        const plugins::Status index_error = error_;
+        error_ = sample_error != plugins::kOk ? sample_error : index_error;
         if (!finalised) {
             // The index itself could not be written: the file is not a
             // playable recording, whatever happened to the samples.  This
@@ -385,7 +386,10 @@ public:
             // from "some samples were lost" (kErrHardwareError).
             return plugins::kErrInternal;
         }
-        return sample_error != plugins::kOk ? sample_error : error_;
+        // The first real failure wins: a sample that never reached the disk
+        // is what the caller lost, and an error while patching the header or
+        // writing the index after it is only the consequence.
+        return error_;
     }
 
     [[nodiscard]] bool is_open() const noexcept { return file_.is_open(); }

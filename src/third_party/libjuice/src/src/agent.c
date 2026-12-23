@@ -130,6 +130,7 @@ juice_agent_t *agent_create(const juice_config_t *config) {
 	agent->config.cb_candidate = config->cb_candidate;
 	agent->config.cb_gathering_done = config->cb_gathering_done;
 	agent->config.cb_recv = config->cb_recv;
+	agent->config.cb_binding_request = config->cb_binding_request;
 	agent->config.user_ptr = config->user_ptr;
 	// The TLS client for TURN-over-TLS (RFC 6062).  The ops are copied
 	// by value; their `ctx` pointer keeps pointing at the host's client,
@@ -1923,6 +1924,13 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
 			JLOG_ERROR("Failed to send STUN Binding response");
 			return -1;
 		}
+		// NimRTC extension (0005-binding-request-callback.patch): report
+		// authenticated peer Binding requests to the host so its app-level
+		// consent tracker stays in sync with RFC 7675 without parsing logs
+		// or duplicating the protocol state machine.
+		if (agent->config.cb_binding_request)
+			agent->config.cb_binding_request(agent, agent->config.user_ptr);
+
 		// Triggered check
 		// RFC 8445: If the state of that pair is Succeeded, nothing further is done. If the state
 		// of that pair is In-Progress, [...] the agent MUST [...] trigger a new connectivity check

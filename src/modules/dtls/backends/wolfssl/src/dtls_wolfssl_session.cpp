@@ -820,6 +820,19 @@ struct DtlsSessionWolfSSL::Impl {
 
         wolfSSL_set_using_nonblock(ssl, 1);
 
+        // Retransmit backoff (RFC 6347 §4.2.4).  wolfSSL defaults to 1 s
+        // doubling up to 60 s; over a lossy link that turns one lost flight
+        // into a minute of waiting, and the handshake never converges at
+        // 30 % loss.  A bounded maximum keeps each retry attempt short.
+        // The setters reject init > max, so order and clamping matter.
+        const int init_s = static_cast<int>(
+            (std::max)(std::uint32_t{1}, config.retransmit_timeout_init_s));
+        const int max_s = static_cast<int>(
+            (std::max)(config.retransmit_timeout_max_s,
+                       static_cast<std::uint32_t>(init_s)));
+        wolfSSL_dtls_set_timeout_max(ssl, max_s);
+        wolfSSL_dtls_set_timeout_init(ssl, init_s);
+
         // Per-SSL I/O callbacks (vs. CTX-level which would apply to all
         // sessions created from this CTX).  We want a different ctx per
         // session.
@@ -1172,24 +1185,25 @@ struct DtlsSessionWolfSSL::Impl {
             // WebRTC mandates SDP "a=fingerprint" for every peer, so a
             // legitimate caller MUST have called set_peer_fingerprint()
             // before the handshake completed.  However, the
-            // *handshake itself* does not require a pin to succeed —
+            // *handshake itself* does not require a pin to succeed --
             // Chrome's behaviour is fail-open here (it logs an error
             // to the JS console but the SRTP session still comes up),
             // and forcing fail-closed breaks every demo path where the
             // application forgets to wire the fingerprint early enough.
             //
-            // We therefore LOG (warn) here and let the handshake complete;
-            // the caller can later call set_peer_fingerprint() and use
-            // dtls.stats().errors to detect that no verification ran.
-            // Production deployments MUST set a fingerprint — silence
-            // this warning before shipping.
+            // So the default is to LOG (warn) and let the handshake
+            // complete; the caller can later call set_peer_fingerprint()
+            // and use dtls.stats().errors to detect that no verification
+            // ran.  Production deployments that require MITM protection
+            // set Config::require_peer_fingerprint, which turns the
+            // missing pin into a handshake failure instead.
             nimrtc::core::log::Logger::instance().warn(
                 "wolfSSL: no peer SPKI fingerprint was configured before "
                 "handshake — accepting WITHOUT MITM protection. "
                 "Call set_peer_fingerprint() from the SDP \"a=fingerprint\" "
                 "attribute in production code.");
             ++stats_instance.errors;  // surface in metrics even though we proceed
-            return true;  // fail-open
+            return !config.require_peer_fingerprint;  // fail-open by default
         }
         if (expected_peer_fp_.size() != 32) {
             nimrtc::core::log::Logger::instance().error(

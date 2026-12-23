@@ -166,7 +166,8 @@ bool split_endpoint(const std::string& endpoint, std::string* host,
 
 // The address to advertise for a candidate bound to `bind_host`: a
 // wildcard bind resolves to a concrete IP via the socket, anything else is
-// used verbatim.
+// used verbatim.  TcpSocket::local_endpoint() returns the concrete address
+// the socket was bound to.
 std::string candidate_host(const TcpSocket& sock, const std::string& bind_host) {
     if (bind_host.empty() || bind_host == "0.0.0.0") {
         const std::string endpoint = sock.local_endpoint();

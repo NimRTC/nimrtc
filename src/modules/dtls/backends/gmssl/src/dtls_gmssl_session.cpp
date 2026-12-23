@@ -895,12 +895,14 @@ struct DtlsSessionGmSSL::Impl {
     // Peer cert SHA-256 pin verification (RFC 8122)
     bool verify_peer_cert_sha256() {
         if (!expected_peer_fp_set_) {
-            // Fail-open with warning — mirrors wolfSSL backend behaviour
+            // Fail-open by default (mirrors the wolfSSL backend and
+            // Chrome); Config::require_peer_fingerprint makes the missing
+            // pin a hard failure instead.
             nimrtc::core::log::Logger::instance().warn(
                 "gmssl: no peer fingerprint configured — accepting WITHOUT "
                 "MITM protection");
             ++stats_instance.errors;
-            return true;
+            return !config.require_peer_fingerprint;
         }
         if (expected_peer_fp_.size() != 32) {
             nimrtc::core::log::Logger::instance().error(
@@ -1057,10 +1059,15 @@ struct DtlsSessionGmSSL::Impl {
         }
         if (ctx_) {
             tls_ctx_cleanup(ctx_);
+            ctx_ = nullptr;
         }
         close_tls_socket(gmssl_end_);
         close_tls_socket(loop_end_);
         inbound_pending_.clear();
+        // A later open() rebuilds the session from scratch: the context was
+        // just cleaned up, and the latch would otherwise make open() a no-op
+        // on a dead session (a rehandshake could never restart it).
+        open_called = false;
         state = DtlsState::Closed;
     }
 };
@@ -1157,6 +1164,27 @@ core::Result<void> DtlsSessionGmSSL::open() noexcept {
 
 void DtlsSessionGmSSL::close() noexcept {
     impl_->teardown();
+}
+
+plugins::Status DtlsSessionGmSSL::rehandshake() noexcept {
+    // NAT-rebinding recovery, mirroring DtlsSessionWolfSSL::rehandshake():
+    // only meaningful once the session is up -- otherwise the normal
+    // handshake pump owns the state machine.
+    if (impl_->state != DtlsState::Connected) {
+        return plugins::kErrNotReady;
+    }
+    // GMSSL has no secure-renegotiation entry point, so the recovery is a
+    // session restart: tear the connection down (the peer's keys are stale
+    // after the path change anyway), then re-open -- teardown() drops the
+    // open() latch and the context, so open() runs its full setup again.
+    impl_->teardown();
+    if (!open()) {
+        ++impl_->stats_instance.errors;
+        return plugins::kErrInternal;
+    }
+    nimrtc::core::log::Logger::instance().info(
+        "gmssl: Rehandshake via session restart (NAT rebinding recovery)");
+    return plugins::kOk;
 }
 
 std::size_t DtlsSessionGmSSL::feed_inbound(

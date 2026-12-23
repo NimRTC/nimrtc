@@ -250,6 +250,24 @@ struct GoogCcBwe::Impl {
                relative > kOveruseRelativeRatio;
     }
 
+    /// Rebuild every delay reference after the target changes.
+    ///
+    /// The trendline reconstructs send spacing from arrival spacing and
+    /// keeps a minimum over the recent window.  A rate change moves the
+    /// sender to a different spacing, so the old minimum — and the
+    /// accumulated delay derived from it — no longer describes the
+    /// operating point.  Leaving it in place makes the probe's own
+    /// larger spacing look like a queue and triggers an overuse
+    /// back-off.  The detector's learned threshold is likewise relative
+    /// to the target and must start over from the new one.
+    void on_target_changed() {
+        trendline_.reset();
+        overuse_detector_.reset();
+        overuse_detector_.set_target_bitrate(
+            static_cast<double>(current_bps_));
+        arrival_trend_.invalidate();
+    }
+
     /// Refresh the delay baseline from one RTT sample.
     ///
     /// The baseline is the smallest RTT seen within the baseline window.
@@ -287,14 +305,7 @@ struct GoogCcBwe::Impl {
             // The send spacing follows the target, so the delay baseline we
             // just compared against describes a different operating point
             // now.
-            trendline_.reset();
-            overuse_detector_.reset();
-            arrival_trend_.invalidate();
-            // ...and the detector's sensitivity is expressed relative to the
-            // target, so it is told the new one (p3-googcc-trendline
-            // Design 2).  After the reset, so the floor is the starting point.
-            overuse_detector_.set_target_bitrate(
-                static_cast<double>(current_bps_));
+            on_target_changed();
         }
         // Note what happens when the estimate is already at the floor:
         // `next == current_bps_` and nothing moves.  The feedback is
@@ -529,10 +540,7 @@ struct GoogCcBwe::Impl {
                     // The target jumped: the send spacing follows it, so the
                     // arrival-trend baseline describes a different operating
                     // point now.
-                    trendline_.reset();
-                    overuse_detector_.reset();
-                    overuse_detector_.set_target_bitrate(
-                        static_cast<double>(current_bps_));
+                    on_target_changed();
                 }
                 // Otherwise the raise is deferred, not dropped.
             }
@@ -611,6 +619,12 @@ struct GoogCcBwe::Impl {
                     raised_this_report_ = true;
                     last_change_time_ = feedback.timestamp;
                     last_probe_time_ = feedback.timestamp;
+                    // The target jumped: the reconstructed send spacing
+                    // follows it, so the delay baseline describes a
+                    // different operating point now.  Without the reset
+                    // the larger spacing looks like standing delay and
+                    // the next feedback immediately calls overuse.
+                    on_target_changed();
                 }
             }
         } else if (!is_lossy && !in_cooldown(feedback.timestamp)) {
@@ -653,9 +667,10 @@ struct GoogCcBwe::Impl {
                         last_change_time_ = feedback.timestamp;
                         last_probe_time_ = feedback.timestamp;
                         // A raise moves the target too: the detector's
-                        // sensitivity is relative to it (Design 2).
-                        overuse_detector_.set_target_bitrate(
-                            static_cast<double>(current_bps_));
+                        // sensitivity is relative to it (Design 2), and
+                        // the arrival spacing describes a different
+                        // operating point after the raise.
+                        on_target_changed();
                     }
                 }
             } else {
@@ -687,10 +702,7 @@ struct GoogCcBwe::Impl {
                 current_bps_ = remb;
                 last_reason_ = plugins::BweEstimate::Reason::REMBOverride;
                 raised_this_report_ = true;
-                trendline_.reset();
-                overuse_detector_.reset();
-                overuse_detector_.set_target_bitrate(
-                    static_cast<double>(current_bps_));
+                on_target_changed();
                 last_change_time_ = feedback.timestamp;
                 last_probe_time_ = feedback.timestamp;
             }

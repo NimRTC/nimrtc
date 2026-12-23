@@ -1,5 +1,8 @@
 # Slice: p3-googcc-trendline-r2
 
+> **取代 `p3-googcc-trendline`。** 本规格是同一目标的重述（r2）：正文与该切片
+> 一致，区别在写集与验收目录指向 r2。两者不要同时引用；以本文件为准。
+
 ## Summary
 
 把 Goog-CC 的**延迟判据**从「到达间隔趋势 + 固定 RTT 阈值」换成真正的
@@ -107,3 +110,27 @@
 | `src/modules/bwe/**` | 可写（仅限本切片所属模块） |
 | `CHANGELOG.md`、`docs/api/public_headers.manifest` | 可写 |
 | `.github/workflows/**` | **不可写**（内核保护域） |
+
+## 变异验证记录（验收第 11 条）
+
+在本切片收尾时对 `src/modules/bwe/src/overuse_detector.hpp` 做了两次真实变异，
+各自重新编译 `test_bwe_test` 并运行 `ctest -R bwe`，然后恢复源码并确认回到全绿：
+
+| 变异 | 对应用例 | 结果 |
+|---|---|---|
+| 持续判据改为恒假（`arrival_ms - *overuse_started_ms_ < false`） | `OveruseDetectorTest.ASingleSpikeIsNotOveruse`、`GoogCcBweTest.AReorderedPacketKeepsTheArrivalSeriesDriving` | 变红 |
+| 码率缩放钳成常数（`std::clamp(ratio, min, min)`） | `OveruseDetectorTest.AHighTargetTightensTheThreshold` | 变红 |
+
+`tests/acceptance/p3-googcc-trendline-r2/acceptance.test.cjs` 的 AC-11 另外在临时
+副本上做文本级变异，验证验收断言本身依赖那两段代码。
+
+## 实现现状与已知差异
+
+- **Trendline 实现**：回归是对 `(arrival, smoothed delay)` 求最小二乘斜率，
+  平滑系数固定为 `0.9`（不是随样本数自适应）。规格 Design 1 描述的是
+  `(send_time, arrival_time)` 上的回归与自适应平滑；之所以不同，是因为
+  `BweFeedback` 目前不携带发送时刻，发送间隔由到达间隔的最小值重建。
+- **阈值**：`k_up = 0.0087`、`k_down = 0.039`、`trend_gain = 8.0`、
+  `min_threshold = 0.5`，学习方式是幅值驱动的 EMA，而不是由 mean/stddev 推出 `k`。
+  这些数值没有在真实链路上标定过，因此本切片的 benchmark 数字不能直接与
+  Goog-CC 文献对照；调整它们需要单独的标定工作与数据。

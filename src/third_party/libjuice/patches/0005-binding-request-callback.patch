@@ -1,0 +1,80 @@
+From: NimRTC contributors <bot@nimrtc.local>
+Subject: [PATCH] libjuice: notify host on authenticated STUN Binding requests
+
+Upstream base commit: 77daa8befd828046169adbb012d8de928bfdcdd4
+
+Applies on top of: the NimRTC libjuice tree after PR #34 (TURN over TCP),
+PR #50 (0001-so-reuseaddr), PR #139 (0002-turn-tls-transport), and
+PR #171 (0003-turn-allocation-failure-reason).
+
+libjuice implements RFC 7675 consent freshness internally on its own ICE
+thread, but exposes neither received Binding requests nor consent expiry.
+NimRTC's app-level consent tracker therefore had no real-traffic feed: its
+clock was only primed at open()/restart, so slow handshakes produced an
+immediate false on_consent_lost() and every 30 s thereafter.
+
+This patch adds an optional juice_cb_binding_request callback to
+juice_config_t, fired in agent_process_stun_binding() after credentials
+have been verified and the success response has been sent. The wrapper
+uses it to call record_binding_received(); libjuice remains the sole
+protocol-level owner of RFC 7675. NULL preserves upstream behaviour.
+
+Upstream libjuice: https://github.com/paullouisageneau/libjuice
+
+diff --git a/src/third_party/libjuice/src/include/juice/juice.h b/src/third_party/libjuice/src/include/juice/juice.h
+index 0620038b..0e88ff93 100644
+--- a/src/third_party/libjuice/src/include/juice/juice.h
++++ b/src/third_party/libjuice/src/include/juice/juice.h
+@@ -67,6 +67,12 @@ typedef void (*juice_cb_gathering_done_t)(juice_agent_t *agent, void *user_ptr);
+ typedef void (*juice_cb_recv_t)(juice_agent_t *agent, const char *data, size_t size,
+                                 void *user_ptr);
+ 
++// Called on the ICE thread whenever an authenticated STUN Binding request
++// is accepted on a check entry, i.e. the peer is asserting ICE consent
++// (RFC 7675 搂5.2). NimRTC extension, see
++// src/third_party/libjuice/patches/0005-binding-request-callback.patch.
++typedef void (*juice_cb_binding_request_t)(juice_agent_t *agent, void *user_ptr);
++
+ typedef struct juice_mux_binding_request {
+ 	const char *local_ufrag;
+ 	const char *remote_ufrag;
+@@ -226,6 +232,11 @@ typedef struct juice_config {
+ 	juice_cb_gathering_done_t cb_gathering_done;
+ 	juice_cb_recv_t cb_recv;
+ 
++	// Optional RFC 7675 consent liveness notification (see
++	// patches/0005-binding-request-callback.patch). NULL preserves
++	// upstream behaviour.
++	juice_cb_binding_request_t cb_binding_request;
++
+ 	void *user_ptr;
+ 
+ } juice_config_t;
+diff --git a/src/third_party/libjuice/src/src/agent.c b/src/third_party/libjuice/src/src/agent.c
+index 17dfcf20..102d5f37 100644
+--- a/src/third_party/libjuice/src/src/agent.c
++++ b/src/third_party/libjuice/src/src/agent.c
+@@ -129,7 +129,8 @@ juice_agent_t *agent_create(const juice_config_t *config) {
+ 	agent->config.cb_state_changed = config->cb_state_changed;
+ 	agent->config.cb_candidate = config->cb_candidate;
+ 	agent->config.cb_gathering_done = config->cb_gathering_done;
+ 	agent->config.cb_recv = config->cb_recv;
++	agent->config.cb_binding_request = config->cb_binding_request;
+ 	agent->config.user_ptr = config->user_ptr;
+ 	// The TLS client for TURN-over-TLS (RFC 6062).  The ops are copied
+ 	// by value; their `ctx` pointer keeps pointing at the host's client,
+ 
+@@ -1923,6 +1924,13 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
+ 			JLOG_ERROR("Failed to send STUN Binding response");
+ 			return -1;
+ 		}
++		// NimRTC extension (0005-binding-request-callback.patch): report
++		// authenticated peer Binding requests to the host so its app-level
++		// consent tracker stays in sync with RFC 7675 without parsing logs
++		// or duplicating the protocol state machine.
++		if (agent->config.cb_binding_request)
++			agent->config.cb_binding_request(agent, agent->config.user_ptr);
++
+ 		// Triggered check
+ 		// RFC 8445: If the state of that pair is Succeeded, nothing further is done. If the state
+ 		// of that pair is In-Progress, [...] the agent MUST [...] trigger a new connectivity check

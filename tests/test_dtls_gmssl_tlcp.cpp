@@ -414,6 +414,32 @@ int main() {
     std::printf("PASS: tick() no-op after Connected\n");
     std::fflush(stdout);
 
+    // =========================================================================
+    // Rehandshake restarts a closed session (NAT-rebinding recovery).
+    //
+    // GMSSL has no secure renegotiation, so rehandshake() is a session
+    // restart: it tears the connection down and re-runs open().  A second
+    // open() after close() must therefore be able to initialise again --
+    // the open() latch must not survive teardown.
+    // =========================================================================
+    const auto rh = client.rehandshake();
+    if (rh != nimrtc::plugins::kOk) {
+        std::fprintf(stderr, "FAIL: rehandshake on a Connected session returned %d\n",
+            static_cast<int>(rh));
+        return 1;
+    }
+    std::printf("PASS: rehandshake restarts a Connected session\n");
+    std::fflush(stdout);
+
+    client.close();
+    if (auto r = client.open(); !r) {
+        std::fprintf(stderr, "FAIL: reopen after close failed: %s\n",
+            r.error().message().c_str());
+        return 1;
+    }
+    std::printf("PASS: a closed session can be reopened\n");
+    std::fflush(stdout);
+
     std::printf("\n=== ALL CHECKS PASSED ===\n");
     return 0;
 }

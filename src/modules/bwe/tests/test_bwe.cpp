@@ -1888,6 +1888,40 @@ TEST(GoogCcBweTest, TheTransportCcDelayTrendBacksOffTheGoogCcEstimate) {
     EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::TransportCcDelay);
 }
 
+TEST(GoogCcBweTest, AnAimdRaiseResetsTheDelayBaseline) {
+    // The trendline reconstructs the sender's spacing as the minimum
+    // arrival spacing it has seen recently.  When the BWE itself raises
+    // the target, the sender starts using a larger spacing, so compare
+    // it against a fresh baseline.  Otherwise the probe's own rate
+    // change looks like standing delay and is immediately backed off.
+    Config c = delay_trend_config();
+    c.change_interval = core::Milliseconds{10};
+    c.increase_bps = 500'000;
+    GoogCcBwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    // Establish the 4 ms baseline on a clean report, then advance past
+    // `change_interval` so the next report takes the ordinary AIMD
+    // branch and raises the target.
+    bwe.on_feedback(transport_cc(t0, steady_series(10, 4.0)));
+    ASSERT_EQ(bwe.estimate().target_bitrate_bps, 1'000'000u);
+
+    bwe.on_feedback(transport_cc(t0 + std::chrono::milliseconds(100),
+                                 steady_series(10, 4.0)));
+    const auto raised = bwe.estimate().target_bitrate_bps;
+    ASSERT_GT(raised, 1'000'000u);
+    ASSERT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDIncrease);
+
+    // The sender now runs at the higher rate: its spacing grows to
+    // 8 ms.  That is the consequence of our own raise, not congestion,
+    // and must not turn into a delay back-off.
+    bwe.on_feedback(transport_cc(t0 + std::chrono::milliseconds(200),
+                                 steady_series(10, 8.0)));
+    EXPECT_GE(bwe.estimate().target_bitrate_bps, raised)
+        << "the AIMD probe was backed off by its own spacing change";
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDIncrease);
+}
+
 TEST(GoogCcBweTest, AReorderedPacketKeepsTheArrivalSeriesDriving) {
     // The mean-of-positive-deltas statistic counted only the *positive*
     // deltas, so the reordered packets were not merely mis-valued —

@@ -142,13 +142,24 @@ target_link_libraries(test_turn_relay_test PRIVATE
     GTest::gtest)
 
 # The TURN/TLS test needs libjuice's *server* half to stand up the
-# plain-TCP negative control, and the ICE module's TLS client.
+# plain-TCP negative control, and the ICE module's TLS client.  It also
+# needs wolfSSL itself: the positive test stands a wolfSSL server up in
+# process, and nimrtc::ice links wolfSSL PRIVATE, so the test names the
+# vendored target directly.
 target_link_libraries(test_turn_tls_test PRIVATE
     nimrtc::ice
     nimrtc::core
     nimrtc::plugins
+    nimrtc_vendor_wolfssl
     GTest::gtest_main
     GTest::gtest)
+
+# The positive TURN/TLS test needs the generated certificate pair.  It is
+# a gitignored build artefact, so the test resolves it at runtime: the
+# staged copy next to the binary (below), then this source-tree path.
+target_compile_definitions(test_turn_tls_test PRIVATE
+    NIMRTC_WOLFSSL_CERT_DIR="${CMAKE_SOURCE_DIR}/tests/wolfssl_dtls/certs")
+nimrtc_copy_wolfssl_certs(test_turn_tls_test)
 
 target_link_libraries(test_ice_diagnostics_test PRIVATE
     nimrtc::ice

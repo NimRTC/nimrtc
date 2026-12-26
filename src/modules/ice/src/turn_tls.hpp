@@ -25,6 +25,7 @@
 #include <juice/juice.h>
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 namespace nimrtc::ice {
@@ -39,9 +40,18 @@ public:
     struct Config {
         /// Path to a PEM file holding the CA certificates.
         ///
-        /// When empty, the system trust store is used (wolfSSL's
-        /// default).  A PEM path is the way to trust the local test CA
-        /// that examples/turn-server/gen-certs.sh produces.
+        /// When empty the **system trust store** is used, and it is
+        /// loaded explicitly (`wolfSSL_CTX_load_system_CA_certs`): a
+        /// wolfSSL context built without calling that function has an
+        /// *empty* anchor set, so an empty `ca_file` would otherwise
+        /// mean "verify_peer is on but nothing can ever verify" -- every
+        /// real TURN server would fail the handshake with no
+        /// explanation.  If the system store cannot be loaded the client
+        /// is unusable and says why (`last_error()`), rather than
+        /// pretending to verify.
+        ///
+        /// A PEM path is the way to trust the local test CA that
+        /// examples/turn-server/gen-certs.sh produces.
         std::string ca_file;
 
         /// Path to a PEM file holding a client certificate, for servers
@@ -85,8 +95,32 @@ public:
     /// `ctx` pointer, which points back at this object.
     [[nodiscard]] const juice_turn_tls_ops_t* ops() const noexcept { return &ops_; }
 
+    /// Where the verification anchors came from.
+    enum class TrustAnchors {
+        None,        ///< No client context; nothing can be verified.
+        CaFile,      ///< The PEM file named by `Config::ca_file`.
+        SystemStore, ///< The operating system's trust store.
+    };
+
     /// The last error, for diagnostics.
-    [[nodiscard]] const std::string& last_error() const noexcept { return last_error_; }
+    ///
+    /// Returned by value: libjuice drives one session per TURN server
+    /// from its own thread, so an error can be written while another
+    /// thread reads it.  The copy is taken under the client's lock.
+    [[nodiscard]] std::string last_error() const;
+
+    /// Which anchors back the peer verification.
+    [[nodiscard]] TrustAnchors trust_anchors() const noexcept { return trust_anchors_; }
+
+    /// The SNI to send for @p reference, or an empty string when there
+    /// must be none.
+    ///
+    /// RFC 6066 §3 forbids an IP literal in `server_name`: the extension
+    /// carries a `HostName`, and a numeric host is not one.  Sending
+    /// `127.0.0.1` as SNI is inert at best and rejected by strict
+    /// middleboxes at worst, so an IP reference gets no SNI at all --
+    /// the address is still checked, against the `iPAddress` SAN.
+    [[nodiscard]] static std::string sni_name_for(const std::string& reference);
 
     /// Whether @p name is an **IP literal** rather than a host name.
     ///
@@ -106,9 +140,18 @@ private:
     /// The per-connection state behind the `session` handle.
     struct Session;
 
+    /// Record a failure, from any thread.
+    void set_last_error(std::string message) const;
+
     Config config_;
     bool usable_ = false;
-    std::string last_error_;
+    TrustAnchors trust_anchors_ = TrustAnchors::None;
+
+    /// Guards `last_error_`: one instance serves every TURN server, and
+    /// libjuice runs a reader thread per server, so several sessions can
+    /// report failures concurrently.
+    mutable std::mutex mu_;
+    mutable std::string last_error_;
 
     /// The wolfSSL context.  Opaque here to keep the wolfSSL headers
     /// out of this header: the DTLS backend already includes them, and

@@ -52,7 +52,10 @@
 #endif
 
 #include <cerrno>
+#include <climits>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -98,10 +101,35 @@ bool TurnTlsClient::reference_is_ip_literal(const std::string& name) {
     return false;
 }
 
+std::string TurnTlsClient::sni_name_for(const std::string& reference) {
+    // RFC 6066 §3: the extension carries a `HostName`, so an IP literal
+    // is not a legal value.  The peer identity is still checked -- by
+    // `connect_impl`, against the `iPAddress` SAN -- but no SNI is sent.
+    if (reference.empty() || reference_is_ip_literal(reference)) return {};
+
+    // A bracketed IPv6 literal never gets here; anything else is a name.
+    return reference;
+}
+
+void TurnTlsClient::set_last_error(std::string message) const {
+    const std::lock_guard<std::mutex> gate(mu_);
+    last_error_ = std::move(message);
+}
+
+std::string TurnTlsClient::last_error() const {
+    const std::lock_guard<std::mutex> gate(mu_);
+    return last_error_;
+}
+
 /// The per-connection state behind the `session` handle.
 struct TurnTlsClient::Session {
     WOLFSSL* ssl = nullptr;
     RawSocket sock = kInvalidSocket;
+
+    /// The client that created this session.  Held so a handshake or I/O
+    /// failure can be reported back through `last_error()` instead of
+    /// dying in a log line only libjuice's reader thread would ever see.
+    TurnTlsClient* owner = nullptr;
 
     /// The name the certificate is verified against.
     std::string server_name;
@@ -110,8 +138,8 @@ struct TurnTlsClient::Session {
 TurnTlsClient::TurnTlsClient(Config config) : config_(std::move(config)) {
     WOLFSSL_CTX* ctx = wolfSSL_CTX_new(wolfTLSv1_2_client_method());
     if (!ctx) {
-        last_error_ = "wolfSSL_CTX_new failed";
-        NIMRTC_LOG_ERROR("TURN/TLS: " << last_error_);
+        set_last_error("wolfSSL_CTX_new failed");
+        NIMRTC_LOG_ERROR("TURN/TLS: " << last_error());
         return;
     }
 
@@ -124,11 +152,41 @@ TurnTlsClient::TurnTlsClient(Config config) : config_(std::move(config)) {
         if (!config_.ca_file.empty()) {
             if (wolfSSL_CTX_load_verify_locations(ctx, config_.ca_file.c_str(), nullptr) !=
                 WOLFSSL_SUCCESS) {
-                last_error_ = "failed to load the CA file " + config_.ca_file;
-                NIMRTC_LOG_ERROR("TURN/TLS: " << last_error_);
+                set_last_error("failed to load the CA file " + config_.ca_file);
+                NIMRTC_LOG_ERROR("TURN/TLS: " << last_error());
                 wolfSSL_CTX_free(ctx);
                 return;
             }
+            trust_anchors_ = TrustAnchors::CaFile;
+        } else {
+            // An empty `ca_file` means "use the operating system's trust
+            // store" -- and that has to be loaded *explicitly*.
+            // wolfSSL_CTX_new does not populate the anchor set: with
+            // verify_peer on and no call to the system loader, the
+            // context holds zero anchors, so every public-CA certificate
+            // fails to verify while verify_peer still advertises
+            // verification.  That is a silent dead end, which is why a
+            // failure here makes the client unusable instead of being
+            // ignored.
+#ifdef WOLFSSL_SYS_CA_CERTS
+            if (wolfSSL_CTX_load_system_CA_certs(ctx) != WOLFSSL_SUCCESS) {
+                set_last_error("failed to load the system trust store (ca_file is empty)");
+                NIMRTC_LOG_ERROR("TURN/TLS: " << last_error());
+                wolfSSL_CTX_free(ctx);
+                return;
+            }
+            trust_anchors_ = TrustAnchors::SystemStore;
+#else
+            // Built without the system-CA reader: an empty ca_file cannot
+            // mean anything, so say so instead of silently verifying
+            // against zero anchors.
+            set_last_error(
+                "ca_file is empty but this build has no system trust store "
+                "(WOLFSSL_SYS_CA_CERTS is off); set Config::ca_file");
+            NIMRTC_LOG_ERROR("TURN/TLS: " << last_error());
+            wolfSSL_CTX_free(ctx);
+            return;
+#endif
         }
 
         wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, nullptr);
@@ -145,8 +203,9 @@ TurnTlsClient::TurnTlsClient(Config config) : config_(std::move(config)) {
     if (!config_.client_cert_file.empty()) {
         if (wolfSSL_CTX_use_certificate_file(ctx, config_.client_cert_file.c_str(),
                                              WOLFSSL_FILETYPE_PEM) != WOLFSSL_SUCCESS) {
-            last_error_ = "failed to load the client certificate " + config_.client_cert_file;
-            NIMRTC_LOG_ERROR("TURN/TLS: " << last_error_);
+            set_last_error("failed to load the client certificate " +
+                           config_.client_cert_file);
+            NIMRTC_LOG_ERROR("TURN/TLS: " << last_error());
             wolfSSL_CTX_free(ctx);
             return;
         }
@@ -155,8 +214,8 @@ TurnTlsClient::TurnTlsClient(Config config) : config_(std::move(config)) {
     if (!config_.client_key_file.empty()) {
         if (wolfSSL_CTX_use_PrivateKey_file(ctx, config_.client_key_file.c_str(),
                                             WOLFSSL_FILETYPE_PEM) != WOLFSSL_SUCCESS) {
-            last_error_ = "failed to load the client key " + config_.client_key_file;
-            NIMRTC_LOG_ERROR("TURN/TLS: " << last_error_);
+            set_last_error("failed to load the client key " + config_.client_key_file);
+            NIMRTC_LOG_ERROR("TURN/TLS: " << last_error());
             wolfSSL_CTX_free(ctx);
             return;
         }
@@ -195,27 +254,46 @@ void* TurnTlsClient::connect_impl(void* ctx, int socket_fd, const char* host, st
         ~SocketGuard() { close_raw_socket(sock); }
     } socket_guard{static_cast<RawSocket>(socket_fd)};
 
-    auto* ssl = wolfSSL_new(static_cast<WOLFSSL_CTX*>(self->ctx_));
-    if (!ssl) {
-        self->last_error_ = "wolfSSL_new failed";
-        NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error_);
-        return nullptr;
-    }
+    // The WOLFSSL and the session are owned by the caller only once this
+    // function returns, so each is held by a guard until then.  That
+    // matters for more than the early returns: `server_name` is a
+    // std::string, its assignment can throw, and a throw between
+    // wolfSSL_new and the hand-off would otherwise leak both.
+    struct SslGuard {
+        WOLFSSL* ssl;
+        ~SslGuard() {
+            if (ssl) wolfSSL_free(ssl);
+        }
+    } ssl_guard{wolfSSL_new(static_cast<WOLFSSL_CTX*>(self->ctx_))};
 
-    auto* session = new (std::nothrow) Session();
-    if (!session) {
-        wolfSSL_free(ssl);
+    if (!ssl_guard.ssl) {
+        self->set_last_error("wolfSSL_new failed");
+        NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error());
         return nullptr;
     }
+    WOLFSSL* ssl = ssl_guard.ssl;
+
+    std::unique_ptr<Session> session(new (std::nothrow) Session());
+    if (!session) return nullptr;
 
     // The session owns the socket from here on.
     session->sock = socket_guard.sock;
+    session->owner = self;
 
-    if (wolfSSL_set_fd(ssl, static_cast<int>(socket_fd)) != WOLFSSL_SUCCESS) {
-        self->last_error_ = "wolfSSL_set_fd failed";
-        NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error_);
-        delete session;
-        wolfSSL_free(ssl);
+    // wolfSSL's file-descriptor setter takes an `int` on every
+    // platform.  A Windows SOCKET is a 64-bit handle, so a value above
+    // INT_MAX would be truncated to some *other* descriptor -- fail
+    // loudly instead of handing wolfSSL a number that means nothing.
+    if (socket_fd < 0 || static_cast<unsigned long long>(socket_fd) >
+                             static_cast<unsigned long long>(INT_MAX)) {
+        self->set_last_error("socket descriptor " + std::to_string(socket_fd) +
+                             " does not fit wolfSSL_set_fd's int");
+        NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error());
+        return nullptr;
+    }
+    if (wolfSSL_set_fd(ssl, socket_fd) != WOLFSSL_SUCCESS) {
+        self->set_last_error("wolfSSL_set_fd failed");
+        NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error());
         return nullptr;
     }
 
@@ -243,10 +321,8 @@ void* TurnTlsClient::connect_impl(void* ctx, int socket_fd, const char* host, st
             }
             if (wolfSSL_X509_VERIFY_PARAM_set1_ip_asc(wolfSSL_get0_param(ssl), ip.c_str()) !=
                 WOLFSSL_SUCCESS) {
-                self->last_error_ = "failed to set the peer IP " + session->server_name;
-                NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error_);
-                delete session;
-                wolfSSL_free(ssl);
+                self->set_last_error("failed to set the peer IP " + session->server_name);
+                NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error());
                 return nullptr;
             }
         } else {
@@ -254,36 +330,36 @@ void* TurnTlsClient::connect_impl(void* ctx, int socket_fd, const char* host, st
             // against the given name.  It is the TLS 1.3 / wolfSSL-native
             // spelling of X509_VERIFY_PARAM_set1_host.
             if (wolfSSL_set1_host(ssl, session->server_name.c_str()) != WOLFSSL_SUCCESS) {
-                self->last_error_ = "failed to set the peer name " + session->server_name;
-                NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error_);
-                delete session;
-                wolfSSL_free(ssl);
+                self->set_last_error("failed to set the peer name " + session->server_name);
+                NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error());
                 return nullptr;
             }
         }
     }
 
     // SNI: the middlebox may only route the connection if the SNI
-    // matches what it is configured for.
-    if (!session->server_name.empty()) {
-        if (wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, session->server_name.c_str(),
-                            static_cast<word16>(session->server_name.size())) !=
-            WOLFSSL_SUCCESS) {
-            self->last_error_ = "failed to set SNI " + session->server_name;
-            NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error_);
-            delete session;
-            wolfSSL_free(ssl);
+    // matches what it is configured for.  An IP reference gets no SNI
+    // (RFC 6066 §3 forbids it, and the address is verified through the
+    // iPAddress SAN instead).
+    const std::string sni = sni_name_for(session->server_name);
+    if (!sni.empty()) {
+        if (wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, sni.c_str(),
+                            static_cast<word16>(sni.size())) != WOLFSSL_SUCCESS) {
+            self->set_last_error("failed to set SNI " + sni);
+            NIMRTC_LOG_ERROR("TURN/TLS: " << self->last_error());
             return nullptr;
         }
     }
 
-    NIMRTC_LOG_INFO("TURN/TLS: session created for " << session->server_name << ":" << port);
+    NIMRTC_LOG_INFO("TURN/TLS: session created for " << session->server_name << ":" << port
+                        << (sni.empty() ? " (no SNI: IP reference)" : ""));
 
     session->ssl = ssl;
 
-    // Ownership moves to the session; the guard must not close it.
+    // Ownership moves to the caller: the guards must not free either.
+    ssl_guard.ssl = nullptr;
     socket_guard.sock = kInvalidSocket;
-    return session;
+    return session.release();
 }
 
 int TurnTlsClient::handshake_impl(void* handle) {
@@ -305,13 +381,25 @@ int TurnTlsClient::handshake_impl(void* handle) {
 
     char buf[WOLFSSL_MAX_ERROR_SZ];
     wolfSSL_ERR_error_string(err, buf);
-    NIMRTC_LOG_ERROR("TURN/TLS: handshake failed: " << buf << " (" << err << ")");
+    // Report it through the client as well: the seam's -1 only tells
+    // libjuice "this attempt failed", and the reason would otherwise
+    // live in a log line nobody reads when a relay candidate simply
+    // never appears.
+    session->owner->set_last_error(
+        std::string("handshake failed: ") + buf + " (" + std::to_string(err) + ")");
+    NIMRTC_LOG_ERROR("TURN/TLS: " << session->owner->last_error());
     return -1;
 }
 
 int TurnTlsClient::read_impl(void* handle, char* buf, std::size_t size) {
     auto* session = static_cast<Session*>(handle);
-    if (!session || !session->ssl || size > static_cast<std::size_t>(INT32_MAX)) return -1;
+    if (!session || !session->ssl) return -1;
+    if (size > static_cast<std::size_t>(INT32_MAX)) {
+        session->owner->set_last_error("request of " + std::to_string(size) +
+                                       " bytes exceeds the seam's int size");
+        NIMRTC_LOG_ERROR("TURN/TLS: " << session->owner->last_error());
+        return -1;
+    }
 
     const int ret = wolfSSL_read(session->ssl, buf, static_cast<int>(size));
     if (ret > 0) return ret;
@@ -326,19 +414,28 @@ int TurnTlsClient::read_impl(void* handle, char* buf, std::size_t size) {
         // The peer closed the connection.  This is a failure, not a
         // would-block: the seam's 0 means "retry later", and libjuice's
         // reader thread would otherwise poll a dead connection forever.
-        NIMRTC_LOG_INFO("TURN/TLS: the peer closed the connection");
+        session->owner->set_last_error("the peer closed the connection");
+        NIMRTC_LOG_INFO("TURN/TLS: " << session->owner->last_error());
         return -1;
     }
 
     char errbuf[WOLFSSL_MAX_ERROR_SZ];
     wolfSSL_ERR_error_string(err, errbuf);
-    NIMRTC_LOG_ERROR("TURN/TLS: read failed: " << errbuf << " (" << err << ")");
+    session->owner->set_last_error(
+        std::string("read failed: ") + errbuf + " (" + std::to_string(err) + ")");
+    NIMRTC_LOG_ERROR("TURN/TLS: " << session->owner->last_error());
     return -1;
 }
 
 int TurnTlsClient::write_impl(void* handle, const char* buf, std::size_t size) {
     auto* session = static_cast<Session*>(handle);
-    if (!session || !session->ssl || size > static_cast<std::size_t>(INT32_MAX)) return -1;
+    if (!session || !session->ssl) return -1;
+    if (size > static_cast<std::size_t>(INT32_MAX)) {
+        session->owner->set_last_error("request of " + std::to_string(size) +
+                                       " bytes exceeds the seam's int size");
+        NIMRTC_LOG_ERROR("TURN/TLS: " << session->owner->last_error());
+        return -1;
+    }
 
     const int ret = wolfSSL_write(session->ssl, buf, static_cast<int>(size));
     if (ret > 0) return ret;
@@ -350,7 +447,9 @@ int TurnTlsClient::write_impl(void* handle, const char* buf, std::size_t size) {
 
     char errbuf[WOLFSSL_MAX_ERROR_SZ];
     wolfSSL_ERR_error_string(err, errbuf);
-    NIMRTC_LOG_ERROR("TURN/TLS: write failed: " << errbuf << " (" << err << ")");
+    session->owner->set_last_error(
+        std::string("write failed: ") + errbuf + " (" + std::to_string(err) + ")");
+    NIMRTC_LOG_ERROR("TURN/TLS: " << session->owner->last_error());
     return -1;
 }
 
@@ -360,7 +459,10 @@ void TurnTlsClient::close_impl(void* handle) {
 
     if (session->ssl) {
         // A best-effort close_notify: the peer may already be gone, and
-        // the shutdown must not block.
+        // the shutdown must not block.  WANT_WRITE from a lone
+        // wolfSSL_shutdown is dropped on purpose -- there is no one left
+        // to flush to, and retrying here would mean blocking in the
+        // reader thread's teardown path.
         wolfSSL_shutdown(session->ssl);
         wolfSSL_free(session->ssl);
     }

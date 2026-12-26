@@ -362,9 +362,13 @@ engine.open();
 
 The overload with an explicit transport is
 `add_turn_server(host, port, username, password, plugins::TurnTransport)`.
-Note that the vendored libjuice has **no TURN/TLS** path (RFC 6062);
-`plugins::TurnTransport::Tls` is reported as unsupported by
-`turn_transport_supported()`. TURN over UDP and TCP work.
+TURN over TLS (RFC 6062 §3.2) is implemented: the vendored libjuice
+carries the seam (`patches/0002-turn-tls-transport.patch`) and the TLS
+client itself lives in the ICE module (`src/modules/ice/src/turn_tls.cpp`,
+wolfSSL).  `turn_transport_supported(TurnTransport::Tls)` answers
+`true` when the build has wolfSSL, and a TLS client that cannot
+complete a handshake **fails the allocation** rather than falling back
+to plain TCP — the credentials never go out in the clear.
 
 ---
 

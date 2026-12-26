@@ -214,6 +214,35 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **TURN/TLS: an empty `turn_tls_ca_file` promised "the system trust store"
+  and delivered zero trust anchors.** `TurnTlsClient` only called
+  `wolfSSL_CTX_load_verify_locations` when the path was non-empty; on the
+  empty path it loaded nothing. wolfSSL does not populate a context's anchor
+  set on its own, so `verify_peer` was on over an empty store: every
+  public-CA relay failed the handshake while `turn_tls_peer_verification()`
+  still said `"verified"`. The client now loads the system store explicitly
+  (`wolfSSL_CTX_load_system_CA_certs`) and, if that fails, is unusable and
+  says why through `last_error()` / `"failed"`.
+- **TURN/TLS: SNI was sent for an IP reference identity.** RFC 6066 §3
+  makes `server_name` a `HostName`; an IP literal is not one. The client sent
+  `127.0.0.1` as SNI (inert at best, rejected by strict middleboxes) while
+  verifying the address through the `iPAddress` SAN. An IP reference now
+  sends no SNI at all (`sni_name_for`).
+- **TURN/TLS: a handshake, read or write failure reached only the seam's
+  `-1`.** The reason stayed in a log line, so a relay candidate that never
+  appeared had no queryable cause. Failures are now recorded in
+  `TurnTlsClient::last_error()`, under a mutex: one client serves every TURN
+  server and libjuice runs a reader thread per server.
+- **TURN/TLS: `connect_impl` could leak the `WOLFSSL` (and the session) when
+  `server_name`'s assignment threw.** Both are now held by RAII guards
+  until the ownership hand-off.
+- **Docs: `engine_api.md` and `remote-desktop.md` described TURN/TLS as
+  unimplemented and as falling back to plain TCP.** The transport is
+  implemented (the libjuice patch plus the wolfSSL client in the ICE module)
+  and a client that cannot negotiate TLS fails the allocation; neither
+  page says otherwise any more. `ice.hpp` and the engine API now document
+  the empty-`ca_file` semantics the code actually has.
+
 - **NVENC AV1: the encoder's Annex-B request is not honoured by the driver,
   so the AV1 round trip failed on every Ada host.** `NV_ENC_CONFIG_AV1::
   outputAnnexBFormat` was set to 1 on the assumption that the driver would

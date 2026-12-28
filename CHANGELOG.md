@@ -212,7 +212,34 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   tool reports p95 forward-compatibly and says SKIPPED with a reason when the rd binaries
   or an input device are absent. Closes the measurement half of remote-desktop plan item J6.
 
+### Added
+
+- **TURN-over-TLS can pin TLS 1.3, and the default is unchanged.** The TLS
+  client was hard-wired to `wolfTLSv1_2_client_method()`, so a deployment that
+  needed 1.3 had to recompile the tree even though the vendored wolfSSL is
+  built with `WOLFSSL_TLS13`. `IceConfig::turn_tls_version`
+  (`TurnTlsVersion::Tls12` / `Tls13`) now selects it, and `Tls12` -- the
+  default -- constructs exactly the method it did before, so nothing moves on
+  upgrade. `Tls13` is a pin, not a floor: a relay that cannot do 1.3 fails the
+  allocation instead of quietly downgrading, and on a wolfSSL built without
+  `WOLFSSL_TLS13` the client is unusable with the reason on `last_error()`
+  rather than falling back. Verified end to end against an in-process
+  TLS-1.3-only server: the handshake completes on
+  `TLS13-AES256-GCM-SHA384`. The engine-level `TurnCredentials` does not
+  expose the knob yet -- that needs the `set_turn_credentials` signature to
+  grow a parameter, which ADR-086 records as follow-up.
+
 ### Fixed
+
+- **The TURN/TLS client is now guaranteed to outlive the libjuice agent by
+  the type, not by `close()` having been called.** `agent` is declared before
+  `turn_tls_` in `IceTransport::Impl`, and members are destroyed in reverse
+  declaration order, so the TLS client was in fact freed *first*; only
+  `~IceTransport()` calling `close()` kept the seam's back-pointer valid. A
+  session reporting a failure during teardown would have written through a
+  dangling `Session::owner`. `~Impl` now destroys the agent in its body, which
+  runs before every member destructor, so the ordering holds however the
+  object is destroyed (ADR-086).
 
 - **TURN/TLS: an empty `turn_tls_ca_file` promised "the system trust store"
   and delivered zero trust anchors.** `TurnTlsClient` only called

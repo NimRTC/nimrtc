@@ -299,13 +299,20 @@ std::string test_cert_path(const char* name) {
 /// echoes one chunk, and records whether the client sent any SNI.
 class OneShotTlsEchoServer {
 public:
-    OneShotTlsEchoServer(std::string cert_file, std::string key_file)
+    /// @param tls13 pin the server to TLS 1.3 instead of TLS 1.2.
+    OneShotTlsEchoServer(std::string cert_file, std::string key_file, bool tls13 = false)
         : cert_file_(std::move(cert_file)), key_file_(std::move(key_file)) {
 #ifdef _WIN32
         WSADATA wsa{};
         if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
 #endif
-        ctx_ = wolfSSL_CTX_new(wolfTLSv1_2_server_method());
+        WOLFSSL_METHOD* method = wolfTLSv1_2_server_method();
+#ifdef WOLFSSL_TLS13
+        if (tls13) method = wolfTLSv1_3_server_method();
+#else
+        if (tls13) return;   // no TLS 1.3 in this build: `ok()` reports false
+#endif
+        ctx_ = wolfSSL_CTX_new(method);
         if (ctx_ == nullptr) return;
         if (wolfSSL_CTX_use_certificate_file(ctx_, cert_file_.c_str(), WOLFSSL_FILETYPE_PEM) !=
                 WOLFSSL_SUCCESS ||
@@ -860,4 +867,102 @@ TEST(TurnTls, HandshakeFailureIsReportedThroughLastError) {
 
     ops->close(session);
     closer.join();
+}
+
+// -----------------------------------------------------------------------------
+// The TLS version is a deployment policy, not a hidden constant
+// -----------------------------------------------------------------------------
+
+TEST(TurnTls, TheClientPinsTls12ByDefault) {
+    // The knob must not change the default: TLS 1.2 is what every TURN
+    // server in the field speaks, and a silent switch to 1.3 on an
+    // upgrade is exactly the kind of behaviour change that shows up as
+    // "the relay stopped working" with nothing in the log.
+    using nimrtc::ice::TurnTlsClient;
+
+    TurnTlsClient::Config cfg;
+    cfg.verify_peer = false;   // no anchors needed for a construction test
+    TurnTlsClient client{cfg};
+
+    EXPECT_EQ(client.tls_version(), TurnTlsClient::Config::TlsVersion::Tls12);
+    EXPECT_TRUE(client.usable()) << client.last_error();
+}
+
+TEST(TurnTls, RequestingTls13EitherPinsItOrSaysTheBuildCannot) {
+    // Two builds exist in this tree (wolfSSL pinned with WOLFSSL_TLS13,
+    // and a hypothetical build without it).  Whichever this is, the
+    // client must be honest: usable if the build can honour 1.3, and
+    // unusable *with a reason* if it cannot.  A fallback to 1.2 would be
+    // the same class of defect as the empty-`ca_file` silent dead end.
+    using nimrtc::ice::TurnTlsClient;
+
+    TurnTlsClient::Config cfg;
+    cfg.verify_peer = false;
+    cfg.version = TurnTlsClient::Config::TlsVersion::Tls13;
+    TurnTlsClient client{cfg};
+
+#ifdef WOLFSSL_TLS13
+    EXPECT_TRUE(client.usable()) << client.last_error();
+    EXPECT_EQ(client.tls_version(), TurnTlsClient::Config::TlsVersion::Tls13);
+#else
+    EXPECT_FALSE(client.usable());
+    EXPECT_NE(client.last_error().find("TLS 1.3"), std::string::npos)
+        << "the reason a 1.3 request was refused must name TLS 1.3: "
+        << client.last_error();
+#endif
+}
+
+TEST(TurnTls, HandshakeSucceedsWhenTls13IsPinnedAtBothEnds) {
+    // Proves the pin reaches wolfSSL: the server offers TLS 1.3 only, so
+    // a client that silently stayed on 1.2 could not complete this
+    // handshake at all.
+    using nimrtc::ice::TurnTlsClient;
+
+#ifndef WOLFSSL_TLS13
+    GTEST_SKIP() << "this wolfSSL build has no TLS 1.3 (WOLFSSL_TLS13 is off)";
+#else
+    const std::string cert = test_cert_path("server-ecc.pem");
+    const std::string key = test_cert_path("ecc-key.pem");
+    if (cert.empty() || key.empty()) {
+        GTEST_SKIP() << "the DTLS certificate pair is not staged; "
+                        "run `python3 scripts/build_dtls_cert.py` first";
+    }
+
+    ASSERT_TRUE(ensure_wsa());
+    OneShotTlsEchoServer server{cert, key, /*tls13=*/true};
+    ASSERT_TRUE(server.ok()) << "the in-process TLS 1.3 server did not start";
+
+    TurnTlsClient::Config cfg;
+    cfg.ca_file = cert;
+    cfg.check_hostname = true;
+    cfg.version = TurnTlsClient::Config::TlsVersion::Tls13;
+
+    TurnTlsClient client{cfg};
+    ASSERT_TRUE(client.usable()) << client.last_error();
+
+    const int fd = static_cast<int>(::socket(AF_INET, SOCK_STREAM, 0));
+    ASSERT_GE(fd, 0);
+    sockaddr_in addr{};
+    addr.sin_family      = AF_INET;
+    addr.sin_port        = htons(server.port());
+    addr.sin_addr.s_addr = htonl(0x7F000001);
+    ASSERT_EQ(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0)
+        << "connect to the in-process TLS 1.3 server failed";
+
+    const auto* ops = client.ops();
+    void* session = ops->connect(ops->ctx, fd, "127.0.0.1", server.port(), nullptr);
+    ASSERT_NE(session, nullptr) << client.last_error();
+
+    int ret = 0;
+    const auto deadline = std::chrono::steady_clock::now() + 8s;
+    while (std::chrono::steady_clock::now() < deadline) {
+        ret = ops->handshake(session);
+        if (ret != 0) break;
+        std::this_thread::sleep_for(20ms);
+    }
+    EXPECT_EQ(ret, 1) << "the TLS 1.3 handshake did not complete: "
+                      << client.last_error();
+
+    ops->close(session);
+#endif
 }

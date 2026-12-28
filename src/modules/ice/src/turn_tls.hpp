@@ -73,6 +73,26 @@ public:
         /// Whether the server certificate's host name is checked
         /// against the SNI.  Defaults to true.
         bool check_hostname = true;
+
+        /// The TLS version the handshake is pinned to.
+        ///
+        /// `Tls12` is the default and matches what TURN servers in the
+        /// field speak (coturn's `--no-tlsv1` / `--no-tlsv1_1`
+        /// configuration, and RFC 6062 § 3.2's "TLS" without a version
+        /// requirement).  `Tls13` pins the *other* end: only TLS 1.3 is
+        /// offered, so a server that cannot do 1.3 fails the handshake
+        /// instead of silently downgrading.  It is opt-in because the
+        /// choice is a policy of the deployment, not something this
+        /// client can infer -- see ADR-086.
+        enum class TlsVersion {
+            Tls12, ///< TLS 1.2 only (the default, and the historical behaviour).
+            Tls13, ///< TLS 1.3 only; needs a wolfSSL built with `WOLFSSL_TLS13`.
+        };
+
+        /// Which TLS version to pin.  Defaults to `TlsVersion::Tls12`,
+        /// which is byte-for-byte the behaviour this client had before
+        /// the knob existed.
+        TlsVersion version = TlsVersion::Tls12;
     };
 
     explicit TurnTlsClient(Config config);
@@ -112,6 +132,13 @@ public:
     /// Which anchors back the peer verification.
     [[nodiscard]] TrustAnchors trust_anchors() const noexcept { return trust_anchors_; }
 
+    /// The TLS version this client pins (the configured one).
+    ///
+    /// Reported even when the client is unusable: "I was asked for 1.3
+    /// and this build has none" is exactly the case where the caller
+    /// wants to know which version it asked for.
+    [[nodiscard]] Config::TlsVersion tls_version() const noexcept { return config_.version; }
+
     /// The SNI to send for @p reference, or an empty string when there
     /// must be none.
     ///
@@ -142,6 +169,15 @@ private:
 
     /// Record a failure, from any thread.
     void set_last_error(std::string message) const;
+
+    /// Whether the wolfSSL this module links was built with TLS 1.3.
+    ///
+    /// `WOLFSSL_TLS13` is a property of the *build*, not of the request,
+    /// so the answer is a compile-time constant surfaced as a function:
+    /// the constructor's refusal path then reads the same way on every
+    /// platform instead of being an `#ifdef` in the middle of the error
+    /// handling.
+    [[nodiscard]] static bool tls13_available() noexcept;
 
     Config config_;
     bool usable_ = false;

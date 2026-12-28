@@ -538,6 +538,16 @@ engine fail **loudly**: it fires `set_on_error` with
 `core::kEngineInvalidParam` naming the file and the problem, and it is
 surfaced as a queryable fact (see below) — not a silent mystery.
 
+**TLS version (ADR-086).**  The client speaks TLS 1.2 by default, which
+is what the client has always done and what relays in the field speak.
+Pinning TLS 1.3 is supported at the ICE layer
+(`IceConfig::turn_tls_version = TurnTlsVersion::Tls13`) but **not** yet
+through this credential set: the knob would have to travel through
+`set_turn_credentials`, whose positional signature is unchanged here.
+A host on `TurnCredentials` therefore still gets TLS 1.2, and ADR-086
+records the engine-level exposure as follow-up rather than something
+this API promises.
+
 **Queryable verification fact.**  `NimRTCEngine::turn_tls_peer_verification()`
 answers "did this call verify the relay's identity":
 

@@ -179,11 +179,23 @@ public:
             // over-threshold single-loss windows; once the run reaches
             // kMinLossPackets windows (i.e. >=2 lost packets sustained)
             // declare lossy. A clean window resets the run.
-            if (++consecutive_single_loss_windows_ >= kMinLossPackets) {
-                consecutive_single_loss_windows_ = 0;
-                // lossy stays true
-            } else {
+            //
+            // The counter **saturates** at the threshold instead of
+            // wrapping back to zero.  Wrapping made a steady 1-in-N loss
+            // link alternate lossy/clean: the window that declared
+            // congestion also opened a fresh run at zero, so the next
+            // window was vetoed again, the window after it declared
+            // congestion again, and so on.  Every one of those is a
+            // rising edge, and every rising edge is one multiplicative
+            // decrease -- a link losing exactly one packet per window
+            // (2 % at N = 50) was halved every second window all the way
+            // to the floor, which is precisely the geometric collapse the
+            // single-packet veto exists to prevent.
+            ++consecutive_single_loss_windows_;
+            if (consecutive_single_loss_windows_ < kMinLossPackets) {
                 v.lossy = false;
+            } else {
+                consecutive_single_loss_windows_ = kMinLossPackets;
             }
         } else {
             consecutive_single_loss_windows_ = 0;

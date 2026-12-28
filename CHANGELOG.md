@@ -214,6 +214,45 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **BWE: a steady 2 % link no longer halves the bitrate every other
+  window.** `detail::LossCriterion` vetoes a loss event whose window lost a
+  single packet, and only declares congestion once two such windows land in
+  a row — but it wrapped the run counter back to zero at the moment it
+  declared, so the very next window started a fresh run, was vetoed again,
+  and the window after it opened a new congestion event.  Every rising edge
+  is one multiplicative decrease, so a link losing exactly one packet per
+  50-packet window (~100 packets/s, ~0.8 Mbps) was halved every two windows
+  down to the floor — the geometric collapse the veto exists to prevent,
+  and the same symptom `bwe.cpp` already claims to have fixed for sustained
+  loss.  The counter now saturates at the threshold and only a clean window
+  clears it.  Regression:
+  `LossCriterionTest.ASteadyOneInFiftyLinkIsOneCongestionEvent` (eight
+  windows must be one event, not four), plus end-to-end
+  `BweTest.ASteadyOneInFiftyLinkHalvesOnceNotEveryTwoWindows`.
+- **BWE: `OveruseDetector::reset()` no longer makes the detector twelve
+  times more sensitive.** The starting threshold lived in two places: a
+  hard-coded `6.0` member initializer (used by default construction, which
+  is what the engine does) and `min_threshold` = 0.5 in both the
+  config-taking constructor and `reset()`.  The engine's detector therefore
+  started at 6.0 and, the first time anything reset it mid-call, dropped to
+  0.5 — a 12x sensitivity step nobody asked for, in the direction that
+  reads a startup burst as a queue.  `Config` now carries
+  `initial_threshold = 6.0` as the single source of truth for "where a
+  detector starts" (`min_threshold` stays the adaptation floor), clamped
+  into `[min_threshold, max_threshold]`.  Regression:
+  `OveruseDetectorTest.ADefaultDetectorStartsWhereAConfigBuiltOneStarts`,
+  `.ResetRestoresTheStartNotTheFloor`,
+  `.AConfiguredStartIsClampedIntoTheAdaptationRange`.
+- **Two BWE doc comments described the opposite of the code.**
+  `nimrtc/bwe/bwe.hpp` claimed the Goog-CC front-end had replaced AIMD as
+  the default; the engine default is still `"aimd"` (`engine.hpp`,
+  `profiles.hpp`, `bwe_plugin.cpp`) and the v1.4.3 decision record says the
+  default is not flipped.  `nimrtc/plugins/bwe.hpp` claimed "the engine
+  does not yet drive the BWE"; `TransportManager` feeds every feedback
+  sample into `IBwe::on_feedback()` and pushes the estimate into
+  `scheduler::on_bwe_update()`.  Both comments now describe what the code
+  does, with the Goog-CC front-end documented as selectable rather than
+  default.
 - **NVENC AV1: the encoder's Annex-B request is not honoured by the driver,
   so the AV1 round trip failed on every Ada host.** `NV_ENC_CONFIG_AV1::
   outputAnnexBFormat` was set to 1 on the assumption that the driver would

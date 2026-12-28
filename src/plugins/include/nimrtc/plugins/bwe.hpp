@@ -16,10 +16,11 @@
  *
  * 1. Implement `plugins::IBwe` over your estimation algorithm.
  * 2. Register: `PluginRegistry::instance().register_bwe("my_bwe", factory);`
- * 3. (P3) Set `NimRTCEngine::Config::bwe_name = "my_bwe"` to wire it into
- *    the engine; today the engine does not yet drive the BWE — the
- *    scheduler reads its estimates manually (see
- *    `scheduler::on_bwe_update`).
+ * 3. Set `NimRTCEngine::Config::bwe_name = "my_bwe"` to wire it into the
+ *    engine.  The engine does drive the BWE: `TransportManager` feeds every
+ *    transport-cc / REMB sample into `IBwe::on_feedback()` and pushes the
+ *    resulting `estimate().target_bitrate_bps` into
+ *    `scheduler::on_bwe_update()` (see `transport_manager.cpp`).
  *
  * ## Thread safety
  *

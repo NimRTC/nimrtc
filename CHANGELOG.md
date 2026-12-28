@@ -32,6 +32,22 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 > Work that lands after `v1.4.2`.
 
+### Fixed
+
+- **A run that never leaves the queue is cancelled after two hours, so a missing
+  self-hosted runner can no longer leave `main` pending forever.** GitHub's
+  `timeout-minutes` starts when a runner picks the job up; it does not cover the
+  wait for one, and a job whose label no runner carries stays `queued` with no
+  queue timeout. Its `check_run` then holds `conclusion: null`, so the commit's
+  check summary never becomes green -- observed 2026-12-29, where `hardware` had
+  been queued since 2026-12-28T13:39Z (~14 h) for `[self-hosted, windows,
+  gpu-nvenc]` and its own 180-minute timeout could not fire. The new
+  `stale-queue-watchdog` workflow cancels runs that are still `queued` after 120
+  minutes (`tools/cancel_stale_queued_runs.py`, `status == "queued"` only -- an
+  `in_progress` run has a machine and its own timeout -- and never the watchdog's
+  own run). Cancelling is a termination, not a fix: it converts "pending forever"
+  into "cancelled at a known time", which the check summary can carry.
+
 ### Changed
 
 - **Full Goog-CC trendline delay detector (`p3-googcc-trendline`).** The

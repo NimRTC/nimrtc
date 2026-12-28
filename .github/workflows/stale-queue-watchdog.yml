@@ -1,0 +1,125 @@
+# =============================================================================
+# NimRTC stale-queue watchdog
+#
+# The problem this solves
+# -----------------------
+#
+# GitHub's `timeout-minutes` covers a job from the moment a runner picks
+# it up.  It does **not** cover the wait for a runner: a job asking for a
+# label no runner carries stays `queued` with no queue timeout and no
+# attempt limit.  `hardware.yml` asks for
+#
+#     runs-on: [self-hosted, windows, gpu-nvenc]
+#
+# and when that machine is not registered, the run never leaves the
+# queue.  A queued job is a `check_run` with `conclusion: null`, so the
+# commit's check summary reads "pending" forever.
+#
+# Observed on 2026-12-29: the `hardware` run for `9d87efc1` had been
+# queued since 2026-12-28T13:39Z (~14 h) with no runner in sight.  `main`
+# therefore could not be described as green by any post-merge
+# verification, and `timeout-minutes: 180` in `hardware.yml` never fired
+# because the job never started.
+#
+# What this workflow does
+# -----------------------
+#
+# Once an hour it cancels workflow runs that have been **queued** longer
+# than the limit (default 120 min).  Cancelling is a *termination*, not a
+# fix: it turns "pending forever" into "cancelled at a known time", which
+# is a statement the check summary can carry, and it stops a missing
+# runner from silently poisoning `main`'s status indefinitely.
+#
+# It is deliberately narrow:
+#
+#   * only `status == queued` runs are touched.  An `in_progress` run has
+#     a machine and its own `timeout-minutes`; a slow job is not this
+#     workflow's business.
+#   * the age threshold is 120 min, which is longer than any legitimate
+#     queue wait in this repository (the chronic macOS starvation case
+#     resolves within minutes via `ci-retry`).
+#   * the watchdog never cancels itself (`GITHUB_RUN_ID` is excluded).
+#
+# Why not just gate `hardware` behind a runner probe?  Because the probe
+# would need `admin` on the repository (`GET /actions/runners` is an
+# admin endpoint), and a probe that fails silently would skip the
+# evidence collector instead of reporting that it could not run.  The
+# watchdog needs only `actions: write`, and it leaves the decision about
+# *why* there is no runner to the operator who sees the cancellation.
+#
+# Permissions
+# -----------
+#
+# `actions: write` is required by the cancel endpoint; the repository's
+# default workflow permission is `read`, so the grant is explicit here.
+# =============================================================================
+
+name: stale-queue-watchdog
+
+on:
+  # Hourly.  Off the hour on purpose: GitHub's scheduler is busiest at
+  # :00 and a watchdog starved of its own runner is a watchdog that
+  # never runs.
+  schedule:
+    - cron: '23 * * * *'
+
+  # Manual escape hatch, including a dry run against any threshold.
+  workflow_dispatch:
+    inputs:
+      max_age_minutes:
+        description: 'Cancel runs queued longer than this (minutes).'
+        required: false
+        default: '120'
+        type: string
+      dry_run:
+        description: 'Report what would be cancelled, cancel nothing.'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  # Two watchdogs must not race each other for the same queued run: the
+  # second cancel of an already-cancelled run is a 409 and looks like a
+  # failure.
+  group: stale-queue-watchdog
+  cancel-in-progress: false
+
+jobs:
+  cancel-stale:
+    name: stale-queue / queued runs
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the tools
+        uses: actions/checkout@v4
+        with:
+          # The watchdog needs `tools/cancel_stale_queued_runs.py`, not
+          # the tree; a shallow clone keeps it cheap.
+          fetch-depth: 1
+
+      - name: Self-test the classifier
+        # The pure-logic checks run first and without a token: a
+        # watchdog whose age arithmetic is wrong would cancel runs that
+        # are legitimately waiting.
+        run: python tools/cancel_stale_queued_runs.py --self-test
+
+      - name: Cancel runs that are still queued
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The dispatch inputs are passed through the environment rather
+          # than interpolated into the script: a `${{ }}` inside a `run:`
+          # block is expanded *before* bash sees it, so a quote in the
+          # input would become shell syntax.
+          MAX_AGE_MINUTES: ${{ github.event_name == 'workflow_dispatch' && inputs.max_age_minutes || '120' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$GITHUB_REPOSITORY" --max-age-minutes "$MAX_AGE_MINUTES")
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python tools/cancel_stale_queued_runs.py "${args[@]}"

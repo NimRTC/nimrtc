@@ -360,9 +360,13 @@ one selects the control-connection transport explicitly:
 | `Tls` | TURN over TLS, same framing over a TLS stream |
 
 `Tcp` is what enterprise networks need when UDP is blocked. `Tls`
-adds transport security on top of the TURN channel; when the
-underlying vendor build cannot negotiate TLS it falls back to plain
-TCP.
+adds transport security on top of the TURN channel (RFC 6062 §3.2):
+the control connection is a TLS stream, the relayed transport towards
+the peer stays UDP.  There is **no fallback to plain TCP**: a client
+that asks for TLS and cannot complete a handshake fails the allocation,
+because a downgrade would put the TURN credentials on the wire in the
+clear -- exactly what the transport exists to prevent.  `Tls` is
+reported as unsupported only when the build has no wolfSSL backend.
 
 The plugin-level seam exposes the same choice via
 `plugins::IICETransport::add_turn_server_with_transport(...)` plus
@@ -514,10 +518,14 @@ reconnect and the trust anchor goes with the server it trusts:
 
 - `turn_tls_verify_peer == true` (default) — the engine verifies the
   relay's certificate against the anchors in `turn_tls_ca_file`.  An
-  **empty** `turn_tls_ca_file` means *no* anchors are loaded, so every
-  certificate is rejected — the safe default.  A host that wants to
-  trust a **self-signed** relay hands the engine a `turn_tls_ca_file`
-  holding that relay's certificate.
+  **empty** `turn_tls_ca_file` means the **operating system's trust
+  store** is used, and it is loaded **explicitly** (wolfSSL does not
+  populate its anchor set on its own): public-CA relays verify out of
+  the box, without the host having to ship a bundle.  If the system
+  store cannot be loaded the engine fails loudly (state `"failed"`,
+  below) instead of silently verifying against nothing.  A host that
+  wants to trust a **self-signed** relay hands the engine a
+  `turn_tls_ca_file` holding that relay's certificate.
 - `turn_tls_verify_peer == false` — **explicitly** skip verification.
   This is a *paid-for* decision: the host gives up the "the relay is who
   it says it is" guarantee.  Only for test relays, self-signed relays in
@@ -536,9 +544,9 @@ answers "did this call verify the relay's identity":
 | Value | Meaning |
 |---|---|
 | `""` | no TURN/TLS credential set is in effect (transport not `Tls`, or none applied) |
-| `"verified"` | `verify_peer == true` and the anchor is loadable — the engine will verify, and a certificate that fails is rejected |
+| `"verified"` | `verify_peer == true` and the anchor is loadable (the named `ca_file`, or the system store when it is empty) — the engine will verify, and a certificate that fails is rejected |
 | `"unverified"` | `verify_peer == false` — the host explicitly chose not to verify |
-| `"failed"` | `verify_peer == true` but the `ca_file` is missing / not a valid PEM — verification is configured but cannot pass |
+| `"failed"` | `verify_peer == true` but the anchor cannot be loaded: the `ca_file` is missing / not a valid PEM, or it is empty and the system store is unavailable in this build — verification is configured but cannot pass |
 
 The three states are mutually distinguishable, so the host can tell
 "verified" from "never verified" from "configured but broken".  The fact

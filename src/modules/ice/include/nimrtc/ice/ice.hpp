@@ -234,9 +234,15 @@ struct NIMRTC_API_STABLE IceConfig {
      *  TURN server's certificate when a TURN server is configured with
      *  `TurnTransport::Tls`.
      *
-     *  Empty means the system trust store is used.  This is the way to
-     *  trust the local test CA that `examples/turn-server/gen-certs.sh`
-     *  produces. */
+     *  Empty means the **system trust store** is used, loaded explicitly
+     *  via `wolfSSL_CTX_load_system_CA_certs`.  (wolfSSL does not
+     *  populate its anchor set on its own: without that call an empty
+     *  file would mean "verify_peer on, zero anchors, every certificate
+     *  rejected".)  If the store cannot be loaded the TLS client is
+     *  unusable and reports why through `last_error()`.
+     *
+     *  A PEM path is the way to trust the local test CA that
+     *  `examples/turn-server/gen-certs.sh` produces. */
     std::string turn_tls_ca_file;
 
     /** Path to a PEM file holding a client certificate, for TURN servers

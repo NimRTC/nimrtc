@@ -30,8 +30,12 @@
  * `plugins::BweConfig::legacy_arrival_trend` (plugin id
  * `"goog-cc-legacy-trend"`).
  *
- * P3: replaced by Goog-CC compatible mainline as the default (see §6 /
- * §13 P3 milestone). BBR stays internal experiment.
+ * P3: Goog-CC compatible mainline exists as a **selectable** front-end
+ * (`NimRTCEngine::Config::bwe_name = "goog-cc"`).  It is not the default:
+ * the engine default stays `"aimd"` (`engine.hpp`, `profiles.hpp`,
+ * `bwe_plugin.cpp`), because the comparison did not justify flipping it —
+ * see `docs/benchmarks/v1.4.3-bwe-default-decision.md`.  BBR stays internal
+ * experiment.
  *
  * Design notes:
  *   - BWE is a pure consumer of feedback signals. It does NOT send packets.

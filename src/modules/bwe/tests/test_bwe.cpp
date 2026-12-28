@@ -25,6 +25,7 @@
 // Module-internal headers (src/, not include/): the delay-gradient estimator
 // and the overuse detector are the algorithm itself, so they are tested
 // directly.  The tests' CMakeLists adds `../src` to the include path.
+#include "loss_criterion.hpp"
 #include "overuse_detector.hpp"
 #include "trendline_estimator.hpp"
 
@@ -759,6 +760,101 @@ TEST(BweTest, AFeedbackWithoutAWindowedRatioFallsBackToThePerFeedbackRate) {
     bwe.on_feedback(with_loss(0.20, t0));
 
     EXPECT_EQ(bwe.estimate().target_bitrate_bps, 500'000u);
+    EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDDecrease);
+}
+
+// -----------------------------------------------------------------------------
+// The single-packet veto's memory (a steady 1-in-N link is one event)
+// -----------------------------------------------------------------------------
+//
+// The veto above counts consecutive over-threshold single-loss windows and
+// declares congestion once the run reaches two.  The run counter has to
+// *saturate*: the window that declares congestion is itself one of those
+// single-loss windows, so a counter that wrapped back to zero there made
+// the next window start a fresh run, get vetoed, and hand the window after
+// it another rising edge.
+//
+// A rising edge is one multiplicative decrease.  On a link losing exactly
+// one packet per window -- 2 % at N = 50, i.e. ~100 packets/s, ~0.8 Mbps --
+// that halved the bitrate every second window all the way to the floor:
+// the geometric collapse the veto exists to prevent, and the behaviour
+// `bwe.cpp` already claims to have fixed for sustained loss.
+
+TEST(LossCriterionTest, ASteadyOneInFiftyLinkIsOneCongestionEvent) {
+    detail::LossCriterion criterion;
+
+    int rising_edges = 0;
+    int lossy_windows = 0;
+    for (int i = 0; i < 8; ++i) {
+        plugins::BweFeedback f;
+        f.windowed_loss_rate = 1.0 / 50.0;
+        f.has_windowed_loss_rate = true;
+        f.windowed_packets_lost = 1;
+        f.windowed_packets_total = 50;
+        const detail::LossCriterion::Verdict v = criterion.judge(f);
+        if (v.rising_edge) ++rising_edges;
+        if (v.lossy) ++lossy_windows;
+    }
+
+    // The first window starts the run and is still vetoed; every window
+    // after it is the same congestion event.
+    EXPECT_EQ(rising_edges, 1)
+        << "eight windows of steady 1-in-50 loss are one event, not four";
+    EXPECT_EQ(lossy_windows, 7)
+        << "once the run reaches the threshold it must stay lossy";
+}
+
+TEST(LossCriterionTest, ACleanWindowEndsTheEventAndAFreshRunStartsANewOne) {
+    detail::LossCriterion criterion;
+
+    const auto single_loss = [&criterion]() {
+        plugins::BweFeedback f;
+        f.windowed_loss_rate = 1.0 / 50.0;
+        f.has_windowed_loss_rate = true;
+        f.windowed_packets_lost = 1;
+        f.windowed_packets_total = 50;
+        return criterion.judge(f);
+    };
+    const auto clean = [&criterion]() {
+        plugins::BweFeedback f;
+        f.windowed_loss_rate = 0.0;
+        f.has_windowed_loss_rate = true;
+        f.windowed_packets_lost = 0;
+        f.windowed_packets_total = 50;
+        return criterion.judge(f);
+    };
+
+    int rising_edges = 0;
+    for (int i = 0; i < 3; ++i) rising_edges += single_loss().rising_edge ? 1 : 0;
+    const auto quiet = clean();
+    EXPECT_TRUE(quiet.falling_edge) << "a clean window must close the event";
+    EXPECT_FALSE(quiet.lossy);
+    for (int i = 0; i < 3; ++i) rising_edges += single_loss().rising_edge ? 1 : 0;
+
+    EXPECT_EQ(rising_edges, 2)
+        << "a clean window resets the run, so the second burst is a second "
+           "event -- separating real congestion episodes is the point of "
+           "resetting";
+}
+
+TEST(BweTest, ASteadyOneInFiftyLinkHalvesOnceNotEveryTwoWindows) {
+    Config c;
+    c.initial_bitrate_bps = 1'000'000;
+    c.decrease_factor = 0.5;
+    c.change_interval = core::Milliseconds{200};
+    c.smoothing_alpha = 1.0;
+    Bwe bwe(c);
+
+    const auto t0 = core::SteadyClock::now();
+    for (int i = 0; i < 8; ++i) {
+        bwe.on_feedback(with_windowed_loss(
+            1.0 / 50.0, t0 + std::chrono::milliseconds{200 * i}, 0.0,
+            1u, 50u));
+    }
+
+    EXPECT_EQ(bwe.estimate().target_bitrate_bps, 500'000u)
+        << "a steady 2 % (1-in-50) link is one congestion event: one halving, "
+           "not one per two windows";
     EXPECT_EQ(bwe.estimate().reason, Estimate::Reason::AIMDDecrease);
 }
 
@@ -2229,6 +2325,59 @@ TEST(OveruseDetectorTest, TheThresholdGrowsWithTheNoiseItHasSeen) {
     // ...and the adaptation actually moved off its floor: a detector whose
     // threshold is pinned to the minimum would satisfy nothing here.
     EXPECT_GT(noisy.last_threshold(), detail::OveruseDetector::Config{}.min_threshold);
+}
+
+TEST(OveruseDetectorTest, ADefaultDetectorStartsWhereAConfigBuiltOneStarts) {
+    // The starting threshold has exactly one source of truth
+    // (`Config::initial_threshold`).  It used to live in two places: a
+    // hard-coded 6.0 in the member initializer, which default
+    // construction used, and `min_threshold` (0.5) in both the
+    // config-taking constructor and `reset()`.  A default-constructed
+    // detector therefore became twelve times more sensitive the first
+    // time anything reset it.
+    const auto cfg = detail::OveruseDetector::Config{};
+    detail::OveruseDetector fresh;
+    detail::OveruseDetector configured{cfg};
+
+    EXPECT_EQ(fresh.last_threshold(), configured.last_threshold());
+    EXPECT_NEAR(fresh.last_threshold(), cfg.initial_threshold, 1e-12);
+    EXPECT_GT(cfg.initial_threshold, cfg.min_threshold)
+        << "the start must be above the adaptation floor, or the detector "
+           "would open a call sitting on its floor";
+}
+
+TEST(OveruseDetectorTest, ResetRestoresTheStartNotTheFloor) {
+    detail::OveruseDetector detector;
+    const auto cfg = detail::OveruseDetector::Config{};
+
+    // Walk the threshold away from its start: excursions below it pull it
+    // down toward their magnitude.
+    double t = 0.0;
+    for (int i = 0; i < 200; ++i) {
+        t += 10.0;
+        detector.detect((i % 2 == 0) ? -0.4 : 0.4, t);
+    }
+    ASSERT_LT(detector.last_threshold(), cfg.initial_threshold)
+        << "the adaptation must have moved the threshold for this test to "
+           "mean anything";
+
+    detector.reset();
+    EXPECT_NEAR(detector.last_threshold(), cfg.initial_threshold, 1e-12)
+        << "reset is 'forget everything': the detector must come back at the "
+           "sensitivity it was born with, not twelve times tighter";
+}
+
+TEST(OveruseDetectorTest, AConfiguredStartIsClampedIntoTheAdaptationRange) {
+    detail::OveruseDetector::Config c;
+    c.min_threshold = 1.0;
+    c.max_threshold = 20.0;
+    c.initial_threshold = 500.0;   // outside [min, max]
+    detail::OveruseDetector too_high{c};
+    EXPECT_EQ(too_high.last_threshold(), c.max_threshold);
+
+    c.initial_threshold = 0.1;     // below the floor
+    detail::OveruseDetector too_low{c};
+    EXPECT_EQ(too_low.last_threshold(), c.min_threshold);
 }
 
 TEST(OveruseDetectorTest, AHighTargetTightensTheThreshold) {

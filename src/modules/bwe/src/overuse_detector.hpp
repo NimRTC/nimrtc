@@ -74,13 +74,34 @@ public:
         /// time, so the gain is what brings that into the range the
         /// threshold lives in.
         double trend_gain = 8.0;
-        /// The initial, and smallest, threshold.  It is in the same unit as
-        /// `trend_gain * modified_trend`, i.e. milliseconds of delay growth
-        /// per window.  The arrival timestamps are quantized to 250 us, so a
-        /// threshold much below a millisecond would fire on quantization
-        /// alone -- but a threshold far above it would never fire on the
-        /// slopes a real queue produces.
+        /// The smallest threshold the adaptation may reach -- the floor, not
+        /// the starting point (see `initial_threshold`).  It is in the same
+        /// unit as `trend_gain * modified_trend`, i.e. milliseconds of delay
+        /// growth per window.  The arrival timestamps are quantized to 250
+        /// us, so a threshold much below a millisecond would fire on
+        /// quantization alone -- but a threshold far above it would never
+        /// fire on the slopes a real queue produces.
         double min_threshold = 0.5;
+        /// The threshold a detector starts from, and returns to on `reset()`.
+        ///
+        /// This is a *different* number from `min_threshold`.  The detector
+        /// has to start insensitive: the first seconds of a call are exactly
+        /// when the path has no learned history, so a threshold sitting on
+        /// the floor would read the startup burst as a queue.  Adaptation
+        /// then walks the threshold down toward `min_threshold` as the link
+        /// proves itself quiet, and up as it proves itself noisy.
+        ///
+        /// It used to be a hard-coded `6.0` in the member initializer only:
+        /// a default-constructed detector started at 6.0, while `reset()` --
+        /// the "forget everything" path -- restored `min_threshold`, i.e.
+        /// 0.5.  The same estimator therefore became twelve times more
+        /// sensitive for the rest of the call the first time it was reset,
+        /// which is a behaviour change nobody asked for.  One field, one
+        /// source of truth.
+        ///
+        /// Clamped into [`min_threshold`, `max_threshold`] when it is used,
+        /// so a config that contradicts itself still gets a valid start.
+        double initial_threshold = 6.0;
         /// The largest threshold the adaptation may reach.  A cap keeps
         /// a pathological series from making the detector permanently
         /// blind.
@@ -126,7 +147,7 @@ public:
 
     OveruseDetector() = default;
     explicit OveruseDetector(Config config)
-        : config_(config), threshold_(config.min_threshold) {}
+        : config_(config), threshold_(start_threshold(config_)) {}
 
     /// Feed one trendline sample.
     ///
@@ -201,10 +222,23 @@ public:
         state_ = BandwidthUsage::kNormal;
         overuse_started_ms_.reset();
         last_update_ms_.reset();
-        threshold_ = config_.min_threshold;
+        threshold_ = start_threshold(config_);
     }
 
 private:
+    /// The threshold a detector starts from, clamped into the adaptation's
+    /// own range so a self-contradicting config (or a NaN) cannot leave the
+    /// detector outside the interval `adapt()` clamps into.
+    [[nodiscard]] static double start_threshold(const Config& config) noexcept {
+        const double lo = (std::min)(config.min_threshold, config.max_threshold);
+        const double hi = (std::max)(config.min_threshold, config.max_threshold);
+        // A non-finite initial value is not a number to compare against.
+        if (!std::isfinite(config.initial_threshold)) {
+            return lo;
+        }
+        return std::clamp(config.initial_threshold, lo, hi);
+    }
+
     /// The learned threshold, scaled by the target bitrate.
     [[nodiscard]] double effective_threshold() const noexcept {
         const double ratio = config_.reference_bitrate_bps /
@@ -244,7 +278,7 @@ private:
     BandwidthUsage state_ = BandwidthUsage::kNormal;
     std::optional<double> overuse_started_ms_;
     std::optional<double> last_update_ms_;
-    double threshold_ = 6.0;
+    double threshold_ = start_threshold(Config{});
     /// The target bitrate the threshold is scaled by (Design 2).  It
     /// starts at the calibration point, so a detector that is never told
     /// a bitrate behaves exactly as the unscaled one did.

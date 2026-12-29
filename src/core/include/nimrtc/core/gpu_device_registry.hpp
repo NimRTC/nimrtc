@@ -134,6 +134,16 @@ public:
      * @param logical_name  The logical name ("screen-capture", ...).
      * @param native_device The concrete device pointer (opaque here).
      * @return The number of holders after this call.
+     *
+     * @warning `noexcept`, and it allocates (the name is copied into the
+     *          registry on the first publish).  A `std::bad_alloc` here
+     *          therefore becomes `std::terminate` -- there is no error
+     *          code to return.  Deliberate: publishing happens once per
+     *          encoder at session setup, on a path that cannot do
+     *          anything useful with an allocation failure, and a
+     *          half-registered device would be worse than a loud stop.
+     *          The allocation-free path is the repeat publish, which
+     *          only bumps `holders`.
      */
     std::size_t publish(std::string_view logical_name,
                         void* native_device) noexcept;
@@ -177,7 +187,15 @@ public:
     [[nodiscard]] std::size_t holder_count(
         std::string_view logical_name) const noexcept;
 
-    /** The logical names that currently have a device. */
+    /**
+     * The logical names that currently have a device.
+     *
+     * @warning `noexcept`, and it allocates the returned vector.  An
+     *          allocation failure terminates rather than returning an
+     *          empty list -- an empty list would be indistinguishable
+     *          from "no device is published", which is a real answer
+     *          callers branch on.
+     */
     [[nodiscard]] std::vector<std::string> logical_names() const noexcept;
 
     /** Forget every device.  Test-only. */

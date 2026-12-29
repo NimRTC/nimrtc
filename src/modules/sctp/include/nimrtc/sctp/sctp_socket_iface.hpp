@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/sctp/sctp_socket_iface.hpp
  * @brief ISctpSocket — seam interface for SCTP / PR-SCTP / SCTP-over-DTLS
  *        sockets (Transport PAL Slice 5).

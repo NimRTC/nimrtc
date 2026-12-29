@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/rtp.hpp
  * @brief IRTP — pluggable RTP/RTCP packet processing interface.
  *

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/ice_transport.hpp
  * @brief IICETransport — ICE-aware transport interface on top of ITransport.
  *

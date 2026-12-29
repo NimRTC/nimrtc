@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/h264/codec_plugin.hpp
  * @brief Codec plugin adapter: wraps nimrtc::h264::Decoder behind plugins::IVideoCodec.
  *

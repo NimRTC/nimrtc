@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/datachannel/datachannel.hpp
  * @brief DataChannel module — P1 placeholder.
  *

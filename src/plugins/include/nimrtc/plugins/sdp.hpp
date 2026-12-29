@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/sdp.hpp
  * @brief ISDP — pluggable SDP parsing and munging interface.
  *

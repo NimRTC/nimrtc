@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_sdp_attributes/video_sdp_attributes.hpp
  * @brief Codec-specific SDP attribute parsers for video (H.264/VP8/VP9).
  *

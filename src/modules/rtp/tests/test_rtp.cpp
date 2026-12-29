@@ -363,7 +363,7 @@ TEST(RtpExtensionElement, FindsTheRtpStreamIdInAComposedBlock) {
     // The block the builder emits for abs-send-time (id 4) + the stream
     // id (id 2): a single 0xBEDE block, 8 bytes.
     //
-    //   0x40, <3 bytes ast>      id=4, len nibble 0 → 1?? no: len nibble 2 → 3 bytes
+    //   0x40, <3 bytes ast>      id=4, len nibble 0 → 1, no: len nibble 2 → 3 bytes
     //   0x13, <3 bytes rid>      id=2, len nibble 2 → 3 bytes
     const std::vector<std::uint8_t> block = {
         0x42, 0x11, 0x22, 0x33,              // id=4, 3 bytes of abs-send-time

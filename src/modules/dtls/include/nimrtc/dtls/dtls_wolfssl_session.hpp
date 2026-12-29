@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/dtls/dtls_wolfssl_session.hpp
  * @brief DtlsSession implementation backed by wolfSSL DTLS 1.2.
  *

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/bwe.hpp
  * @brief IBwe — pluggable Bandwidth Estimation interface (NimRTC §2.5 / §6).
  *

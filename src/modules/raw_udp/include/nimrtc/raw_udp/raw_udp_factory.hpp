@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/raw_udp/raw_udp_factory.hpp
  * @brief ArqRawUdpFactory — concrete factory for the ARQ raw-UDP datagram.
  *

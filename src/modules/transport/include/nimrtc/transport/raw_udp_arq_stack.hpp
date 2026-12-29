@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/transport/raw_udp_arq_stack.hpp
  * @brief RawUdpArqStack + RawUdpArqStackFactory — the control-plane
  *        `ITransportStack` that exposes a real `IRawUdpDatagram`.

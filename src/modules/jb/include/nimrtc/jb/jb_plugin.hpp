@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/jb/jb_plugin.hpp
  * @brief Plugin adapter: wraps nimrtc::jb::JitterBuffer behind plugins::IJB.
  *

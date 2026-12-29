@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/dtls/dtls.hpp
  * @brief DTLS (Datagram TLS) handshake for WebRTC DTLS-SRTP keying.
  *

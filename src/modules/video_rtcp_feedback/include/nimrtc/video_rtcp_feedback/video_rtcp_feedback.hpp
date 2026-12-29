@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_rtcp_feedback/video_rtcp_feedback.hpp
  * @brief Video RTCP feedback messages — PLI / FIR / SLI / NACK.
  *

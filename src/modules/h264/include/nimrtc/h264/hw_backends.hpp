@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/h264/hw_backends.hpp
  * @brief H.264 backend registry — platform HW encoders first, software last.
  *

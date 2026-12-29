@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/audio3a.hpp
  * @brief IAudio3A — pluggable audio processing (AEC / ANS / AGC) interface.
  *

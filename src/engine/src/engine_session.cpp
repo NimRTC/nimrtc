@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file engine_session.cpp
  * @brief The engine's session / track / transceiver surface.
  *

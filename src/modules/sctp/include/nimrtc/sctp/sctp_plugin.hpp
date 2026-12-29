@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/sctp/sctp_plugin.hpp
  * @brief Public registration entry point for the SCTP module (Slice 5).
  *

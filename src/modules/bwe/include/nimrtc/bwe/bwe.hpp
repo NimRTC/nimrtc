@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/bwe/bwe.hpp
  * @brief Bandwidth Estimator — concrete AIMD implementation (P1).
  *

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/transport/transport_selector.hpp
  * @brief ITransportSelector + TransportRequirements + CapabilitySelector.
  *

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/hw_seam.hpp
  * @brief Hardware-accelerated plugin seam — abstract base interfaces for
  *        out-of-tree HW plugins (NDK MediaCodec, VideoToolbox, NVDEC,

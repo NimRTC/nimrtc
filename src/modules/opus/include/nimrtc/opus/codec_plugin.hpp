@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/opus/codec_plugin.hpp
  * @brief Codec plugin adapter: wraps nimrtc::opus::Encoder / Decoder behind plugins::ICodec.
  *

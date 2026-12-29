@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/video_sink.hpp
  * @brief IVideoSink — pluggable decoded-video sink interface.
  *

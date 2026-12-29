@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/hw_video_backend.hpp
  * @brief Backend selector for video encoders/decoders — platform-aware,
  *        hardware-first, with automatic fallback.

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/video_codec.hpp
  * @brief IVideoCodec — pluggable video encoder/decoder interface.
  *

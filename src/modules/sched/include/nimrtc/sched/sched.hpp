@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/sched/sched.hpp
  * @brief Unified sending scheduler — send-priority scheduling (§8.2 / §8.3).
  *

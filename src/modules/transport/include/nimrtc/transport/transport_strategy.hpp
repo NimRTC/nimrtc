@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/transport/transport_strategy.hpp
  * @brief Named transport strategies — the bridge from Profile v1.1
  *        `transport.strategy` to a concrete `TransportRequirements`.

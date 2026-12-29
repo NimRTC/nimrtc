@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/transport.hpp
  * @brief ITransport — pluggable transport layer interface.
  *

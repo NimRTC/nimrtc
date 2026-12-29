@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 
 // Stability classification: NIMRTC_API_STABLE (visual marker;

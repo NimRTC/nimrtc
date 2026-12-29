@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file src/engine/src/transport_manager.cpp
  * @brief The engine's ICE / DTLS / SRTP orchestration.
  *

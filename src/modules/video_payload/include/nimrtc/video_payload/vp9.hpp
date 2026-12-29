@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_payload/vp9.hpp
  * @brief VP9 RTP payload packetizer / depacketizer (RFC 9559).
  *

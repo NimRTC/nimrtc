@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/dtls/dtls_session_factory.hpp
  * @brief IDtlsSessionFactory — DTLS session factory seam (PAL Slice 4).
  *

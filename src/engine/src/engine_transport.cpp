@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file src/engine/src/engine_transport.cpp
  * @brief Engine transport plane: forwarding stubs over `TransportManager`.
  *

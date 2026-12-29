@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/audio_device/resampler.hpp
  * @brief The explicit sample-rate converter (remote-desktop plan F5).
  *

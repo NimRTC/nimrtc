@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/sdp/sdp_plugin.hpp
  * @brief Plugin adapter: wraps nimrtc::sdp::Parser/Munger behind plugins::ISDP.
  *

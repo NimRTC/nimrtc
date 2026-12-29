@@ -1,4 +1,4 @@
-﻿// modules/video_capture/tests/test_camera_capture.cpp
+// modules/video_capture/tests/test_camera_capture.cpp
 // ----------------------------------------------------------------------------
 // The camera capture layer's tests (remote-desktop plan A9).
 //

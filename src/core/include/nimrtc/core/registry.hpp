@@ -1,6 +1,6 @@
-﻿/**
+/**
  * @file nimrtc/core/registry.hpp
- * @brief PluginRegistry ??global factory registry for NimRTC plugins.
+ * @brief PluginRegistry — global factory registry for NimRTC plugins.
  *
  * Per ARCHITECTURE.md Layout Invariant 6:
  *   "Singletons (Logger, config registries) live under nimrtc::core:: only."
@@ -50,7 +50,7 @@
  * @note Thread-safe for get_*() calls. register_*() is not thread-safe
  * and must be called before any engine is created.
  *
- * @note P0 scaffold ??registry is in-memory only; binary-safe plugin loading
+ * @note P0 scaffold — registry is in-memory only; binary-safe plugin loading
  * (dlopen / LoadLibrary) is TBD P4.
  */
 
@@ -69,14 +69,14 @@
 #include <mutex>
 #include <cassert>
 
-#include <nimrtc/core/nimrtc_export.h>   // NIMRTC_API ??see header for
+#include <nimrtc/core/nimrtc_export.h>   // NIMRTC_API — see header for
                                           // Windows DLL boundary rationale.
 #include <nimrtc/core/api_version.hpp>    // NIMRTC_API_STABLE
 #include <nimrtc/core/log.hpp>            // ADR-023 Decision 4: the
                                           // registration-time diagnostic.
 #include <nimrtc/core/plugin_id.hpp>      // ADR-023: the id grammar.
 
-// Forward declarations of plugin interfaces ??no full definitions needed here,
+// Forward declarations of plugin interfaces — no full definitions needed here,
 // just the factory type names. Full definitions are in the respective headers.
 namespace nimrtc::plugins {
 class NIMRTC_API_STABLE ITransportFactory;
@@ -184,7 +184,7 @@ class NIMRTC_API_UNSTABLE ISrtpBackendFactory;
 //
 // Forward-declared here so the registry's TypedRegistry<...> fields and
 // public method signatures can reference them without pulling the seam
-// headers into core (preserves Layout Invariant 1 ??core stays header-
+// headers into core (preserves Layout Invariant 1 — core stays header-
 // only + the single .cpp exception in `pal_default_registrars.cpp`).
 namespace nimrtc::dtls    { class NIMRTC_API_STABLE IDtlsSessionFactory; }
 namespace nimrtc::sctp     { class NIMRTC_API_STABLE ISctpSocketFactory; }
@@ -207,7 +207,7 @@ namespace nimrtc::web_transport { class NIMRTC_API_STABLE IWebTransportSessionFa
 // Each concrete module exposes `register_default_plugins()` (defined in its
 // plugin adapter .cpp). The unified `core::register_all_default_plugins()`
 // below calls each enabled module. Consumers linking the unified entry point
-// MUST also link the corresponding module libraries ??the forward declarations
+// MUST also link the corresponding module libraries — the forward declarations
 // below intentionally avoid pulling any module header into core (Layout Invariant 1).
 // ---------------------------------------------------------------------------
 
@@ -470,7 +470,7 @@ public:
 };
 
 // ---------------------------------------------------------------------------
-// PluginRegistry ??lives in nimrtc::core:: per Layout Invariant 6.
+// PluginRegistry — lives in nimrtc::core:: per Layout Invariant 6.
 //
 // `NIMRTC_API` is applied at the class level so the singleton's
 // vtable (and, more importantly, the function-local static inside
@@ -481,12 +481,12 @@ public:
 //
 // IMPORTANT: MSVC rejects `__declspec(dllimport)` / `__declspec(dllexport)`
 // on individual members when the enclosing class already has the attribute
-// (C2487 ??"dll interface class member cannot be declared with dll
+// (C2487 — "dll interface class member cannot be declared with dll
 // interface").  All public methods therefore inherit the DLL attribute
 // from the class declaration; do NOT re-add `NIMRTC_API` on the
 // individual `register_*` declarations below.
 //
-// `instance()` is intentionally NOT inline ??its body lives in
+// `instance()` is intentionally NOT inline — its body lives in
 // `src/core/src/plugin_registry.cpp` so there is exactly one definition
 // of the function-local static `PluginRegistry inst` across the whole
 // program.  Without that, MSVC would emit a fresh copy in every TU
@@ -1049,7 +1049,7 @@ public:
     // composition to the resulting `ITransportStack`.
     //
     // For v0.10.2 (Slice 8) the slot is registered but the engine does
-    // not yet switch to it ??that's a follow-up patch gated on
+    // not yet switch to it — that's a follow-up patch gated on
     // `WebRtcClassicStackFactory` (Slice 7.5) landing. The hook itself
     // is in place so the engine.cpp / Profile-loader changes can be
     // additive (no public API churn when Slice 7.5 lands).
@@ -1189,7 +1189,7 @@ private:
     // collector registers under "rd-qoe"; the engine resolves it through
     // `EngineConfig::qoe_collector_name`.
     TypedRegistry<plugins::IQoeCollectorFactory>  qoe_collector_{"qoe-collector"};
-    // Transport PAL Slice 8 (v0.10.2) ??typed factory slots for the
+    // Transport PAL Slice 8 (v0.10.2) — typed factory slots for the
     // DTLS / SCTP / raw_udp / transport-stack seams. Each module's
     // `register_default_plugins()` publishes a single factory into
     // its matching slot via the `register_*` public methods above.
@@ -1534,7 +1534,7 @@ private:
             #id, factory_ptr }
 
 /** Register a DataChannel plugin by ID and factory pointer.
- *  P2 typed slot ??mirrors the SCTP / DTLS / raw_udp / transport-stack
+ *  P2 typed slot — mirrors the SCTP / DTLS / raw_udp / transport-stack
  *  hooks above; see `register_datachannel()` for the canonical
  *  rationale. */
 #define NIMRTC_REGISTER_DATACHANNEL(id, factory_ptr)                     \
@@ -1585,7 +1585,7 @@ private:
             #id, factory_ptr }
 
 /** Register a DTLS session-factory plugin by ID and factory pointer.
- *  Transport PAL Slice 4 / Slice 8 (v0.10.2) ??typed slot for
+ *  Transport PAL Slice 4 / Slice 8 (v0.10.2) — typed slot for
  *  `nimrtc::dtls::IDtlsSessionFactory*`. */
 #define NIMRTC_REGISTER_DTLS_SESSION(id, factory_ptr)                    \
     NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
@@ -1596,7 +1596,7 @@ private:
             #id, factory_ptr }
 
 /** Register an SCTP socket-factory plugin by ID and factory pointer.
- *  Transport PAL Slice 5 / Slice 8 (v0.10.2) ??typed slot for
+ *  Transport PAL Slice 5 / Slice 8 (v0.10.2) — typed slot for
  *  `nimrtc::sctp::ISctpSocketFactory*`. */
 #define NIMRTC_REGISTER_SCTP_SOCKET(id, factory_ptr)                     \
     NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
@@ -1607,7 +1607,7 @@ private:
             #id, factory_ptr }
 
 /** Register a raw-UDP datagram-factory plugin by ID and factory pointer.
- *  Transport PAL Slice 6 / Slice 8 (v0.10.2) ??typed slot for
+ *  Transport PAL Slice 6 / Slice 8 (v0.10.2) — typed slot for
  *  `nimrtc::raw_udp::IRawUdpFactory*`. */
 #define NIMRTC_REGISTER_RAW_UDP_DATAGRAM(id, factory_ptr)                \
     NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
@@ -1618,11 +1618,11 @@ private:
             #id, factory_ptr }
 
 /** Register a transport-stack factory plugin by ID and factory pointer.
- *  Transport PAL Slice 7 / Slice 8 (v0.10.2) ??typed slot for
+ *  Transport PAL Slice 7 / Slice 8 (v0.10.2) — typed slot for
  *  `nimrtc::ITransportStackFactory*`. The Slice 8 engine integration
  *  will use this hook when the engine switches to `ITransportStack*`
  *  composition (gated on Slice 7.5's `WebRtcClassicStackFactory`
- *  landing ??see `docs/plan/transport-selection.md` ?6.5). */
+ *  landing — see `docs/plan/transport-selection.md` §6.5). */
 #define NIMRTC_REGISTER_TRANSPORT_STACK(id, factory_ptr)                 \
     NIMRTC_DETAIL_REGISTER_ID_GUARD(#id)                   \
     static ::nimrtc::core::detail::Registrar                          \
@@ -1730,7 +1730,7 @@ public:
         // v1.2.0 (session capability plan X1): the RTCP Extended Report
         // consumer seam -- see register_xr_report().
         kXrReport,
-        // P2: DataChannel typed factory slot ??see register_datachannel().
+        // P2: DataChannel typed factory slot — see register_datachannel().
         kDataChannel,
         // Remote-desktop plan G1: the control-channel typed factory slot
         // — see register_control_channel().
@@ -1920,13 +1920,13 @@ public:
 //
 // Iterates `detail::kDefaultRegistrars[]` (defined in
 // `src/core/src/pal_default_registrars.cpp`, PAL Slice 2) and calls every
-// module's `register_default_plugins()`.  Idempotent ??each module uses
+// module's `register_default_plugins()`.  Idempotent — each module uses
 // Meyer's-singleton latches internally.
 //
 // MUST be called once at program startup before any PluginRegistry lookup.
 // Consumers linking this function MUST also link every concrete module
 // library (audio3a, bwe, h264, ice, jb, opus, rtp, sched, sdp,
-// video_pipeline, video_sink, video_source) ??the forward declarations above
+// video_pipeline, video_sink, video_source) — the forward declarations above
 // resolve at link time.
 //
 // If you only need a subset of modules (e.g. a test that just exercises

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file src/raw_udp/tests/test_raw_udp_arq.cpp
  * @brief Slice-6 ARQ skeleton loopback test — 100 Hz sim + p50/p99/p999.
  *

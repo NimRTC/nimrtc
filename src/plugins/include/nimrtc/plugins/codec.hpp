@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/codec.hpp
  * @brief ICodec — pluggable audio/video codec interface.
  *

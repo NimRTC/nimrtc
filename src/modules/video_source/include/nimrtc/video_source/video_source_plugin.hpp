@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_source/video_source_plugin.hpp
  * @brief PluginAdapter — wraps a concrete `nimrtc::video_source::IVideoSource`
  *        so it can be looked up by string ID through `core::PluginRegistry`.

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/dtls/dtls_gmssl_session.hpp
  * @brief DtlsSession implementation backed by GMSSL (国密 SSL) DTLS 1.2.
  *

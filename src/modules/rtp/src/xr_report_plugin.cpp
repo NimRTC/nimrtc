@@ -2,7 +2,7 @@
  * @file src/modules/rtp/src/xr_report_plugin.cpp
  * @brief Plugin adapter for the RTCP Extended Report seam.
  *
- * v1.2.0 ??`docs/plan/session-capability-plan.md` X1.
+ * v1.2.0 — `docs/plan/session-capability-plan.md` X1.
  *
  * Translates between the seam's neutral value types
  * (`plugins::XrPacket` / `plugins::XrBlock`) and the concrete module's

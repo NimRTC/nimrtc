@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/video_pipeline.hpp
  * @brief IVideoReceiver + IVideoSender — pluggable RTP-packetized video
  *        pipeline seam.

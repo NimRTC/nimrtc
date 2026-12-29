@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_source/video_source.hpp
  * @brief In-memory video frame source for testing / demo interop.
  *

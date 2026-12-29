@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/base.hpp
  * @brief Base types for plugin interfaces.
  *

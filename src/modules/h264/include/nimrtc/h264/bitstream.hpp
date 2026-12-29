@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/h264/bitstream.hpp
  * @brief H.264 Annex B bitstream parser.
  *

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/dtls/dtls_session_iface.hpp
  * @brief IDtlsSession — DTLS session seam (PAL Slice 4).
  *

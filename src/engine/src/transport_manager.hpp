@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file src/engine/src/transport_manager.hpp
  * @brief PRIVATE engine collaborator: ICE / DTLS / SRTP orchestration facade.
  *

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/core/plugin_id.hpp
  * @brief NIMRTC_PLUGIN_ID — compile-time-unique plugin id literal wrapper (PAL Slice 3).
  *

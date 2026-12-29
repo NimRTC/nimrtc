@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file src/modules/video_frame/src/scaler.cpp
  * @brief VideoFrameScaler — libyuv-backed scaling + colour conversion.
  *

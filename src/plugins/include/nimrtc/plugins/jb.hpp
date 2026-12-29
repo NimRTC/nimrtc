@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/jb.hpp
  * @brief IJB — pluggable jitter buffer interface.
  *

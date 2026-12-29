@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/raw_udp/raw_udp_datagram.hpp
  * @brief IRawUdpDatagram — raw UDP bypass seam for high-frequency control.
  *

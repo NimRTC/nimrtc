@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/video_source.hpp
  * @brief IVideoSource — pluggable raw-frame video source interface.
  *

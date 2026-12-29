@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/h264/decoder.hpp
  * @brief H.264 decoder interface + stub implementation.
  *

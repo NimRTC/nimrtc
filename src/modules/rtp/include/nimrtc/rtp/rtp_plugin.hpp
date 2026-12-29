@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/rtp/rtp_plugin.hpp
  * @brief Plugin adapter: wraps nimrtc::rtp::Parser / PacketBuilder behind plugins::IRTP.
  *

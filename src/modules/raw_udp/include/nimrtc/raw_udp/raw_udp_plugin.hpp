@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/raw_udp/raw_udp_plugin.hpp
  * @brief Public registration entry point for the raw-udp bypass module.
  *

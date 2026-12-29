@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file track.hpp
  * @brief Track — single media track (audio / video / data).
  *

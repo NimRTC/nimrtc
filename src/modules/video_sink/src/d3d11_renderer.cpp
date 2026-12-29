@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file src/modules/video_sink/src/d3d11_renderer.cpp
  * @brief The Windows D3D11 / DXGI presentation sink.
  *

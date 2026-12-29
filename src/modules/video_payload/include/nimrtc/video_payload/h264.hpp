@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_payload/h264.hpp
  * @brief H.264 RTP payload packetizer / depacketizer (RFC 6184).
  *

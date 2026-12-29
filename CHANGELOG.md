@@ -34,6 +34,19 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **The GBK mojibake in the comment text is gone, and the UTF-8 BOMs are
+  stripped.** A tool once opened the UTF-8 sources with a Chinese-codepage
+  decoder and saved them back. Most of that damage `tools/fix_gbk_mojibake.py`
+  reverses automatically, but one shape was lossy beyond recovery: the em dash
+  (`e2 80 94`) plus the space after it collapsed to two literal question marks,
+  so `registry.hpp` carried 20 of them across the very paragraphs that argue why
+  MSVC gets its own singleton and why the plugin registry lives in `core`. Those
+  are repaired by hand -- the em dash *and* the space it ate -- together with two
+  in `xr_report_plugin.cpp` and `test_rtp.cpp`. Separately, 84 `src/**` files
+  carried a UTF-8 BOM: harmless to the compiler, but it defeats "first line is
+  `#pragma once`" checks and diff tooling, and it is now stripped, so
+  `check_encoding.py` and `check_head_non_ascii.py` both pass on a tree that no
+  longer disagrees with itself about line 1.
 - **A `BweConfig` with `min_bitrate_bps > max_bitrate_bps` no longer reaches
   `std::clamp` with an unsatisfied precondition.** `BweConfig` is a plain
   aggregate, and `update_config()` pulls the running estimate into the new limits

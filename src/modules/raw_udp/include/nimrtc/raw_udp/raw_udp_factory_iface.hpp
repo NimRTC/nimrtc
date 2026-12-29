@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/raw_udp/raw_udp_factory_iface.hpp
  * @brief IRawUdpFactory — abstract factory for IRawUdpDatagram backends.
  *

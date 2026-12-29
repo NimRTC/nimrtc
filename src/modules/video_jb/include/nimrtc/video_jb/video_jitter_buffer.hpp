@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_jb/video_jitter_buffer.hpp
  * @brief Video-aware jitter buffer (RFC 6184 / 7741 / 9559).
  *

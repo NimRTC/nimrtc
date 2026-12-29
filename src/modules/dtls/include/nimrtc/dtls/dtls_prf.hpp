@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MIT
 //
 // @file nimrtc/dtls/dtls_prf.hpp
 // @brief TLS 1.2 PRF (P_SHA256, RFC 5246 §5) — extracted from dtls.cpp so it

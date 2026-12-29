@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_pipeline/video_pipeline.hpp
  * @brief Video receive / send pipeline glue layer.
  *

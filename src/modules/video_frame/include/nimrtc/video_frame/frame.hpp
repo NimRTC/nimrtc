@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_frame/frame.hpp
  * @brief Video frame types — raw pixel buffers + encoded bitstream wrappers.
  *

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/scheduler.hpp
  * @brief IScheduler — pluggable unified sending scheduler (NimRTC §2.5 / §8.3).
  *

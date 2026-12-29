@@ -1,4 +1,4 @@
-﻿// modules/audio_device/tests/test_resampler.cpp
+// modules/audio_device/tests/test_resampler.cpp
 //
 // The resampler's unit tests (remote-desktop plan F5).
 //

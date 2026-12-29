@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file src/modules/video_frame/tests/test_video_frame_scaler.cpp
  * @brief VideoFrameScaler tests (remote-desktop plan C2).
  *

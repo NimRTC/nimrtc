@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/transport/transport_stack.hpp
  * @brief ITransportStack + ITransportStackFactory + TransportSession.
  *

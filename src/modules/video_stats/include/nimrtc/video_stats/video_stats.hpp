@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_stats/video_stats.hpp
  * @brief Per-stream video statistics (frames, bitrate, freeze, RTCP feedback).
  *

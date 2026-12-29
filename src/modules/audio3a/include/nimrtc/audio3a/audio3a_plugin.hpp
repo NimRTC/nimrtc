@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/audio3a/audio3a_plugin.hpp
  * @brief Plugin adapter: wraps a concrete audio3a::IAudio3A behind plugins::IAudio3A.
  *

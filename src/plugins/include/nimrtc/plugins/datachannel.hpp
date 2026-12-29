@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/plugins/datachannel.hpp
  * @brief IDataChannel — pluggable data-channel interface (SCTP/PR-SCTP).
  *

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/engine/pal/engine_plugin_resolver.hpp
  * @brief PAL Slice 1 — inline plugin-resolution forwarders.
  *

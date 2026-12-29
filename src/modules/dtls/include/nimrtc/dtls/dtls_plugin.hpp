@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/dtls/dtls_plugin.hpp
  * @brief Public registration entry point for the DTLS seam (PAL Slice 4).
  *

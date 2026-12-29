@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file session.hpp
  * @brief Session orchestration — Stream and Session management.
  *

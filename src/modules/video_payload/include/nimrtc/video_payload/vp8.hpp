@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_payload/vp8.hpp
  * @brief VP8 RTP payload packetizer / depacketizer (RFC 7741).
  *

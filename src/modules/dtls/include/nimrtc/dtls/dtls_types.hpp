@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/dtls/dtls_types.hpp
  * @brief Common DTLS types — shared between the concrete dtls module
  *        and the PAL Slice 4 seam header.

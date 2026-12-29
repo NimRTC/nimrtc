@@ -1,4 +1,4 @@
-﻿// audio_device/src/resampler.cpp
+// audio_device/src/resampler.cpp
 // The explicit sample-rate converter — see
 // include/nimrtc/audio_device/resampler.hpp for the contract.
 //

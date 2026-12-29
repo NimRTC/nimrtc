@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/datachannel/sctp_data_channel.hpp
  * @brief SctpDataChannel — SCTP-backed implementation of IDataChannel.
  *

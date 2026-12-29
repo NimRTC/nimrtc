@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/video_pipeline/video_pipeline_plugin.hpp
  * @brief PluginAdapter — wraps concrete `VideoReceiver` / `VideoSender` so
  *        they can be looked up by string ID through `core::PluginRegistry`.

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/core/engine_errors.hpp
  * @brief Centralised engine-level error codes (P1#9 fix).
  *

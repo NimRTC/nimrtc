@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file nimrtc/sctp/sctp_socket_factory.hpp
  * @brief ISctpSocketFactory — seam factory for ISctpSocket (Slice 5).
  *

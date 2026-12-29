@@ -511,13 +511,48 @@ aggregation lives in `net_feedback`.
   treated them alike.  One jittered packet was therefore enough to spend a
   whole congestion episode's bandwidth.
   The criterion is therefore two conditions: the windowed ratio is at or
-  above the threshold, **and** the window's lost-packet count is **more than
-  one**.  What restores the resolution is not a different percentage — a
+  above the threshold, **and** the lost-packet count is **more than one** —
+  either inside the window, or accumulated across consecutive single-loss
+  windows (see "Where the run is counted" below).  What restores the
+  resolution is not a different percentage — a
   percentage is resolution-free, and any value of it only decides which of
   the two cases crosses first — but the **count**, because the count is the
   measurement that still carries what the ratio threw away.  One lost packet
   is the finest distinction the measurement can make, so it is noise by
   construction; a *run* of losses (two or more) is congestion.
+
+  **Where the run is counted — across windows, not only inside one.**  A
+  "run of two lost packets" cannot always be seen inside a single window: a
+  link losing exactly one packet per window (2 % at a 50-packet window)
+  never has two in one window, yet it loses one packet every time.  The
+  criterion therefore counts *consecutive single-loss windows* as the run:
+  a window whose count is one stays over the ratio threshold but is
+  **vetoed**, the veto accumulates, and the second consecutive vetoed
+  window is declared congestion.  A clean window (zero losses) clears the
+  accumulation.
+
+  The counter **saturates** at that threshold instead of wrapping back to
+  zero.  This is the part that is easy to get wrong, and it was wrong: with
+  a wrap, the window that *declared* congestion also started a fresh run at
+  zero, so the next window was vetoed again, the window after it declared
+  congestion again, and so on — a rising edge every second window, and every
+  rising edge is one multiplicative decrease.  A steady 1-in-N link was
+  therefore halved every two windows all the way to the floor: the geometric
+  collapse this whole criterion exists to prevent, reintroduced by the
+  bookkeeping rather than by the threshold.  Saturation means the criterion
+  declares **one** congestion event for a steady loss rate and only a *clean*
+  window can announce that the link has recovered — which is the same
+  contract `bwe.cpp` makes for sustained loss.
+
+  The same constant (`kMinLossPackets = 2`) therefore carries two meanings:
+  the minimum lost-packet count *inside* a window, and the minimum number of
+  consecutive vetoed windows.  They are the same number for the same reason
+  (two packets is the first count that is not a single jittered packet), and
+  the coupling is deliberate rather than accidental.  The implementation is
+  `detail::LossCriterion` in `src/modules/bwe/src/loss_criterion.hpp`; the
+  regressions are
+  `LossCriterionTest.ASteadyOneInFiftyLinkIsOneCongestionEvent` and
+  `BweTest.ASteadyOneInFiftyLinkHalvesOnceNotEveryTwoWindows`.
   The count and the ratio must describe the **same population**, so the
   collector publishes the window's **de-duplicated** counts next to the
   ratio (`plugins::NetFeedbackSnapshot`: `tc_window_packets_lost`,

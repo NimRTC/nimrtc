@@ -404,6 +404,24 @@ bool patch_related_address(std::string& sdp,
 // =============================================================================
 
 struct IceTransport::Impl {
+    /// Destroy the libjuice agent before any member is destroyed.
+    ///
+    /// The TLS client (`turn_tls_`, declared far below) is handed to
+    /// libjuice through the transport seam, which keeps a raw pointer to
+    /// it.  Members are destroyed in *reverse* declaration order, so a
+    /// `turn_tls_` declared after `agent` would be freed first, leaving
+    /// libjuice's threads with a dangling seam context if a session ever
+    /// reported a failure after the agent had been torn down.  The
+    /// destructor body runs **before** every member destructor, so doing
+    /// the `juice_destroy` here makes "the client outlives the agent" a
+    /// property of the type rather than of `close()` being called first.
+    ~Impl() {
+        if (agent) {
+            juice_destroy(agent);
+            agent = nullptr;
+        }
+    }
+
     IceConfig                            config;
     juice_agent_t*                       agent = nullptr;
 
@@ -550,11 +568,15 @@ struct IceTransport::Impl {
 
     // ---- TURN over TLS (RFC 6062) -----------------------------------------
     //
-    // The TLS client is owned here and outlives the libjuice agent, which
-    // keeps a pointer to it through the transport seam.  It is only
-    // created when a TURN server actually asks for the TLS transport:
-    // creating a wolfSSL context for a session that never happens would
-    // cost memory and load the trust store for nothing.
+    // The TLS client is owned here and must outlive the libjuice agent,
+    // which keeps a pointer to it through the transport seam.  That is
+    // enforced by `~Impl`, whose body destroys the agent before any
+    // member is destroyed -- *not* by the declaration order below (this
+    // member is declared after `agent`, so reverse-order destruction
+    // alone would free the client first).  It is only created when a
+    // TURN server actually asks for the TLS transport: creating a
+    // wolfSSL context for a session that never happens would cost memory
+    // and load the trust store for nothing.
     std::unique_ptr<TurnTlsClient>  turn_tls_;
 
     // ---- ICE over TCP (RFC 6544) -------------------------------------------
@@ -761,6 +783,10 @@ struct IceTransport::Impl {
             tls_config.client_cert_file = config.turn_tls_client_cert_file;
             tls_config.client_key_file  = config.turn_tls_client_key_file;
             tls_config.verify_peer      = config.turn_tls_verify_peer;
+            tls_config.version          =
+                config.turn_tls_version == TurnTlsVersion::Tls13
+                    ? TurnTlsClient::Config::TlsVersion::Tls13
+                    : TurnTlsClient::Config::TlsVersion::Tls12;
             tls_config.check_hostname   = true;
 
             turn_tls_ = std::make_unique<TurnTlsClient>(std::move(tls_config));

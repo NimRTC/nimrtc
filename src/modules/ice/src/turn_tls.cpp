@@ -136,17 +136,37 @@ struct TurnTlsClient::Session {
 };
 
 TurnTlsClient::TurnTlsClient(Config config) : config_(std::move(config)) {
-    WOLFSSL_CTX* ctx = wolfSSL_CTX_new(wolfTLSv1_2_client_method());
+    if (config_.version == Config::TlsVersion::Tls13 && !tls13_available()) {
+        // Saying "unusable, and here is why" is the same discipline the
+        // empty-`ca_file` path follows: a build that cannot honour the
+        // requested version must not fall back to a weaker one behind
+        // the caller's back.
+        set_last_error(
+            "TLS 1.3 was requested but this wolfSSL build has no TLS 1.3 "
+            "(WOLFSSL_TLS13 is off)");
+        NIMRTC_LOG_ERROR("TURN/TLS: " << last_error());
+        return;
+    }
+
+    WOLFSSL_METHOD* method = config_.version == Config::TlsVersion::Tls13
+#ifdef WOLFSSL_TLS13
+                                 ? wolfTLSv1_3_client_method()
+#else
+                                 ? nullptr
+#endif
+                                 : wolfTLSv1_2_client_method();
+    if (method == nullptr) {
+        set_last_error("wolfSSL has no client method for the requested TLS version");
+        NIMRTC_LOG_ERROR("TURN/TLS: " << last_error());
+        return;
+    }
+
+    WOLFSSL_CTX* ctx = wolfSSL_CTX_new(method);
     if (!ctx) {
         set_last_error("wolfSSL_CTX_new failed");
         NIMRTC_LOG_ERROR("TURN/TLS: " << last_error());
         return;
     }
-
-    // wolfSSL defaults to TLS 1.2 here because the method is pinned to
-    // v1_2.  RFC 6062 does not require a particular version, but TURN
-    // servers in the field overwhelmingly speak TLS 1.2, and coturn's
-    // --no-tlsv1 / --no-tlsv1_1 configuration matches.
 
     if (config_.verify_peer) {
         if (!config_.ca_file.empty()) {
@@ -230,6 +250,14 @@ TurnTlsClient::TurnTlsClient(Config config) : config_(std::move(config)) {
     ops_.read = &TurnTlsClient::read_impl;
     ops_.write = &TurnTlsClient::write_impl;
     ops_.close = &TurnTlsClient::close_impl;
+}
+
+bool TurnTlsClient::tls13_available() noexcept {
+#ifdef WOLFSSL_TLS13
+    return true;
+#else
+    return false;
+#endif
 }
 
 TurnTlsClient::~TurnTlsClient() {

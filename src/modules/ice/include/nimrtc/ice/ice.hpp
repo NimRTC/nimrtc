@@ -155,6 +155,14 @@ struct NIMRTC_API_STABLE TurnServer {
 // IceConfig — what the application passes to IceTransport.
 // -----------------------------------------------------------------------------
 
+/** The TLS version a TURN-over-TLS client pins (ADR-086).
+ *
+ *  A pin, not a range: `Tls12` means "1.2 only" and `Tls13` means "1.3
+ *  only".  There is deliberately no "1.2 or newer", because negotiation
+ *  across that boundary is a wire-behaviour change a deployment must ask
+ *  for, not something an upgrade should do behind its back. */
+enum class NIMRTC_API_STABLE TurnTlsVersion : std::uint8_t { Tls12, Tls13 };
+
 struct NIMRTC_API_STABLE IceConfig {
     /** Controlling = initiates nomination / sends STUN binding requests
      *  with USE-CANDIDATE. Determined by SDP offer/answer in a real
@@ -261,6 +269,23 @@ struct NIMRTC_API_STABLE IceConfig {
      *  that would harvest the TURN credentials.  Set it to false only
      *  for local experiments with self-signed certificates. */
     bool turn_tls_verify_peer = true;
+
+    /** The TLS version pinned for TURN-over-TLS (ADR-086).
+     *
+     *  `Tls12` (the default) is what this client has always spoken, and
+     *  what the TURN servers in the field speak.  `Tls13` pins the other
+     *  end: only TLS 1.3 is offered, so a relay that cannot do 1.3 fails
+     *  the allocation instead of quietly downgrading.  On a wolfSSL
+     *  built without `WOLFSSL_TLS13`, asking for `Tls13` makes the TLS
+     *  client unusable with a reason on `last_error()` -- it does not
+     *  fall back.
+     *
+     *  Note: this is the ICE-layer knob.  `TurnCredentials` (the engine's
+     *  per-credential struct) does not expose it yet; that needs the
+     *  `plugins::IICETransport::set_turn_credentials` signature to grow a
+     *  parameter, which ADR-086 records as follow-up rather than bundling
+     *  here. */
+    TurnTlsVersion turn_tls_version = TurnTlsVersion::Tls12;
 };
 
 // -----------------------------------------------------------------------------

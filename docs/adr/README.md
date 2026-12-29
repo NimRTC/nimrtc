@@ -66,6 +66,7 @@ Write an ADR when a decision:
 | [ADR-083](ADR-083-video-bitrate-config.md) | 编码器码率可配置（`EngineConfig::video_bitrate_bps`）—— 消除 B1 能力检查里硬编码的 1 Mbps 探针 | v1.4 (A1 审计修复) |
 | [ADR-084](ADR-084-install-tree-link-order.md) | 安装树的链接顺序：平铺静态链按模块依赖图的拓扑序排列（提供者在消费者之后），并显式分开 Apple / Unix 的系统库分支 | v1.4 (打包层) |
 | [ADR-085](ADR-085-writeset-session-isolation.md) | 写集归属判据 —— 别片的改动不是本片的越界 | v1.4 (验收判据) |
+| [ADR-086](ADR-086-turn-tls-version-and-ownership.md) | TURN-over-TLS 客户端的 TLS 版本是钉死值而非范围（默认 1.2，1.3 opt-in 且不降级）；"客户端比 libjuice agent 活得久"由 `~Impl` 保证，不由成员声明顺序保证 | v1.4.3 (review 修复) |
 
 ### Reserved numbers
 

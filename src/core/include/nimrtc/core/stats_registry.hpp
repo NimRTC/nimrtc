@@ -90,7 +90,6 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include <nimrtc/core/api_version.hpp>
@@ -281,8 +280,17 @@ public:
     /// The length of the interval, in microseconds (never negative).
     NIMRTC_API_STABLE std::int64_t duration_us() const noexcept;
 
-    /// True when the delta has a usable baseline: both readings
-    /// carry entries and the end follows the beginning.
+    /// True when the delta is trustworthy: both readings carry entries,
+    /// the end follows the beginning, **and every declared entry has a
+    /// value at both ends**.
+    ///
+    /// The last clause is the one worth spelling out.  An entry that the
+    /// earlier reading lacks yields a counter starting from zero -- which
+    /// is a lie, `counter_delta()` for it would report the whole session
+    /// total as one interval's increment.  An entry the *later* reading
+    /// lacks has no value at all and is left out of `entries()`.  Both
+    /// make the delta incomplete, so `valid()` is false in both cases
+    /// rather than the delta silently being narrower than the registry.
     NIMRTC_API_STABLE bool valid() const noexcept { return valid_; }
 
     /// The increment of the cumulative counter named @p name in
@@ -489,12 +497,39 @@ private:
         std::int64_t value = 0;
     };
 
-    // The lookup key is "group\0name"; the group is empty for the
-    // engine-global scope.
-    static std::string make_key(std::string_view group, std::string_view name);
+    /// `find_index()`'s "no such entry" answer.
+    static constexpr std::size_t kNoIndex = static_cast<std::size_t>(-1);
+
+    /**
+     * @brief The declaration index of an entry, or `kNoIndex`.
+     *
+     * The lookup walks `entries_` and compares the group and the name as
+     * `string_view`s.  It **allocates nothing**, deliberately:
+     *
+     *   - `value_of()` and `index_of()` are `noexcept`.  A lookup that
+     *     built a `std::string` key could throw `std::bad_alloc`, and a
+     *     throw escaping a `noexcept` function is `std::terminate` -- a
+     *     silent process kill where this type's own contract promises an
+     *     error code.  The old code paid that risk on every *read*, and
+     *     `delta_since()` reads every declared entry, so a single delta
+     *     performed ~130 allocations.
+     *   - There is then one lookup shape in this file, not two:
+     *     `StatSnapshot`, `StatsDelta` and the registry all walk their
+     *     `vector` with a `string_view` comparison.
+     *   - Nothing has to be kept in sync with `entries_`.  The old
+     *     `index_` map was written *before* the `push_back`, so a failed
+     *     append left an index pointing one past the end and `set()`
+     *     then wrote out of bounds.
+     *
+     * The cost is O(n) per lookup with n ~ 130 declared entries and no
+     * allocation.  A caller that updates the same entries every tick
+     * should resolve the index once with `index_of()` and then use
+     * `set_at()`/`value_at()`, which is why those exist.
+     */
+    std::size_t find_index(std::string_view group,
+                           std::string_view name) const noexcept;
 
     std::vector<Entry> entries_;
-    std::unordered_map<std::string, std::size_t> index_;
     std::uint64_t seq_ = 0;
 };
 
@@ -563,28 +598,30 @@ inline bool StatsDelta::gauge_value(std::string_view group,
     return false;
 }
 
-inline std::string StatsRegistry::make_key(std::string_view group,
-                                           std::string_view name) {
-    std::string key;
-    key.reserve(group.size() + name.size() + 1);
-    key.append(group);
-    key.push_back('\0');
-    key.append(name);
-    return key;
+inline std::size_t StatsRegistry::find_index(std::string_view group,
+                                             std::string_view name) const noexcept {
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+        const Entry& e = entries_[i];
+        // Compare the name first: names are more discriminating than
+        // groups (the engine-global group is empty), so most entries are
+        // rejected on the first comparison.
+        if (e.name == name && e.group == group) return i;
+    }
+    return kNoIndex;
 }
 
 inline bool StatsRegistry::declare(std::string_view group,
                                    std::string_view name,
                                    StatSemantics semantics) {
     if (name.empty()) return false;
-    const std::string key = make_key(group, name);
-    auto it = index_.find(key);
-    if (it != index_.end()) return false;  // already declared
-    index_.emplace(key, entries_.size());
+    if (find_index(group, name) != kNoIndex) return false;  // already declared
     Entry e;
     e.group.assign(group);
     e.name.assign(name);
     e.semantics = semantics;
+    // The append is the only step that can fail, and it is the last one.
+    // If it throws, `entries_` is unchanged and so is everything else --
+    // there is no second structure left holding a half-registered entry.
     entries_.push_back(std::move(e));
     return true;
 }
@@ -592,27 +629,22 @@ inline bool StatsRegistry::declare(std::string_view group,
 inline bool StatsRegistry::set(std::string_view group,
                                std::string_view name,
                                std::int64_t value) {
-    const std::string key = make_key(group, name);
-    auto it = index_.find(key);
-    if (it == index_.end()) return false;
-    entries_[it->second].value = value;
+    const std::size_t index = find_index(group, name);
+    if (index == kNoIndex) return false;
+    entries_[index].value = value;
     return true;
 }
 
 inline std::int64_t StatsRegistry::value_of(std::string_view group,
                                             std::string_view name) const noexcept {
-    const std::string key = make_key(group, name);
-    auto it = index_.find(key);
-    if (it == index_.end()) return 0;
-    return entries_[it->second].value;
+    const std::size_t index = find_index(group, name);
+    if (index == kNoIndex) return 0;
+    return entries_[index].value;
 }
 
 inline std::size_t StatsRegistry::index_of(std::string_view group,
                                             std::string_view name) const noexcept {
-    const std::string key = make_key(group, name);
-    auto it = index_.find(key);
-    if (it == index_.end()) return static_cast<std::size_t>(-1);
-    return it->second;
+    return find_index(group, name);
 }
 
 inline std::int64_t StatsRegistry::value_at(std::size_t index) const noexcept {
@@ -695,7 +727,14 @@ inline StatsDelta StatsRegistry::diff(std::uint64_t from_seq,
     d.entries_.reserve(entries_.size());
     for (const auto& def : entries_) {
         std::int64_t to_value = 0;
-        if (!to(def.group, def.name, to_value)) continue;
+        if (!to(def.group, def.name, to_value)) {
+            // The later reading has no value for a declared entry, so
+            // this row cannot be stated at all.  Skipping it silently
+            // used to leave `valid()` true around a delta that was
+            // quietly narrower than the registry; say so instead.
+            complete = false;
+            continue;
+        }
 
         StatDeltaEntry e;
         e.group = def.group;

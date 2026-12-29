@@ -65,6 +65,13 @@ nimrtc_add_core_api_test(test_api_classification test_api_classification.cpp)
 # ----------------------------------------------------------------------------
 nimrtc_add_core_api_test(test_core_stats_registry test_core_stats_registry.cpp)
 
+# `core::bytes` -- the one-line helpers the RTP/RTCP path depends on.
+# `as_string_view()` on an empty span used to construct
+# `string_view(nullptr, 0)`, which is undefined behaviour on the *frequent*
+# zero-payload path; this file pins that an empty span yields an empty,
+# usable view.
+nimrtc_add_core_api_test(test_core_bytes test_core_bytes.cpp)
+
 # ----------------------------------------------------------------------------
 # Architecture-remediation Phase 0.2 — registry consistency guard.
 #

@@ -218,6 +218,49 @@ TEST(CoreStatsRegistry, ADeltaWithoutAnEntryOnTheBaselineSideIsInvalid) {
     EXPECT_FALSE(delta.valid());
 }
 
+TEST(CoreStatsRegistry, ADeltaWithoutAnEntryOnTheLaterSideIsAlsoInvalid) {
+    // The mirror image of the case above.  An entry the *later* reading
+    // cannot produce has no value at all, so the row is left out -- but
+    // the delta must then say it is incomplete instead of reporting a
+    // narrower shape as valid.  `valid()` is documented as "both
+    // readings carry entries" and this is the second half of that
+    // sentence: a registry that declares an entry which its own `to`
+    // lookup cannot resolve is exactly the sparse-lookup shape the
+    // generic `diff()` invites.
+    StatsRegistry reg;
+    reg.declare("", "frames", StatSemantics::kCumulative);
+    reg.declare("", "bytes", StatSemantics::kCumulative);
+    reg.set("", "frames", 5);
+    reg.set("", "bytes", 50);
+    const auto baseline = reg.snapshot(1000);
+
+    const auto from = [&baseline](std::string_view group,
+                                  std::string_view name,
+                                  std::int64_t& out) {
+        return baseline.value_of(group, name, out);
+    };
+    // The later side knows only "frames"; "bytes" is missing.
+    const auto to = [](std::string_view /*group*/, std::string_view name,
+                       std::int64_t& out) {
+        if (name != "frames") return false;
+        out = 9;
+        return true;
+    };
+
+    const auto delta = reg.diff(1, 1000, from, 2, 2000, to);
+
+    // The row that *can* be stated is still there -- the delta is not
+    // thrown away -- but the delta as a whole says it is incomplete.
+    EXPECT_EQ(delta.entries().size(), 1u);
+    EXPECT_FALSE(delta.valid());
+
+    // And an invalid delta answers no counter at all, so a host cannot
+    // read a number out of a delta that has already declared itself
+    // incomplete (the same rule the missing-baseline case follows).
+    std::int64_t frames = 0;
+    EXPECT_FALSE(delta.counter_delta("", "frames", frames));
+}
+
 // ============================================================================
 // 3. Sequencing
 // ============================================================================

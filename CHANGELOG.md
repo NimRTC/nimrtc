@@ -34,6 +34,36 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **`core::bytes::as_string_view()` no longer hands `std::string_view` a null
+  `data()` for an empty span.** `std::string_view(nullptr, 0)` is undefined
+  behaviour, not a harmless no-op, and the empty span is the *frequent* case on
+  the RTP/RTCP zero-payload path -- the file's own comment says so. The helper
+  now returns a default-constructed view when the span is empty, `empty_bytes()`
+  documents that an empty span does not promise a non-null `data()`, and both
+  helpers carry `NIMRTC_API_STABLE` like the rest of the header.
+- **`StatsRegistry` lookups no longer allocate, so its `noexcept` reads cannot
+  terminate the process.** `value_of()` and `index_of()` are `noexcept` but built
+  a `std::string` key before every lookup; a `std::bad_alloc` there is
+  `std::terminate`, in a type whose own error contract is a return code. The
+  registry now resolves an entry by walking `entries_` with `string_view`
+  comparisons -- the same shape `StatSnapshot` and `StatsDelta` already used, and
+  nothing is allocated. That also removes the second structure that had to stay
+  in sync: `declare()` wrote the index map *before* the value `push_back`, so a
+  failed append left an index pointing one past the end and `set()` wrote out of
+  bounds. The cost is O(n) per lookup with n ~ 130 and no allocation; a hot
+  caller resolves the index once with `index_of()` and then uses `set_at()`.
+- **A stats delta is invalid when the later reading lacks a declared entry.**
+  `diff()` skipped an entry the `to` lookup could not resolve and still reported
+  `valid() == true`, so a sparse lookup produced a delta that was quietly
+  narrower than the registry while claiming to be complete. The skip is now
+  recorded as an incomplete delta (the row is still absent, but `valid()` says
+  so). The engine's own `to` lookup always resolves, so today's numbers are
+  unchanged.
+- **`GpuDeviceRegistry::publish()` / `logical_names()` document that they
+  allocate under `noexcept`**, i.e. that an allocation failure is
+  `std::terminate` rather than an error code -- an honest statement instead of an
+  undocumented trap. Dropping `noexcept` would have changed the ABI for no
+  behavioural gain.
 - **`ci-retry` re-runs one starved job per invocation, instead of going red on
   the second one.** A job-level re-run creates a new attempt of the whole run and
   puts it back into `in_progress`; the re-run endpoint then refuses every further

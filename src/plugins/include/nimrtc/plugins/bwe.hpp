@@ -125,6 +125,110 @@ struct NIMRTC_API_STABLE BweConfig {
     bool legacy_arrival_trend = false;
 };
 
+/** Enforce `BweConfig`'s invariants on a copy, and return it.
+ *
+ *  ## Why this exists
+ *
+ *  `BweConfig` is a plain aggregate, so a host can set any field to any
+ *  value, and the implementations take the result at face value.  The
+ *  damage is not a wrong number -- it is undefined behaviour:
+ *
+ *    std::clamp(v, lo, hi)   // requires lo <= hi
+ *
+ *  is what `update_config()` uses to pull the running estimate into the
+ *  new limits.  With `min_bitrate_bps > max_bitrate_bps` -- a typo, a
+ *  unit mix-up (30'000 vs 3'000'000), two config sources merged in the
+ *  wrong order -- that precondition is violated and the result is
+ *  unspecified: in practice `clamp` returns whichever of the bounds the
+ *  comparison chain happens to land on, so the estimate can jump to the
+ *  *maximum* when the caller meant to lower the floor.
+ *
+ *  A NaN reaches the same place from another direction: every
+ *  comparison against a NaN is false, so `min > max` never fires for it,
+ *  `decrease_factor` and `smoothing_alpha` propagate NaN into the
+ *  estimate, and the estimate is then NaN forever.
+ *
+ *  ## The rules
+ *
+ *  Each rule has one job, and each is written so that a NaN fails it
+ *  (the comparisons are stated as `!(x >= lo)` rather than `x < lo`):
+ *
+ *    - `max_bitrate_bps == 0` means "unset", not "zero bandwidth": the
+ *      hard cap falls back to the documented 10 Mbps default.  A literal
+ *      0 would forbid any rate at all, which no caller wants.
+ *    - `min_bitrate_bps > max_bitrate_bps` is resolved by lowering the
+ *      **floor** to the cap, because the header calls the maximum a
+ *      "hard upper cap the BWE will never exceed" -- it outranks the
+ *      floor, which exists only to keep small frames alive.
+ *    - `initial_bitrate_bps` is clamped into `[min, max]`.
+ *    - `decrease_factor` must be in `(0, 1]`; anything else becomes 0.5.
+ *    - `smoothing_alpha` must be in `[0, 1]` -- the field's own doc
+ *      defines 1 as "no change", which is a legal setting; a NaN or an
+ *      out-of-range value becomes the documented default 0.1.
+ *    - `startup_probe_factor` must be `>= 1` (1 = off) or exactly 0;
+ *      anything else becomes 1, i.e. the feature stays off rather than
+ *      amplifying a bad number into the rate.
+ *    - `change_interval` must be `>= 0`.
+ *    - `increase_bps` is left alone: 0 genuinely means "never increase",
+ *      which is a legitimate configuration.
+ *
+ *  Nothing here changes a config that was already sane, and the defaults
+ *  are a fixed point -- `sanitise(BweConfig{}) == BweConfig{}`.
+ *
+ *  Callers: every `IBwe` implementation sanitises in its constructor and
+ *  in `update_config()`, so a host that never calls this directly is
+ *  still protected.
+ */
+NIMRTC_API_STABLE inline BweConfig sanitise(BweConfig cfg) noexcept {
+    constexpr std::uint32_t kDefaultMaxBitrateBps = 10'000'000;
+    constexpr std::uint32_t kDefaultMinBitrateBps = 30'000;
+
+    // `0` for the cap means "unset", not "zero bandwidth".
+    if (cfg.max_bitrate_bps == 0) {
+        cfg.max_bitrate_bps = kDefaultMaxBitrateBps;
+    }
+    // The maximum is the hard cap and outranks the floor.
+    if (cfg.min_bitrate_bps > cfg.max_bitrate_bps) {
+        cfg.min_bitrate_bps = cfg.max_bitrate_bps;
+    }
+    if (cfg.initial_bitrate_bps < cfg.min_bitrate_bps) {
+        cfg.initial_bitrate_bps = cfg.min_bitrate_bps;
+    } else if (cfg.initial_bitrate_bps > cfg.max_bitrate_bps) {
+        cfg.initial_bitrate_bps = cfg.max_bitrate_bps;
+    }
+    // `decrease_factor`: strictly positive, at most 1.  `!(x > 0 && x <= 1)`
+    // catches NaN as well.
+    if (!(cfg.decrease_factor > 0.0 && cfg.decrease_factor <= 1.0)) {
+        cfg.decrease_factor = 0.5;
+    }
+    // `smoothing_alpha`: [0, 1] -- the field's own doc says "0 = no
+    // smoothing, 1 = no change", so 1 is a legal "freeze the average"
+    // setting and must not be rewritten.  A NaN lands here: every
+    // comparison against it is false.
+    if (!(cfg.smoothing_alpha >= 0.0 && cfg.smoothing_alpha <= 1.0)) {
+        cfg.smoothing_alpha = 0.1;
+    }
+    // `startup_probe_factor`: 0 (means "unset") or >= 1.
+    if (!(cfg.startup_probe_factor == 0.0 || cfg.startup_probe_factor >= 1.0)) {
+        cfg.startup_probe_factor = 1.0;
+    }
+    if (cfg.change_interval.count() < 0) {
+        cfg.change_interval = core::Milliseconds{0};
+    }
+    // The default floor is only meaningful when it fits under the cap; a
+    // caller that lowered the cap below 30 kbps must not have its floor
+    // raised back over it.  (The `min > max` rule above already covers
+    // the case where the caller set both; this covers a caller that set
+    // only the cap.)
+    if (cfg.min_bitrate_bps > cfg.max_bitrate_bps) {
+        cfg.min_bitrate_bps = cfg.max_bitrate_bps;
+    }
+    if (cfg.min_bitrate_bps == 0 && cfg.max_bitrate_bps >= kDefaultMinBitrateBps) {
+        cfg.min_bitrate_bps = kDefaultMinBitrateBps;
+    }
+    return cfg;
+}
+
 // ---------------------------------------------------------------------------
 // Feedback — input signals to BWE
 // ---------------------------------------------------------------------------

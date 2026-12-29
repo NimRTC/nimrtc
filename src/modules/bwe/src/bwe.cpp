@@ -96,10 +96,14 @@ inline void bwe_debug(const char* fmt, ...) {
 // -----------------------------------------------------------------------------
 
 struct Bwe::Impl {
+    // The config is sanitised once, here, so every later `std::clamp`
+    // against `[min_bitrate_bps, max_bitrate_bps]` has a satisfied
+    // precondition (`min <= max`).  A raw `BweConfig` straight from a host
+    // can violate it, and `std::clamp` with `lo > hi` is undefined.
     explicit Impl(plugins::BweConfig config)
-        : config_(config)
-        , current_bps_(config.initial_bitrate_bps)
-        , smoothed_bps_(config.initial_bitrate_bps)
+        : config_(plugins::sanitise(config))
+        , current_bps_(config_.initial_bitrate_bps)
+        , smoothed_bps_(config_.initial_bitrate_bps)
         , last_update_time_()
         , state_(State::kIncrease)  // start in increase mode
     {}
@@ -667,7 +671,9 @@ struct Bwe::Impl {
     }
 
     void update_config(plugins::BweConfig config) {
-        config_ = config;
+        // Sanitise before the clamp below: `std::clamp` requires
+        // `min <= max`, and a host is free to hand us the other order.
+        config_ = plugins::sanitise(config);
         // Clamp current values to new limits
         current_bps_ = std::clamp(current_bps_,
                                   config_.min_bitrate_bps,

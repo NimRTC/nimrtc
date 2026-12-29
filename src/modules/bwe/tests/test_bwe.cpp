@@ -2519,3 +2519,118 @@ TEST(GoogCcBweTest, TheLegacyTrendRemainsSelectable) {
 }
 
 // -----------------------------------------------------------------------------
+
+// -----------------------------------------------------------------------------
+// BweConfig invariants (2026-12-28 review, A3).
+//
+// `BweConfig` is a plain aggregate, and `update_config()` clamps the
+// running estimate with `std::clamp(v, min, max)`.  `std::clamp`
+// requires `min <= max`; with the other order the result is unspecified,
+// and a NaN passes every `>` test so it never gets noticed at all.  These
+// cases pin the sanitising that runs before any clamp, and they are
+// written against `sanitise()` directly as well as through the two
+// implementations, because both entry points are public.
+// -----------------------------------------------------------------------------
+
+TEST(BweConfigSanitiseTest, TheDefaultsAreAFixedPoint) {
+    // Sanitising must never change a config that was already sane --
+    // otherwise every host that passes `BweConfig{}` silently gets a
+    // different algorithm.
+    const plugins::BweConfig sane{};
+    const plugins::BweConfig out = plugins::sanitise(sane);
+    EXPECT_EQ(out.min_bitrate_bps, sane.min_bitrate_bps);
+    EXPECT_EQ(out.max_bitrate_bps, sane.max_bitrate_bps);
+    EXPECT_EQ(out.initial_bitrate_bps, sane.initial_bitrate_bps);
+    EXPECT_EQ(out.increase_bps, sane.increase_bps);
+    EXPECT_DOUBLE_EQ(out.decrease_factor, sane.decrease_factor);
+    EXPECT_DOUBLE_EQ(out.smoothing_alpha, sane.smoothing_alpha);
+    EXPECT_DOUBLE_EQ(out.startup_probe_factor, sane.startup_probe_factor);
+    EXPECT_EQ(out.change_interval.count(), sane.change_interval.count());
+}
+
+TEST(BweConfigSanitiseTest, AFloorAboveTheCapIsLoweredToTheCap) {
+    // The maximum is documented as a hard cap the estimate never
+    // exceeds; it outranks the floor, which only protects small frames.
+    plugins::BweConfig cfg;
+    cfg.min_bitrate_bps = 5'000'000;
+    cfg.max_bitrate_bps = 500'000;
+    cfg.initial_bitrate_bps = 1'000'000;
+    const plugins::BweConfig out = plugins::sanitise(cfg);
+    EXPECT_LE(out.min_bitrate_bps, out.max_bitrate_bps);
+    EXPECT_EQ(out.min_bitrate_bps, out.max_bitrate_bps);
+    EXPECT_GE(out.initial_bitrate_bps, out.min_bitrate_bps);
+    EXPECT_LE(out.initial_bitrate_bps, out.max_bitrate_bps);
+}
+
+TEST(BweConfigSanitiseTest, AZeroCapMeansUnsetAndFallsBackToTheDefault) {
+    plugins::BweConfig cfg;
+    cfg.max_bitrate_bps = 0;
+    const plugins::BweConfig out = plugins::sanitise(cfg);
+    EXPECT_GT(out.max_bitrate_bps, 0u);
+    EXPECT_LE(out.min_bitrate_bps, out.max_bitrate_bps);
+}
+
+TEST(BweConfigSanitiseTest, ANaNAlphaBecomesTheDefault) {
+    // Every comparison against a NaN is false, so a naive `if (alpha < 0
+    // || alpha > 1)` lets it through and the EMA turns the estimate into
+    // a NaN permanently.
+    plugins::BweConfig cfg;
+    cfg.smoothing_alpha = std::nan("");
+    cfg.decrease_factor = std::nan("");
+    const plugins::BweConfig out = plugins::sanitise(cfg);
+    EXPECT_DOUBLE_EQ(out.smoothing_alpha, 0.1);
+    EXPECT_DOUBLE_EQ(out.decrease_factor, 0.5);
+}
+
+TEST(BweConfigSanitiseTest, TheMultipliersStayInTheirRanges) {
+    plugins::BweConfig cfg;
+    cfg.decrease_factor = 1.5;      // > 1 would *increase* on loss
+    cfg.smoothing_alpha = 1.5;      // out of range: would freeze the EMA"
+    cfg.startup_probe_factor = 0.5; // < 1 would shrink on a clean report
+    const plugins::BweConfig out = plugins::sanitise(cfg);
+    EXPECT_GT(out.decrease_factor, 0.0);
+    EXPECT_LE(out.decrease_factor, 1.0);
+    EXPECT_GE(out.smoothing_alpha, 0.0);
+    EXPECT_LE(out.smoothing_alpha, 1.0);
+    EXPECT_GE(out.startup_probe_factor, 1.0);
+}
+
+TEST(BweConfigSanitiseTest, AReversedPairDoesNotReachStdClampInTheAimdBwe) {
+    // The end-to-end shape of the bug: construct with the reversed pair,
+    // then immediately hand it to `update_config`, which clamps.  Before
+    // the fix this was `std::clamp(v, 5 M, 0.5 M)` -- an unsatisfied
+    // precondition -- and the estimate could land anywhere.
+    plugins::BweConfig cfg;
+    cfg.min_bitrate_bps = 5'000'000;
+    cfg.max_bitrate_bps = 500'000;
+    cfg.initial_bitrate_bps = 1'000'000;
+
+    Bwe bwe{cfg};
+    const auto first = bwe.estimate();
+    EXPECT_LE(first.target_bitrate_bps, cfg.max_bitrate_bps);
+    EXPECT_GE(first.target_bitrate_bps, cfg.max_bitrate_bps == 0
+                                            ? 0u : 500'000u);
+
+    Bwe other{plugins::BweConfig{}};
+    other.update_config(cfg);
+    const auto second = other.estimate();
+    EXPECT_LE(second.target_bitrate_bps, 500'000u);
+    EXPECT_GE(second.target_bitrate_bps, 500'000u);
+}
+
+TEST(BweConfigSanitiseTest, AReversedPairDoesNotReachStdClampInGoogCc) {
+    plugins::BweConfig cfg;
+    cfg.min_bitrate_bps = 5'000'000;
+    cfg.max_bitrate_bps = 500'000;
+    cfg.initial_bitrate_bps = 1'000'000;
+
+    GoogCcBwe bwe{cfg};
+    const auto first = bwe.estimate();
+    EXPECT_LE(first.target_bitrate_bps, 500'000u);
+    EXPECT_GE(first.target_bitrate_bps, 500'000u);
+
+    GoogCcBwe other{plugins::BweConfig{}};
+    other.update_config(cfg);
+    EXPECT_EQ(other.config().min_bitrate_bps,
+              other.config().max_bitrate_bps);
+}

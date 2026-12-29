@@ -34,6 +34,21 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **A `BweConfig` with `min_bitrate_bps > max_bitrate_bps` no longer reaches
+  `std::clamp` with an unsatisfied precondition.** `BweConfig` is a plain
+  aggregate, and `update_config()` pulls the running estimate into the new limits
+  with `std::clamp(v, min, max)` -- which *requires* `min <= max`. Two config
+  sources merged in the wrong order, or a unit mix-up (30'000 vs 3'000'000),
+  violate it and the result is unspecified: the estimate can land on the
+  *maximum* when the caller meant to lower the floor. A NaN reaches the same place
+  from another direction, since every comparison against it is false, so it
+  silently poisons the EMA and the rate stays NaN for the rest of the session.
+  The new `plugins::sanitise(BweConfig)` enforces the invariants on a copy -- the
+  cap (documented as a "hard upper cap") outranks the floor, `initial` is clamped
+  into `[min, max]`, and the multipliers are range-checked with `!(x >= lo)` forms
+  so a NaN fails them. Both `Bwe` and `GoogCcBwe` sanitise in their constructor and
+  in `update_config()`, so a host that never calls it directly is still covered.
+  A sane config is a fixed point: `sanitise(BweConfig{}) == BweConfig{}`.
 - **`core::bytes::as_string_view()` no longer hands `std::string_view` a null
   `data()` for an empty span.** `std::string_view(nullptr, 0)` is undefined
   behaviour, not a harmless no-op, and the empty span is the *frequent* case on

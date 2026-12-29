@@ -83,10 +83,13 @@ constexpr core::Milliseconds kRttBaselineWindow{10'000};
 }  // namespace
 
 struct GoogCcBwe::Impl {
+    // Sanitised once, here: the `std::clamp` calls below and in
+    // `update_config()` all assume `min_bitrate_bps <= max_bitrate_bps`,
+    // which a raw host-supplied config does not have to satisfy.
     explicit Impl(plugins::BweConfig config)
-        : config_(config),
-          current_bps_(config.initial_bitrate_bps),
-          smoothed_bps_(config.initial_bitrate_bps) {
+        : config_(plugins::sanitise(config)),
+          current_bps_(config_.initial_bitrate_bps),
+          smoothed_bps_(config_.initial_bitrate_bps) {
         // The detector's sensitivity is relative to the target (Design 2),
         // so it starts at the configured one rather than at the calibration
         // default.
@@ -741,7 +744,7 @@ struct GoogCcBwe::Impl {
     }
 
     void update_config(plugins::BweConfig config) {
-        config_ = config;
+        config_ = plugins::sanitise(config);
         current_bps_ = std::clamp(current_bps_, config_.min_bitrate_bps,
                                   config_.max_bitrate_bps);
         smoothed_bps_ = std::clamp(smoothed_bps_, config_.min_bitrate_bps,

@@ -84,6 +84,33 @@ The 502 is a plain platform hiccup.  It *is* retryable: the script now
 retries 5xx and 429 with exponential backoff, and gives up with a
 clear message otherwise.
 
+## One re-run per invocation (the 2026-12-29 finding)
+
+The 403 above was fixed by waiting for the run to settle *before* the
+first call.  It comes back the moment a second job is re-run in the
+same invocation, because the first re-run is itself what makes the run
+`in_progress` again:
+
+    reran macos-clang / arm64 (job 162165025463) -- it had been starved
+    ERROR: rerunning ios-arm64 / simulator cross-compile (job
+      162165078316) failed: POST 403 {"message": "The workflow run
+      containing this job is already running"}
+
+Observed twice on 2026-12-29.  The effect is worse than a no-op: the
+job that *was* repaired starts running, but the check the script owns
+turns red, so a `ci-retry` failure is reported for a run that is on its
+way to green -- and a red `ci-retry` is itself a required check.
+
+So the script re-runs **at most one job per invocation**.  This loses
+nothing: a job-level re-run starts a new attempt, completing that
+attempt transitions the run, and `workflow_run` fires again on the
+transition -- which is the same trigger that started this invocation.
+The next invocation sees the still-starved job (its `steps` are 0 and
+its runner is empty in every attempt) and re-runs it, until the run is
+either green or a job has spent its `MAX_RETRIES` budget.  The
+remaining jobs are named in the log so the deferral is visible rather
+than silent.
+
 ## The loop guard
 
 A retry can itself be starved.  The guard used to be the run's
@@ -502,23 +529,43 @@ def process(repo: str, run_id: int, token: str, dry_run: bool,
     if not eligible:
         return 0
 
-    failures = 0
-    for job in eligible:
-        name = job.get("name")
-        job_id = job.get("id")
-        if dry_run:
-            log("would rerun %s (job %d)" % (name, job_id))
-            continue
-        try:
-            rerun_job(repo, job_id, token)
-        except Fatal as error:
-            failures += 1
-            log("ERROR: rerunning %s (job %d) failed: %s"
-                % (name, job_id, error))
-            continue
-        log("reran %s (job %d) -- it had been starved of a runner"
-            % (name, job_id))
-    return 1 if failures else 0
+    if dry_run:
+        for job in eligible:
+            log("would rerun %s (job %d)" % (job.get("name"), job.get("id")))
+        return 0
+
+    # One re-run per invocation -- see "One re-run per invocation" in the
+    # module docstring.  A job-level re-run creates a NEW attempt of the
+    # run and puts the whole run back into `in_progress`; the endpoint
+    # then refuses every further job-level re-run of that run with
+    #
+    #     403 {"message": "The workflow run containing this job is
+    #                    already running"}
+    #
+    # so a loop over several starved jobs reports a spurious failure for
+    # every job after the first -- observed twice on 2026-12-29, where
+    # `ci-retry` reran `macos-clang / arm64` and then went red on
+    # `ios-arm64 / simulator cross-compile`, turning a run that had just
+    # been repaired into a red check.  The remaining jobs are not lost
+    # work: completing this attempt transitions the run, `workflow_run`
+    # fires again, and the next invocation re-runs the next starved job.
+    job = eligible[0]
+    name, job_id = job.get("name"), job.get("id")
+    try:
+        rerun_job(repo, job_id, token)
+    except Fatal as error:
+        log("ERROR: rerunning %s (job %d) failed: %s" % (name, job_id, error))
+        return 1
+    log("reran %s (job %d) -- it had been starved of a runner"
+        % (name, job_id))
+    deferred = eligible[1:]
+    if deferred:
+        log("deferred %s to the next invocation: a job-level re-run puts "
+            "the whole run back into `in_progress`, and a second re-run of "
+            "a running run is refused with 403 -- completing this attempt "
+            "fires `workflow_run` again, which picks up the next one"
+            % ", ".join(j.get("name") for j in deferred))
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -736,6 +783,45 @@ def self_test() -> int:
     expect(any("sustained outage" in line for line in output),
            "the budget refusal must name the reason (a sustained outage), "
            "not stay silent")
+
+    # --- One re-run per invocation ---------------------------------------
+    # Two starved jobs, both eligible, run is current.  A loop would call
+    # `rerun_job` twice; the second call is the one the platform refuses
+    # with 403 once the first has put the run back into `in_progress`
+    # (2026-12-29, twice).  So exactly one call, exit 0, and the deferred
+    # job is named in the log.
+    output = []
+    retried = []
+    see["run"] = {"status": "completed", "conclusion": "failure",
+                  "head_sha": "new", "head_branch": "main",
+                  "event": "push", "pull_requests": [],
+                  "run_attempt": 1}
+    original = {name: globals()[name] for name in
+                ("fetch_run", "wait_until_completed", "fetch_run_jobs",
+                 "current_head_sha", "retries_spent", "rerun_job")}
+    globals()["fetch_run"] = lambda *a, **kw: see["run"]
+    globals()["wait_until_completed"] = lambda *a, **kw: see["run"]
+    globals()["fetch_run_jobs"] = lambda *a, **kw: [
+        _job(name="macos-clang / arm64", conclusion="cancelled"),
+        _job(name="ios-arm64 / simulator cross-compile",
+             conclusion="cancelled")]
+    globals()["current_head_sha"] = lambda *a, **kw: "new"
+    globals()["retries_spent"] = lambda *a, **kw: {}
+    globals()["rerun_job"] = lambda *a, **kw: retried.append(a)
+    try:
+        pair_code = process("o/r", 1, "t", dry_run=False, max_retries=5,
+                            wait_polls=1, wait_interval=0,
+                            sleep=lambda s: None, log=output.append)
+    finally:
+        globals().update(original)
+
+    expect(pair_code == 0 and len(retried) == 1,
+           "two starved jobs must produce exactly one re-run: the first "
+           "re-run makes the run `in_progress`, and the second call is "
+           "refused with 403 -- a loop turns a repair into a red check")
+    expect(any("deferred" in line for line in output),
+           "the jobs left for the next invocation must be named, not "
+           "silently dropped")
 
     # --- The per-job retry budget ---------------------------------------
     # The bug the run-level `run_attempt` guard caused: run 44306330102

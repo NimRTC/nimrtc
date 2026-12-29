@@ -34,6 +34,18 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **`ci-retry` re-runs one starved job per invocation, instead of going red on
+  the second one.** A job-level re-run creates a new attempt of the whole run and
+  puts it back into `in_progress`; the re-run endpoint then refuses every further
+  job-level re-run of that run with `403 "The workflow run containing this job is
+  already running"`. The script looped over the starved jobs, so the first job was
+  repaired and every job after it produced an `ERROR:` and exit 1 -- a red
+  required check on a run that was on its way to green (observed twice on
+  2026-12-29, `macos-clang / arm64` repaired followed by `ios-arm64 / simulator
+  cross-compile` 403). It now re-runs the first starved job, names the rest as
+  deferred, and exits 0; the attempt completing fires `workflow_run` again, which
+  is the same trigger that started the invocation, so the next starved job is
+  picked up by the next run.
 - **A run that never leaves the queue is cancelled after two hours, so a missing
   self-hosted runner can no longer leave `main` pending forever.** GitHub's
   `timeout-minutes` starts when a runner picks the job up; it does not cover the

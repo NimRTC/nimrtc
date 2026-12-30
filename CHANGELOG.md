@@ -34,6 +34,20 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **`sanitise()` settles the default floor before it clamps the initial rate.**
+  `min_bitrate_bps == 0` means "unset" and becomes the 30 kbps default, but that
+  rule ran *after* `initial_bitrate_bps` had been clamped into `[min, max]`, so a
+  caller that left the floor unset and passed a small (or zero) initial got a
+  config out of `sanitise()` with `initial < min` -- inside the one function whose
+  contract is that both ends are settled. The estimators take `initial` as their
+  starting estimate, so the violation was visible as a sub-floor (or zero) bitrate
+  until the first feedback arrived, and a caller that explicitly wrote
+  `min_bitrate_bps = 0` had it silently rewritten to 30 kbps with no way to say
+  otherwise. The floor is now resolved first, then `initial` is clamped once
+  against the settled range; the floor default still yields to a cap the caller
+  lowered below it, so a 10 kbps cap keeps a 0 floor rather than trading one
+  violated invariant for another. Two tests pin it: the invariant across several
+  initials, and `estimate()` on both estimators right after construction.
 - **The GBK mojibake in the comment text is gone, and the UTF-8 BOMs are
   stripped.** A tool once opened the UTF-8 sources with a Chinese-codepage
   decoder and saved them back. Most of that damage `tools/fix_gbk_mojibake.py`

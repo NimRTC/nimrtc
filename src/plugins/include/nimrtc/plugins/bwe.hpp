@@ -70,7 +70,10 @@ struct NIMRTC_API_STABLE BweConfig {
     /** Hard upper cap the BWE will never exceed. */
     std::uint32_t max_bitrate_bps = 10'000'000;       // 10 Mbps
 
-    /** Minimum floor (preserves tiny frames; protects against starvation). */
+    /** Minimum floor (preserves tiny frames; protects against starvation).
+     *  `0` means "unset", not "no floor": `sanitise()` turns it into the
+     *  30 kbps default whenever that fits under `max_bitrate_bps`.  There is
+     *  no way to ask for a floor of literally zero. */
     std::uint32_t min_bitrate_bps = 30'000;           // 30 kbps
 
     /** AIMD-only: additive increase per second (bps). */
@@ -160,7 +163,13 @@ struct NIMRTC_API_STABLE BweConfig {
  *      **floor** to the cap, because the header calls the maximum a
  *      "hard upper cap the BWE will never exceed" -- it outranks the
  *      floor, which exists only to keep small frames alive.
- *    - `initial_bitrate_bps` is clamped into `[min, max]`.
+ *    - `min_bitrate_bps == 0` means "unset" too, and becomes the 30 kbps
+ *      default **when that fits under the cap**.  This is settled before
+ *      the `initial_bitrate_bps` clamp, because the floor is what that
+ *      clamp is measured against: raising the floor afterwards would
+ *      leave an initial below the floor it was just promised to be
+ *      inside of.
+ *    - `initial_bitrate_bps` is clamped into the settled `[min, max]`.
  *    - `decrease_factor` must be in `(0, 1]`; anything else becomes 0.5.
  *    - `smoothing_alpha` must be in `[0, 1]` -- the field's own doc
  *      defines 1 as "no change", which is a legal setting; a NaN or an
@@ -191,6 +200,16 @@ NIMRTC_API_STABLE inline BweConfig sanitise(BweConfig cfg) noexcept {
     if (cfg.min_bitrate_bps > cfg.max_bitrate_bps) {
         cfg.min_bitrate_bps = cfg.max_bitrate_bps;
     }
+    // `0` for the floor means "unset" as well.  This has to settle *before*
+    // `initial_bitrate_bps` is clamped: the floor is what the clamp is
+    // measured against, so raising it afterwards would leave an initial
+    // below the floor it was just promised to be inside of.  The default
+    // floor is only applied when it fits under the cap, so a caller that
+    // lowered the cap below 30 kbps keeps a floor at the cap.
+    if (cfg.min_bitrate_bps == 0 && cfg.max_bitrate_bps >= kDefaultMinBitrateBps) {
+        cfg.min_bitrate_bps = kDefaultMinBitrateBps;
+    }
+    // Both ends are settled now, so one clamp is enough.
     if (cfg.initial_bitrate_bps < cfg.min_bitrate_bps) {
         cfg.initial_bitrate_bps = cfg.min_bitrate_bps;
     } else if (cfg.initial_bitrate_bps > cfg.max_bitrate_bps) {
@@ -214,17 +233,6 @@ NIMRTC_API_STABLE inline BweConfig sanitise(BweConfig cfg) noexcept {
     }
     if (cfg.change_interval.count() < 0) {
         cfg.change_interval = core::Milliseconds{0};
-    }
-    // The default floor is only meaningful when it fits under the cap; a
-    // caller that lowered the cap below 30 kbps must not have its floor
-    // raised back over it.  (The `min > max` rule above already covers
-    // the case where the caller set both; this covers a caller that set
-    // only the cap.)
-    if (cfg.min_bitrate_bps > cfg.max_bitrate_bps) {
-        cfg.min_bitrate_bps = cfg.max_bitrate_bps;
-    }
-    if (cfg.min_bitrate_bps == 0 && cfg.max_bitrate_bps >= kDefaultMinBitrateBps) {
-        cfg.min_bitrate_bps = kDefaultMinBitrateBps;
     }
     return cfg;
 }

@@ -2548,6 +2548,55 @@ TEST(BweConfigSanitiseTest, TheDefaultsAreAFixedPoint) {
     EXPECT_EQ(out.change_interval.count(), sane.change_interval.count());
 }
 
+TEST(BweConfigSanitiseTest, AnUnsetFloorIsSettledBeforeTheInitialIsClamped) {
+    // `min_bitrate_bps == 0` means "unset" and becomes the 30 kbps
+    // default.  That default has to be in place *before* `initial` is
+    // clamped: when the floor was raised afterwards, an initial below it
+    // survived, so the config left `sanitise()` claiming to be inside a
+    // range it was outside of.  The estimators take `initial` as the
+    // starting estimate, so the lie was visible as a sub-floor (or zero)
+    // bitrate until the first feedback arrived.
+    const std::uint32_t initials[] = {0, 100, 1'000, 29'999, 30'000};
+    for (const std::uint32_t initial : initials) {
+        plugins::BweConfig cfg;
+        cfg.min_bitrate_bps = 0;
+        cfg.initial_bitrate_bps = initial;
+        const plugins::BweConfig out = plugins::sanitise(cfg);
+        EXPECT_EQ(out.min_bitrate_bps, 30'000U) << "initial=" << initial;
+        EXPECT_GE(out.initial_bitrate_bps, out.min_bitrate_bps)
+            << "initial=" << initial;
+        EXPECT_LE(out.initial_bitrate_bps, out.max_bitrate_bps)
+            << "initial=" << initial;
+    }
+
+    // The floor default must not be raised back over a cap the caller
+    // lowered below it -- that would trade one violated invariant for
+    // another.
+    plugins::BweConfig low_cap;
+    low_cap.min_bitrate_bps = 0;
+    low_cap.max_bitrate_bps = 10'000;
+    low_cap.initial_bitrate_bps = 5'000;
+    const plugins::BweConfig low_out = plugins::sanitise(low_cap);
+    EXPECT_LE(low_out.min_bitrate_bps, low_out.max_bitrate_bps);
+    EXPECT_EQ(low_out.min_bitrate_bps, 0U);
+    EXPECT_GE(low_out.initial_bitrate_bps, low_out.min_bitrate_bps);
+    EXPECT_LE(low_out.initial_bitrate_bps, low_out.max_bitrate_bps);
+}
+
+TEST(BweConfigSanitiseTest, AnUnsetFloorStartsTheEstimatorsAtOrAboveTheFloor) {
+    // The end-to-end shape: whatever `sanitise()` promises must be what
+    // `estimate()` reports before the first feedback.
+    plugins::BweConfig cfg;
+    cfg.min_bitrate_bps = 0;
+    cfg.initial_bitrate_bps = 0;
+
+    Bwe aimd{cfg};
+    EXPECT_GE(aimd.estimate().target_bitrate_bps, 30'000U);
+
+    GoogCcBwe goog_cc{cfg};
+    EXPECT_GE(goog_cc.estimate().target_bitrate_bps, 30'000U);
+}
+
 TEST(BweConfigSanitiseTest, AFloorAboveTheCapIsLoweredToTheCap) {
     // The maximum is documented as a hard cap the estimate never
     // exceeds; it outranks the floor, which only protects small frames.

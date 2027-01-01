@@ -3190,6 +3190,23 @@ nimrtc_add_engine_test(test_engine_cmd_frame_skew test_engine_cmd_frame_skew.cpp
 nimrtc_add_engine_test(test_engine_session test_engine_session.cpp)
 
 # ---------------------------------------------------------------------------
+# 2027-01-01 review (2027-01-01-review.md, S1 / A1 / A2) — the answer's
+# m-sections line up with the offer's, one to one.
+#
+# S1 — the mid fallback for a legacy offer (no `a=mid:` at all) is the
+#      section *index*; it used to be the section *count*, which gave every
+#      mid-less section the same mid.
+# A1 — a section the peer rejected (`m=video 0 …`) is answered with port 0,
+#      not revived as a live stream on port 9.
+# A2 — a section whose type this engine cannot handle is answered rejected
+#      instead of being dropped, so the answer keeps the offer's m-line
+#      count (RFC 3264 §6.1).
+#
+# Shell transport strategy, no ICE/DTLS handshake involved.
+# ---------------------------------------------------------------------------
+nimrtc_add_engine_test(test_engine_sdp_alignment test_engine_sdp_alignment.cpp)
+
+# ---------------------------------------------------------------------------
 # v1.2.0 (session capability plan) — D3 / D4: the RFC 4733 SDP declaration
 # and the unknown-payload-type counting semantics.
 #

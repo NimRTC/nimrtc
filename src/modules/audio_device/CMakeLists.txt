@@ -85,12 +85,21 @@ target_include_directories(nimrtc_audio_device
         ${CMAKE_BINARY_DIR}/include)
 
 target_compile_definitions(nimrtc_audio_device
-    PUBLIC NIMRTC_HAS_AUDIO_DEVICE=1
-    # Embodied-AI P1: the direct ALSA backend.  The probe below flips this
-    # to 1 when the ALSA development headers are present; 0 keeps the
-    # libasound half out of the build and leaves every other backend
-    # untouched.
-    PRIVATE NIMRTC_HAS_ALSA=0)
+    PUBLIC NIMRTC_HAS_AUDIO_DEVICE=1)
+
+# Embodied-AI P1: the direct ALSA backend.  The probe below decides the
+# value and applies it once — `NIMRTC_HAS_ALSA=1` when the ALSA development
+# headers are present, `0` otherwise (the libasound half stays out of the
+# build and every other backend is untouched).
+#
+# The default used to be a `PRIVATE NIMRTC_HAS_ALSA=0` on the line above,
+# with the Linux probe adding `=1` afterwards.  Both are on the same target,
+# so a Linux host *with* libasound2-dev got `-DNIMRTC_HAS_ALSA=0
+# -DNIMRTC_HAS_ALSA=1` and the build died on `"NIMRTC_HAS_ALSA" redefined
+# [-Werror]` — the ALSA path could only ever build on a host without ALSA.
+# One definition, decided after the probe, is the only shape that works for
+# both cases.
+set(NIMRTC_HAS_ALSA 0)
 
 # PortAudio (MIT, vendored).  The helper sets NIMRTC_USE_PORTAUDIO=1 or
 # =0 depending on whether the vendored tree is available, so the module
@@ -152,14 +161,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
             ${NIMRTC_ALSA_INCLUDE_DIR})
         target_link_libraries(nimrtc_audio_device PRIVATE
             ${NIMRTC_ALSA_LIBRARY})
-        target_compile_definitions(nimrtc_audio_device PRIVATE
-            NIMRTC_HAS_ALSA=1)
+        set(NIMRTC_HAS_ALSA 1)
         message(STATUS "  ALSA (direct backend): ${NIMRTC_ALSA_LIBRARY}")
     else()
         message(STATUS "  ALSA (direct backend): not found — "
                        "the alsa-direct backend is not compiled in")
     endif()
 endif()
+
+# The single definition the module compiles against (see the note next to
+# `set(NIMRTC_HAS_ALSA 0)` above).
+target_compile_definitions(nimrtc_audio_device PRIVATE
+    NIMRTC_HAS_ALSA=${NIMRTC_HAS_ALSA})
 
 # v1.4.x Track C (P2.1): the iOS AVAudioSession + RemoteIO backend.
 # AVFAudio / AudioToolbox / CoreAudio / Foundation are iOS SDK frameworks

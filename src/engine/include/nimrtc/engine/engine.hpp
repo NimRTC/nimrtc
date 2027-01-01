@@ -5475,6 +5475,17 @@ public:
         std::uint64_t bytes_received = 0;
         /** The outbound messages the queue refused (the queue was full). */
         std::uint64_t messages_dropped = 0;
+        /** The **inbound** messages the engine's own queue refused because
+         *  it was at its ceiling.
+         *
+         *  This is the receive-side counterpart of `messages_dropped` and
+         *  is counted separately: the two queues have different owners and
+         *  different fixes (one is "the peer is not draining", the other is
+         *  "the peer is flooding us").  A non-zero value means the host's
+         *  control callback could not keep up with the peer and the oldest
+         *  queued messages were evicted — the host is seeing a *subset* of
+         *  what arrived, not everything. */
+        std::uint64_t inbound_dropped = 0;
         /** The inbound messages that exceeded the length limit. */
         std::uint64_t oversized_received = 0;
         /** The inbound frames that could not be parsed. */

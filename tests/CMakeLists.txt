@@ -1555,6 +1555,37 @@ if(COMMAND gtest_discover_tests)
 endif()
 
 # ----------------------------------------------------------------------------
+# The control channel's inbound queue: its ceilings and its per-tick drain
+# budget (2026-12-31 review, S1).
+#
+# The queue is the engine's private `engine_control_inbox.hpp`, so the test
+# includes it directly (same pattern as the feedback guard above): the
+# receive path has no back pressure, so the queue has to refuse work itself
+# and the tick has to be able to stop draining.
+# ----------------------------------------------------------------------------
+add_executable(test_engine_control_inbox test_engine_control_inbox.cpp)
+target_link_libraries(test_engine_control_inbox PRIVATE
+    nimrtc::core
+    nimrtc::plugins
+    GTest::gtest_main)
+target_include_directories(test_engine_control_inbox PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/core/include"
+    "${CMAKE_SOURCE_DIR}/src/plugins/include"
+    "${CMAKE_SOURCE_DIR}/src/engine/src")
+if(WIN32)
+    target_compile_definitions(test_engine_control_inbox PRIVATE _WIN32_WINNT=0x0601)
+endif()
+nimrtc_apply_options(test_engine_control_inbox LENIENT)
+add_test(NAME test_engine_control_inbox
+    COMMAND $<TARGET_FILE:test_engine_control_inbox>)
+set_tests_properties(test_engine_control_inbox PROPERTIES TIMEOUT 30)
+if(COMMAND gtest_discover_tests)
+    nimrtc_gtest_discover_tests(test_engine_control_inbox
+        PROPERTIES TIMEOUT 30
+        DISCOVERY_TIMEOUT 60)
+endif()
+
+# ----------------------------------------------------------------------------
 # The windowed outbound rate measurement — the *rule*, on its own.
 #
 # The rule lives in the engine's private `engine_rate_window.hpp` (the same

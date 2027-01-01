@@ -77,6 +77,27 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
   failure: the direct-ALSA backend could only build on a machine that did not
   have ALSA. The value is now decided once, after the probe, and applied in a
   single `target_compile_definitions()`.
+- **The control channel's receive queue is bounded and its drain has a per-tick
+  budget.**  The channel message callback in `engine_control.cpp` did
+  `pending.emplace_back(...)` with no ceiling and no drop branch, and the tick
+  drained it with `for (;;)` while calling the host's `on_control_message_`
+  synchronously — so the queue grew at exactly the rate the peer wrote (the
+  receive path has no back pressure) and a peer that flooded the channel could
+  also hold the tick for as long as it kept messages coming, starving the audio
+  pump, the dead-man judge and the flush that share that tick.  The queue is now
+  a `detail::ControlChannelInbox` with a message ceiling
+  (`kMaxPendingMessages = 256`), a byte ceiling (`kMaxPendingBytes = 1 MiB`), a
+  per-tick drain budget (`kMaxDeliveredPerTick = 64`) and oldest-first eviction;
+  a single message larger than the byte ceiling is refused whole rather than
+  evicting the queue it cannot fit in.  Every eviction is counted in the new
+  `ControlChannelStats::inbound_dropped` — the receive-side counterpart of
+  `messages_dropped`, which only ever counted the outbound queue, so before this
+  a flood was invisible to the host.  The parked transport bytes (the bytes the
+  receive callback hands over while the channel lock is held) get the same
+  treatment: `kMaxInboundBytesBytes = 1 MiB`, newest-dropped, counted in
+  `inbound_bytes_dropped`.  `drain_control_messages()` keeps its single exit so
+  `poll_deadman()` runs on every path, and when no host callback is installed the
+  queue is cleared instead of growing.
 - **`sanitise()` settles the default floor before it clamps the initial rate.**
   `min_bitrate_bps == 0` means "unset" and becomes the 30 kbps default, but that
   rule ran *after* `initial_bitrate_bps` had been clamped into `[min, max]`, so a

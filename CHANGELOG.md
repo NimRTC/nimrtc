@@ -34,6 +34,49 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 
 ### Fixed
 
+- **The answer's m-sections line up with the offer's, one to one — and a rejected
+  section stays in the answer.** Three defects in `process_remote_sdp()`, all in
+  the same loop, all found by the 2027-01-01 review:
+  1. The mid fallback for a legacy offer (one with no `a=mid:` at all) was
+     `remote.media.size()` — the section *count*, a single value shared by every
+     section. A two-m-line mid-less offer therefore answered `a=mid:2` twice, and
+     the BUNDLE rebuild below it emitted `a=group:BUNDLE 2 2`. Repeating a mid is
+     a protocol error (RFC 5888 §6), and the session model looks a transceiver up
+     by mid and stops at the first match, so two m-sections resolved to one
+     object. The mid is now the section *index*, resolved once for the whole
+     description and shared by the transceiver-adoption loop and the answer loop,
+     so the two cannot disagree; a mid the offer itself repeats is now
+     disambiguated rather than echoed.
+  2. A section the peer had rejected in its offer (`m=video 0 …`) was answered on
+     port 9 with a format list, `a=rtpmap:`, and an `a=ssrc:` line — reviving a
+     stream the offerer had just switched off. RFC 3264 §6.1 wants port 0 and no
+     format list, which is what it now gets, `a=inactive`, with no codec, SSRC,
+     fingerprint or ICE block describing a stream nobody agreed to open. No
+     transceiver is created for such a section either.
+  3. A section whose type this engine does not handle (`m=text`, …) was dropped
+     from the answer by a `continue`, so the answer could carry fewer m-lines
+     than the offer — which the offerer reads as a protocol error. It is now
+     answered rejected instead, keeping the count (RFC 3264 §6.1).
+  Three cases pin it (`test_engine_sdp_alignment`): a mid-less two-m-line offer,
+  an offer with a rejected video section, and an offer with an unhandled type.
+  All three fail on the previous code.
+- **The munger no longer emits an empty `a=simulcast:`, and its `o=` line names
+  the right address type.** A `Simulcast` value with no rid in either direction
+  used to be written as a bare `a=simulcast:` (RFC 8853 §5 has no empty form, and
+  the parser reads it back as an empty set); the attribute is now omitted when
+  there is nothing to say. The `o=` line hardcoded `IN IP4` for every
+  description, so an IPv6 `origin_address` went out claiming to be IPv4 — the
+  addrtype now follows the address literal (RFC 4566 §5.2). The file header's
+  attribute-order list, which claimed `direction` was written last while the
+  emitter writes it right after `mid`, now matches the code.
+- **A Linux host with libasound2-dev can build the tree again.** The
+  audio-device target carried a hardcoded `PRIVATE NIMRTC_HAS_ALSA=0`, and the
+  ALSA probe appended `NIMRTC_HAS_ALSA=1` to the same target when the headers
+  were present. Both land on the same command line, so the compiler saw the
+  macro twice and `-Werror` turned `"NIMRTC_HAS_ALSA" redefined` into a build
+  failure: the direct-ALSA backend could only build on a machine that did not
+  have ALSA. The value is now decided once, after the probe, and applied in a
+  single `target_compile_definitions()`.
 - **`sanitise()` settles the default floor before it clamps the initial rate.**
   `min_bitrate_bps == 0` means "unset" and becomes the 30 kbps default, but that
   rule ran *after* `initial_bitrate_bps` had been clamped into `[min, max]`, so a

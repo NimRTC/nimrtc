@@ -10,13 +10,23 @@
  *   connection-address (c=)
  *   rtcp-mux / rtcp-mux-require
  *   mid
+ *   direction (sendrecv/sendonly/recvonly/inactive)
+ *   msid
  *   rtpmap (per fmt)
  *   fmtp (per fmt)
  *   rtcp-fb (per fmt)
+ *   rtcp-xr
  *   extmap (ascending id)
  *   candidate (ICE candidates)
- *   ssrc / ssrc-group (SSRC lines)
- *   direction (sendrecv/sendonly/recvonly/inactive)
+ *   rid / simulcast
+ *   ssrc / ssrc-group (SSRC lines, from extra_attrs)
+ *
+ * The list above is the order this file writes, top to bottom: `direction`
+ * goes out right after `mid`, not at the end of the block.  Its position is
+ * not semantically significant (RFC 8829 §5 constrains the attributes that
+ * must be present, not their order), so the comment follows the code rather
+ * than the other way round — a reader who takes the list as the spec was
+ * previously told the opposite of what the writer does.
  *
  * @note P1 — RFC 4566 + RFC 8829.
  */
@@ -293,7 +303,14 @@ std::string emit_media_attrs(std::string& out, const MediaDescription& m) {
         }
         out += "\r\n";
     }
-    if (m.simulcast.has_value()) {
+    // RFC 8853 §5 has no empty form of `a=simulcast:` — the attribute names
+    // at least one direction and at least one rid.  A description that
+    // carries the struct but no rid in either direction (a host that built
+    // `Simulcast` and cleared the lists) therefore emits nothing at all,
+    // rather than a bare `a=simulcast:` the parser would read back as an
+    // empty simulcast set.
+    if (m.simulcast.has_value() &&
+        !(m.simulcast->send_rids.empty() && m.simulcast->recv_rids.empty())) {
         out += "a=simulcast:";
         bool first_direction = true;
         if (!m.simulcast->send_rids.empty()) {
@@ -374,13 +391,23 @@ core::Result<std::string> Munger::to_sdp(const SessionDescription& sdp) const {
     out += "\r\n";
 
     // o=  (RFC 4566 §5.2: one origin line required)
+    //
+    // The nettype/addrtype pair describes the address that follows it.  The
+    // old code hardcoded "IN IP4" for every description, so a description
+    // whose `origin_address` was an IPv6 literal went out claiming to be
+    // IPv4 — a malformed o= line (RFC 4566 §5.2 ties the addrtype to the
+    // address form).  The type follows the address: a colon means IPv6,
+    // anything else IPv4.  `origin_address` holds a literal, never a
+    // hostname, and an empty one falls back to 0.0.0.0 below.
     out += "o=";
     out += sdp.origin_username.empty() ? "-" : sdp.origin_username;
     out += ' ';
     out += sdp.origin_session_id.empty() ? "0" : sdp.origin_session_id;
     out += ' ';
     out += sdp.origin_session_version.empty() ? "0" : sdp.origin_session_version;
-    out += " IN IP4 ";
+    out += " IN IP";
+    out += (sdp.origin_address.find(':') != std::string::npos) ? '6' : '4';
+    out += ' ';
     out += sdp.origin_address.empty() ? "0.0.0.0" : sdp.origin_address;
     out += "\r\n";
 

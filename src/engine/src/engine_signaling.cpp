@@ -2165,6 +2165,51 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
         return std::string{};
     }
 
+    // ---- The mid of every m-section, resolved once ---------------------
+    //
+    // RFC 3264 §6.1: the answer mirrors the offer's m-sections one-to-one,
+    // and RFC 5888 §6: every m-section's mid is unique within its
+    // description.  The offer is the authority on the mid, but two cases
+    // leave the choice to us:
+    //
+    //   - a legacy offer with no `a=mid:` at all — the positional index is
+    //     the only stable identifier left, and it is what other SDP
+    //     consumers use for exactly that case;
+    //   - an offer that repeats a mid — the repetition cannot be echoed,
+    //     because two transceivers under one mid make the session model's
+    //     mid-keyed lookup ambiguous (it stops at the first match), so the
+    //     later occurrence is disambiguated.
+    //
+    // Both loops below (transceiver adoption and answer construction) read
+    // this table, so the offer and the answer cannot disagree about which
+    // section is which.  The previous code derived the fallback mid from
+    // `remote.media.size()` — the section *count*, a single value shared by
+    // every section — which handed every mid-less section the same mid and
+    // then emitted `a=group:BUNDLE <mid> <mid>` from the rebuild below.
+    std::vector<std::string> section_mids;
+    section_mids.reserve(remote.media.size());
+    for (std::size_t i = 0; i < remote.media.size(); ++i) {
+        std::string mid = remote.media[i].mid.empty()
+                              ? std::to_string(i)
+                              : remote.media[i].mid;
+        if (std::find(section_mids.begin(), section_mids.end(), mid) !=
+            section_mids.end()) {
+            const std::string base = mid;
+            for (std::size_t n = 2;; ++n) {
+                mid = base + "-" + std::to_string(n);
+                if (std::find(section_mids.begin(), section_mids.end(), mid) ==
+                    section_mids.end()) {
+                    break;
+                }
+            }
+            core::log::Logger::instance().warn(
+                "process_remote_sdp: the offer repeats mid '" + base +
+                "'; the answer names this section '" + mid +
+                "' (RFC 5888 §6 requires unique mids)");
+        }
+        section_mids.push_back(std::move(mid));
+    }
+
     // ---- Adopt the peer's m-lines as transceivers (T2 / T3) -----------
     //
     // The peer's offer carries one m-line per media section, each with
@@ -2182,12 +2227,16 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
     // only from what the peer *offered* — our own capability is
     // intersected with it when the answer is built.
     if (impl_->session_state.session_model) {
-        for (const auto& rm : remote.media) {
+        for (std::size_t idx = 0; idx < remote.media.size(); ++idx) {
+            const auto& rm = remote.media[idx];
             if (rm.type != sdp::MediaType::Audio &&
                 rm.type != sdp::MediaType::Video &&
                 rm.type != sdp::MediaType::Application) {
                 continue;
             }
+            // A section the peer itself rejected carries no media, so it
+            // gets no transceiver: there is no stream to attach a track to.
+            if (rm.port == 0) continue;
             const plugins::MediaKind kind =
                 (rm.type == sdp::MediaType::Video)
                     ? plugins::MediaKind::kVideo
@@ -2195,9 +2244,7 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
                           ? plugins::MediaKind::kData
                           : plugins::MediaKind::kAudio;
 
-            const std::string mid = rm.mid.empty()
-                ? std::to_string(remote.media.size())
-                : rm.mid;
+            const std::string& mid = section_mids[idx];
 
             // Does a transceiver already own that mid?
             bool found = false;
@@ -2290,15 +2337,21 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
         // attribute without parameters."
     }
 
-    for (const auto& rm : remote.media) {
-        // Support audio (RTP), video (RTP/H.264), and application (data
-        // channel, DTLS/SCTP).  Skipping other types avoids leaking
-        // unknown m= sections into the answer.
-        if (rm.type != sdp::MediaType::Audio &&
-            rm.type != sdp::MediaType::Video &&
-            rm.type != sdp::MediaType::Application) {
-            continue;
-        }
+    for (std::size_t idx = 0; idx < remote.media.size(); ++idx) {
+        const auto& rm = remote.media[idx];
+        // The answer carries one m-section per offer m-section (RFC 3264
+        // §6.1) — including the sections that end up carrying no media.
+        // A section is *rejected* (port 0, no format list) when the peer
+        // already rejected it or when its type is one this engine does not
+        // handle (audio, video and the SCTP data channel are the three).
+        // Dropping such a section from the answer instead — which is what
+        // this loop used to do — shortens the answer's m-line list, and the
+        // offerer reads a shorter answer as a protocol error.
+        const bool section_supported =
+            rm.type == sdp::MediaType::Audio ||
+            rm.type == sdp::MediaType::Video ||
+            rm.type == sdp::MediaType::Application;
+        const bool keep_section = section_supported && rm.port != 0;
         sdp::MediaDescription am;
         am.type = rm.type;
         am.port = 9;
@@ -2323,9 +2376,25 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
             }
             return D::SendRecv;
         })();
-        // Preserve the remote mid when present (BUNDLE); fall back to a
-        // positional assignment by index for the legacy single-m-line case.
-        am.mid      = rm.mid.empty() ? std::to_string(remote.media.size()) : rm.mid;
+        // Preserve the remote mid when present (BUNDLE); the index-backed
+        // fallback above covers a legacy offer with no `a=mid:` at all.
+        // Either way the value is unique: `section_mids` refuses to hand
+        // out a mid twice.
+        am.mid      = section_mids[idx];
+
+        // A section we cannot carry media on is answered rejected rather
+        // than dropped: port 0 with no format list (RFC 3264 §6.1) and
+        // `inactive`, so neither side believes a stream exists.  Shipping
+        // ICE credentials, a fingerprint, rtpmap and an `a=ssrc:` line on
+        // a rejected section would describe a stream that nobody agreed
+        // to open.
+        if (!keep_section) {
+            am.port      = 0;
+            am.formats.clear();
+            am.direction = sdp::Direction::Inactive;
+            ans.media.push_back(std::move(am));
+            continue;
+        }
 
         // ---- Session model overrides the direction (N4 / OD-A) ----------
         //

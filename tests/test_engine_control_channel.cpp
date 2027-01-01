@@ -641,6 +641,9 @@ TEST_F(EngineControlChannel, TwoEnginesExchangeControlMessages) {
     EXPECT_EQ(b_stats.bytes_received, encoded.value().size());
     EXPECT_EQ(b_stats.malformed_received, 0u);
     EXPECT_EQ(b_stats.oversized_received, 0u);
+    // The receive queue is bounded (2026-12-31 review, S1): a healthy
+    // single-message path never reaches the ceiling.
+    EXPECT_EQ(b_stats.inbound_dropped, 0u);
 
     a.close();
     b.close();
@@ -1077,6 +1080,9 @@ TEST_F(EngineControlChannel,
     EXPECT_EQ(b_stats.bytes_received, encoded.value().size());
     EXPECT_EQ(b_stats.malformed_received, 0u);
     EXPECT_EQ(b_stats.oversized_received, 0u);
+    // The receive queue is bounded (2026-12-31 review, S1): a healthy
+    // single-message path never reaches the ceiling.
+    EXPECT_EQ(b_stats.inbound_dropped, 0u);
 
     a.close();
     b.close();

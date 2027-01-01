@@ -89,6 +89,10 @@ NimRTCEngine::control_channel_stats() const noexcept {
     out.bytes_sent          = s.bytes_sent;
     out.bytes_received      = s.bytes_received;
     out.messages_dropped    = s.messages_dropped;
+    // The queue's own refusals live in the inbox, not in the seam: the
+    // seam only owns the *outbound* queue.
+    out.inbound_dropped     =
+        impl_->control_inbox.inbound_dropped.load(std::memory_order_relaxed);
     out.oversized_received  = s.oversized_received;
     out.malformed_received  = s.malformed_received;
     out.heartbeats_received = s.heartbeats_received;
@@ -364,15 +368,17 @@ uint32_t NimRTCEngine::resolve_control_channel() noexcept {
     // and the engine *queues* them (the raw-UDP path delivers on the
     // ARQ thread, so a direct call would run the host's callback on an
     // arbitrary thread — and under the channel lock).
+    //
+    // The queue is bounded (see `ControlChannelInbox`): the peer decides
+    // how fast it writes, so the queue has to refuse work itself rather
+    // than rely on the tick to keep up.
     impl_->control_seam.set_on_message(
         [this](core::ByteSpan message) noexcept {
-            // The queue has its own lock: this callback runs *inside*
-            // `on_transport_bytes()`, which the receive path calls while
-            // holding the channel lock.  Taking the channel lock again
-            // here would deadlock on the non-recursive mutex.
-            std::lock_guard<std::mutex> lock(impl_->control_inbox.queue_mutex);
-            impl_->control_inbox.pending.emplace_back(message.begin(),
-                                                       message.end());
+            // `push_message()` takes the queue's own lock: this callback
+            // runs *inside* `on_transport_bytes()`, which the receive path
+            // calls while holding the channel lock.  Taking the channel
+            // lock again here would deadlock on the non-recursive mutex.
+            impl_->control_inbox.push_message(message);
         });
 
     // Arm the dead-man watchdog (plan G6): the timeout is counted from
@@ -446,9 +452,7 @@ bool NimRTCEngine::ensure_control_datachannel() noexcept {
     // `send()`, under `channel_mutex`.
     ch->set_on_message(
         [this](plugins::BufferView msg) noexcept {
-            if (msg.empty()) return;
-            std::lock_guard<std::mutex> lock(impl_->control_inbox.queue_mutex);
-            impl_->control_inbox.inbound_bytes.emplace_back(msg.begin(), msg.end());
+            impl_->control_inbox.push_inbound_bytes(msg);
         });
 
     impl_->control_inbox.datachannel = std::move(ch);
@@ -463,17 +467,18 @@ bool NimRTCEngine::ensure_control_datachannel() noexcept {
 }
 
 std::size_t NimRTCEngine::drain_control_inbound_bytes() noexcept {
+    // Same budget logic as `drain_control_messages()`: feeding the framing
+    // runs on the engine's tick thread, so a burst of parked transport
+    // chunks must not be able to monopolise the tick.  Whatever is left
+    // stays parked (bounded) and is fed on the next tick.
+    constexpr std::size_t kBudget =
+        detail::ControlChannelInbox::kMaxDeliveredPerTick;
     std::size_t fed = 0;
-    for (;;) {
-        std::vector<std::uint8_t> bytes;
-        {
-            std::lock_guard<std::mutex> lock(impl_->control_inbox.queue_mutex);
-            if (impl_->control_inbox.inbound_bytes.empty()) break;
-            bytes = std::move(impl_->control_inbox.inbound_bytes.front());
-            impl_->control_inbox.inbound_bytes.pop_front();
-        }
+    for (; fed < kBudget; ++fed) {
+        std::vector<std::uint8_t> bytes =
+            impl_->control_inbox.pop_inbound_bytes();
+        if (bytes.empty()) break;
         on_control_bytes(bytes);
-        ++fed;
     }
     return fed;
 }
@@ -497,32 +502,35 @@ void NimRTCEngine::on_control_bytes(std::span<const std::uint8_t> bytes) noexcep
 
 void NimRTCEngine::drain_control_messages() noexcept {
     if (!on_control_message_) {
-        // No host callback: drop the queued messages rather than let
-        // them pile up.  The queue is bounded by the tick's drain rate,
-        // but a session with no callback must not accumulate.
-        std::lock_guard<std::mutex> lock(impl_->control_inbox.queue_mutex);
-        impl_->control_inbox.pending.clear();
-        poll_deadman();
-        return;
-    }
-
-    for (;;) {
-        std::vector<std::uint8_t> message;
-        {
-            std::lock_guard<std::mutex> lock(impl_->control_inbox.queue_mutex);
-            if (impl_->control_inbox.pending.empty()) break;
-            message = std::move(impl_->control_inbox.pending.front());
-            impl_->control_inbox.pending.pop_front();
+        // No host callback: drop the queued messages rather than let them
+        // pile up.  The queue has its own ceiling, but a session with no
+        // consumer has no reason to hold even that much.
+        impl_->control_inbox.clear_pending();
+    } else {
+        // The budget is the whole point: the engine tick is shared with the
+        // audio pump and the dead-man judge, and an unbounded drain lets a
+        // peer's flood hold the tick hostage.  Whatever is left stays
+        // queued — the queue's own limits age the excess out.
+        constexpr std::size_t kBudget =
+            detail::ControlChannelInbox::kMaxDeliveredPerTick;
+        for (std::size_t delivered = 0; delivered < kBudget; ++delivered) {
+            std::vector<std::uint8_t> message =
+                impl_->control_inbox.pop_message();
+            if (message.empty()) break;
+            // The host's callback runs *outside* the lock, on the engine's
+            // thread.
+            on_control_message_(std::span<const std::uint8_t>(message.data(),
+                                                             message.size()));
         }
-        // The host's callback runs *outside* the lock, on the engine's
-        // thread.
-        on_control_message_(std::span<const std::uint8_t>(message.data(),
-                                                          message.size()));
     }
 
     // The dead-man judge runs at the tail of the drain: once per tick,
     // after the inbound messages have been delivered, so a heartbeat
-    // that arrived in this tick counts as "arrived" for this tick.
+    // that arrived in this tick counts as "arrived" for this tick.  It is
+    // deliberately the *single* exit of this function (no early return
+    // above): the drain paths have to stay in step with the judge, and
+    // "every early return remembers to poll" is the kind of rule that
+    // breaks the next time a path is added.
     poll_deadman();
 }
 

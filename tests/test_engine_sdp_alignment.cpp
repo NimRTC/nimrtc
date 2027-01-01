@@ -27,6 +27,11 @@
  *      agreed to open is how the port-0 answer used to be undermined by
  *      its own attributes.
  *
+ *   4. **A rejected section is not bundled.**  Keeping the rejected
+ *      sections in the answer (property 2) put their mids into the
+ *      rebuilt `a=group:BUNDLE` line, where a port-0 section does not
+ *      belong (RFC 8843 §7.1) — the 2027-01-02 review's S1.
+ *
  * The suite uses the "shell" transport strategy (the sentinel
  * `test_engine_session` uses) so `open()` reaches the open state without
  * binding an ICE UDP socket: these cases are about SDP, not transport.
@@ -34,6 +39,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -282,6 +288,18 @@ TEST_F(EngineSdpAlignment, ASectionThePeerRejectedIsAnsweredRejected) {
     EXPECT_EQ(engine.transceivers().size(), base_transceivers)
         << "a rejected m-section must not become a transceiver";
 
+    // And the rejected section is not bundled.  A BUNDLE group names the
+    // sections that share one transport (RFC 8843 §7.1), and a port-0
+    // section carries no media: naming it in the group hands the peer a
+    // dead mid, and a peer that validates the group (libwebrtc does) can
+    // give up on BUNDLE altogether instead of on that one section.
+    const auto bundled = bundle_mids(*answer);
+    EXPECT_EQ(std::find(bundled.begin(), bundled.end(), "1"), bundled.end())
+        << "the rejected section must not appear in a=group:BUNDLE:\n"
+        << *answer;
+    EXPECT_NE(std::find(bundled.begin(), bundled.end(), "0"), bundled.end())
+        << "the accepted section is still bundled:\n" << *answer;
+
     engine.close();
 }
 
@@ -323,6 +341,13 @@ TEST_F(EngineSdpAlignment, AnUnhandledMediaTypeIsAnsweredRejected) {
     EXPECT_EQ(section_attrs(*answer, 1).find("a=rtpmap:"), std::string::npos)
         << "a rejected section names no codec:\n" << *answer;
     EXPECT_EQ(direction_of(*answer, 1), "inactive") << *answer;
+
+    // Kept in the answer, but not in the BUNDLE group (same rule as the
+    // peer-rejected case): a rejected section shares no transport.
+    const auto bundled = bundle_mids(*answer);
+    ASSERT_EQ(bundled.size(), 1u)
+        << "only the audio section is bundled:\n" << *answer;
+    EXPECT_EQ(bundled[0], "0") << *answer;
 
     engine.close();
 }

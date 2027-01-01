@@ -33,6 +33,20 @@ progress; `docs/plan/v1.4-plan.md` is the plan itself.
 > Work that lands after `v1.4.2`.
 
 ### Fixed
+- **A rejected m-section is no longer named in `a=group:BUNDLE`.**  The
+  previous change stopped dropping the sections the answer cannot carry media
+  on and started answering them `port 0` instead — correct per RFC 3264 §6.1,
+  but the BUNDLE rebuild that follows collected the mid of *every* answered
+  section, so those rejected sections dragged their mids into the group: a
+  two-section offer carrying `m=text` came back as `a=group:BUNDLE 0 1` with a
+  dead `1` in it.  RFC 8843 §7.1 makes the group a list of the sections that
+  share one transport, and a port-0 section shares nothing; a peer that
+  validates the group (libwebrtc does) can give up on BUNDLE entirely rather
+  than on that one section.  The rebuild now skips `port 0` sections (falling
+  back to `{"0"}` only when nothing survives).  `test_engine_sdp_alignment`
+  gained the assertions that pin it: with the filter removed, the two
+  rejected-section cases fail on `a=group:BUNDLE 0 1`.
+
 
 - **The answer's m-sections line up with the offer's, one to one — and a rejected
   section stays in the answer.** Three defects in `process_remote_sdp()`, all in

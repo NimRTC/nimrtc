@@ -2910,10 +2910,22 @@ NimRTCEngine::process_remote_sdp(std::string_view remote_sdp) noexcept {
 
     // Rebuild BUNDLE mids from the answer's media sections so a remote
     // multi-m-line BUNDLE offer produces a matching multi-m-line answer.
+    //
+    // A **rejected** section (`port 0`) is deliberately left out of the
+    // group: RFC 8843 §7.1 / RFC 3264 §6.1 make BUNDLE a list of sections
+    // that share one transport, and a section that carries no media is not
+    // one of them.  Since the answer now *keeps* the sections it rejects
+    // (it answers them port 0 rather than dropping them), this filter is
+    // what keeps them from being bundled — without it the group names a mid
+    // whose m-line is dead, and a peer that validates the group (libwebrtc
+    // does) can give up on BUNDLE altogether rather than on that one
+    // section.
     if (!ans.media.empty()) {
         ans.bundle_mids.clear();
         for (const auto& m : ans.media) {
-            if (!m.mid.empty()) ans.bundle_mids.push_back(m.mid);
+            if (!m.mid.empty() && m.port != 0) {
+                ans.bundle_mids.push_back(m.mid);
+            }
         }
         if (ans.bundle_mids.empty()) {
             ans.bundle_mids = {"0"};
